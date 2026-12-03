@@ -119,7 +119,7 @@ Status FuelGauge::read()
   const float percentage = static_cast<float>(raw) / 256.0f;
   rawPercent_ = percentage;
 
-  // The cell voltage too: it is what the packet carries. Read second, so a gauge that answers
+  // The cell voltage too, for the console. Read second, so a gauge that answers
   // the first and not this one is still a failed read with the old values marked invalid
   uint16_t rawVolts = 0;
   const Status voltsStatus = read16(kGaugeRegVcell, rawVolts);

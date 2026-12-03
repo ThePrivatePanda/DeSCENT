@@ -18,7 +18,7 @@ python3 tools/test_descent_decode.py
 python3 tools/test_imu_power_analyze.py
 ```
 
-- test_telemetry and test_v25_telemetry each write out 20000 packets. diff the two files: since 2026-10-17 they differ only in byte 51 (V2.6 sends the cell voltage there, V2.5 sent percent) and the extra float on each line, so the ground station still decodes everything else
+- test_telemetry and test_v25_telemetry each write out 20000 packets. diff the two files, they come out identical, so the ground station can still decode us. vectors.txt is a copy from before 2026-10-17 and ours matches it again: byte 51 carried the cell voltage from then to 2026-12-03 and is percent x2 again
 - test_imu_validity - the stale rule, edge cases and the millis wrap
 - test_env_compensation - our BME280 maths against Adafruit's on the same raw readings, they agree
 - test_radio_bytes - our radio command bytes and time on air against RadioLib's maths, they agree

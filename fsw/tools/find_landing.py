@@ -223,7 +223,7 @@ def main():
     last = fixes[-1]
     print(f'last fix  {clock(last["t"])}  {last["lat_deg"]:.6f}, {last["lon_deg"]:.6f}, '
           f'{metres(lat0, lon0, last["lat_deg"], last["lon_deg"]):.1f} m away; last packet {clock(packets[-1]["t"])}, '
-          f'cell {packets[-1]["cell_v"]:.2f} V')
+          f'battery {packets[-1]["soc_pct"]:.1f} %')
     start = tuple(float(v) for v in a.start.split(',')) if a.start else None
     if start is not None:
         print(f'from {start[0]:.6f}, {start[1]:.6f}: {metres(*start, lat0, lon0):.1f} m at {bearing(*start, lat0, lon0):.0f} deg (0 north, 90 east)')
