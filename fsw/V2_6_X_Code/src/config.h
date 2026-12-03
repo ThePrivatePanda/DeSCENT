@@ -47,6 +47,12 @@
 #define CHIPSAT_LOG_LEVEL 4
 #endif
 
+// A bench image for power profiling the parked cycle: boot-air ends with the setup, the board counts
+// as landed and parks on its first loop with no fix to wait for. Never in a flight image
+#ifndef CHIPSAT_BENCH_PARKED
+#define CHIPSAT_BENCH_PARKED 0
+#endif
+
 namespace ChipSatConfig
 {
 
@@ -66,7 +72,9 @@ constexpr uint32_t kConsoleBaud = 115200;
 // (2026-11-08 pulls, gaps of 100-160 ms in the 20 Hz records). Holding a whole cycle, nothing waits
 constexpr size_t   kConsoleTxBufferBytes = 2048;
 
-// LED pin levels. Nobody has checked which one actually lights it
+// LED pin levels. PA9 drives the LED through 1.6k to ground, so HIGH lights it (V2.5/V2.6 and V2.7.1
+// schematics, read 2026-11-24, not seen on a board). Lit it is 0.3 to 0.8 mA, and it stays lit while parked
+// (decided 2026-11-30)
 constexpr uint8_t kLedLevelAtBoot = LOW;
 constexpr uint8_t kLedLevelDuringTx = LOW;
 constexpr uint8_t kLedLevelAfterTx = HIGH;
@@ -114,12 +122,11 @@ constexpr uint32_t kLogSystemQuietMs = 5000;
 constexpr uint32_t kLogSystemRunMs = 30000;
 constexpr uint8_t  kLogSystemRuns = 8;   // runs open at once, 20 bytes each. Full, the oldest is written early
 
-// Flight phases (app/Phase.h): the ground, and the air from the IMU moving until it is quiet again.
-// The IMU decides both ways, and while an altitude is live it has to agree: a climb to go up, flat
-// to come down. The barometer alone never puts a board in the air. On 2026-11-01 barometer readings taken during 22 dBm transmits read about 46 m high, on
-// the ground, which is above the old 15 m climb: desk boards went to the air, and one stayed there
-// at least 46 minutes and wrapped its chip. Falling is not detected as its own phase: on the
-// 2026-10-13 drops the IMU read 0.3 to 28 m/s2 on the drone and the same during the release
+// Flight phases (app/Phase.h): the ground and the air. Into the air on the IMU moving, tumbling or
+// near 0 g, or on the live altitude alone: a clean climb, or a steady descent with the IMU quiet.
+// Back to the ground only after the IMU has been quiet a long time. Barometer readings converted
+// during a transmission never reach the phase: on 2026-11-01 those read about 46 m high at 22 dBm,
+// desk boards went to the air on them, and one stayed there 46 minutes and wrapped its chip
 //
 // What decides the phase
 constexpr float    kQuietAccelMps2 = 2.0f;      // a reading under this and kQuietGyro is quiet: lying in grass in some wind is not 0.5
@@ -166,20 +173,29 @@ constexpr uint32_t kSpellGapMs = 200;           // either goes on across a gap i
 constexpr float    kTurnedRad = 0.2618f;        // 15 deg, twice the still boards' 99th percentile
 constexpr uint32_t kTurnSpanMs = 5000;
 
-// Landed after a flight, the GPS looks for a fix to hold, then everything sleeps and wakes once a
-// ground transmit gap for one packet (FlightController.h). The receiver's own hAcc on a trusted 3D
-// fix, kFixRun in a row
+// Landed, after a flight or lying still on the pad, the GPS looks for a fix to hold, then everything
+// sleeps and wakes once a parked wake interval for one packet (FlightController.h). A good fix is the
+// receiver's trusted 3D fix with its own hAcc under kFixGoodMm. The first can take up to kFixFirstMs
+// from landing, the rest of kFixesHeld up to kFixMoreMs from the first, not necessarily in a row, and
+// the best found is held. None in kFixFirstMs parks holding no position (the user, 2026-11-30)
 constexpr uint32_t kFixGoodMm = 10000;
-constexpr uint32_t kFixFairMm = 20000;          // what will do once kFixRelaxMs have passed since landing
-constexpr uint32_t kFixRelaxMs = 300000;
-constexpr uint8_t  kFixRun = 5;
-constexpr uint32_t kFixAfterLandingMs = 30000;  // the first of the run no sooner than this after landing
-constexpr uint32_t kLandedJitterMs = 2000;      // each transmit gap asleep moves up to this either way, so boards that landed together don't keep colliding
-// Asleep, each wake looks this long for a fresh fix, longer every kAsleepFixLongEvery-th, and sends
-// the held one when none is good enough (the user, 2026-11-16)
-constexpr uint32_t kAsleepFixMs = 10000;
-constexpr uint32_t kAsleepFixLongMs = 60000;
-constexpr uint32_t kAsleepFixLongEvery = 10;
+constexpr uint8_t  kFixesHeld = 3;
+constexpr uint32_t kFixFirstMs = 300000;
+constexpr uint32_t kFixMoreMs = 300000;
+constexpr uint32_t kFixAfterLandingMs = 30000;  // the first no sooner than this after landing
+constexpr uint32_t kLandedJitterMs = 2000;      // each wake interval parked moves up to this either way, so boards that landed together don't keep colliding
+// Parked, a wake every parked wake interval and a GPS search every so many wakes, both in the settings
+// block, where 0 is these. The search stops at the first good fix, which replaces the held one; the
+// wakes between look for none (the user, 2026-11-30)
+constexpr uint32_t kParkedWakeMsDefault = 600000;     // 10 min (decided 2026-12-03)
+constexpr uint16_t kParkedFixEveryDefault = 6;        // so once an hour at the default wake
+constexpr uint32_t kParkedFixMs = 120000;
+// Parked, one barometer reading at each Stop1 chunk (kSleepMaxMs). One more than kParkedStepM off the
+// ground keeps the MCU up reading it every kEnvIntervalMs for kParkedWatchMs, each reading to the
+// phase, so a climb or a steady descent wakes the board for good. Both provisional until the
+// barometer is tested, like kDescentRateMps
+constexpr float    kParkedStepM = 3.0f;
+constexpr uint32_t kParkedWatchMs = 10000;
 // Gravity this far from where it lay when it fell asleep is a board that was moved: awake again. The
 // same 15 deg as kTurnedRad, picked, not measured. Gravity only, so the heading the magnetometer
 // corrects on a still board (70.6 deg once on board 17) can't wake it
@@ -192,6 +208,12 @@ constexpr float    kPhaseBaselineRateMps = 0.3f; // the ground baseline only fol
 constexpr float    kPhaseBaselineGain = 0.02f;   // per altitude reading, so about 10 s to settle on the barometer
 constexpr float    kRiseGainM = 15.0f;          // climbed this far above the baseline on the barometer, whatever the IMU says, is the air
 constexpr float    kRiseGainGpsM = 30.0f;       // on GPS altitude: it drifted 13 m on the ground on 2026-10-13
+// Falling this fast on the live altitude, every reading for this long, is the air with the IMU quiet.
+// Provisional until the barometer is tested: the drone drops fell at 7-9 m/s, a lift or stairs is
+// 1-3 m/s, so the in-air descent's 5 m/s (kDescentStepM); 2 s, so a 46 m transmit step, 0.8 s of
+// fast readings on the rate window, can't pass, and GPS needs two seconds in a row
+constexpr float    kDescentRateMps = 5.0f;
+constexpr uint32_t kDescentHeldMs = 2000;
 constexpr uint32_t kAltitudeStaleMs = 3000;     // an altitude source older than this is not live
 
 // How often a packet goes out: the gap after each, per flight phase (app/Phase.h), as a fresh image
@@ -319,13 +341,18 @@ constexpr uint32_t kImuWakeBudgetMs = 1500;
 
 // Sleep mode (WFI) between loop passes and in every wait of 1 ms or more. Only the core stops:
 // SysTick, the UARTs, I2C, SPI and the radio run on and SysTick wakes it each ms, so nothing waits
-// longer than it does now. Not Stop2, which stops millis() and the GPS port. The saving is not
+// longer than it does now. Not Stop1, which stops millis() and the GPS port. The saving is not
 // measured; false builds the old spinning loop for the comparison
 constexpr bool kSleepWhenIdle = true;
 
-// Landed with a fix held, Stop2 instead of WFI between wakes; false keeps WFI, for an A/B
+// Parked, Stop1 instead of WFI between wakes; false keeps WFI, for an A/B
 constexpr bool kDeepSleepWhenLanded = true;
-constexpr uint32_t kSleepMaxMs = 4000;   // one Stop2 at most: the IWDG (kWatchdogTimeoutMs) keeps counting through it
+// Parked, the IMU's stability detector wakes the board for good when it is moved, its INT on PB3 ending
+// the Stop1; a wake that doesn't reach the air parks again keeping its fix (docs/phases.md). Only our
+// IMU driver arms it, so it follows the driver; false turns it off and leaves the tilt check at each wake
+constexpr bool kWakeOnMotion = CHIPSAT_IMU_DRIVER == CHIPSAT_DRIVER_OWN;
+constexpr bool kBenchParked = CHIPSAT_BENCH_PARKED != 0;
+constexpr uint32_t kSleepMaxMs = 4000;   // one Stop1 at most: the IWDG (kWatchdogTimeoutMs) keeps counting through it
 
 // Sensor watchdogs (app/Health.h), all ms
 constexpr uint32_t kHealthGapMs = 200;                 // between any two recovery steps

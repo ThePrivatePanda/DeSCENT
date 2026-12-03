@@ -47,6 +47,7 @@ static uint32_t wantedCountBefore = 0;
 static uint32_t grantedUs[4] = {0, 0, 0, 0};
 static bool productIdSeen = false;
 static uint8_t productId[kSh2ProductIdResponseLength];
+static bool stabilityExited = false;   // since the last sleep()
 
 // Our side's sequence number per channel. The IMU doesn't seem to check them, sent anyway like shtp.c
 static uint8_t outSeq[kShtpChannelReports + 1] = {0, 0, 0, 0};
@@ -168,6 +169,8 @@ static uint8_t reportLength(uint8_t id)
       return kSh2ReportLength;
     case kSh2RotationVector:
       return kSh2RotationVectorLength;
+    case kSh2StabilityDetector:
+      return kSh2StabilityReportLength;
     default:
       return 0;
   }
@@ -175,6 +178,10 @@ static uint8_t reportLength(uint8_t id)
 
 static void takeReport(const uint8_t *report)
 {
+  if (report[0] == kSh2StabilityDetector) {
+    stabilityExited = stabilityExited || ((report[4] | report[5] << 8) & kSh2StabilityExited) != 0;
+    return;
+  }
   for (uint8_t i = 0; i < 4; ++i) {
     if (report[0] != kReportIds[i]) {
       continue;
@@ -317,10 +324,11 @@ static void handlePacket()
       walkControl(cargo, length);
       break;
     case kShtpChannelReports:
+    case kShtpChannelWake:
       walkReports(cargo, length);
       break;
     default:
-      break;   // wake and gyro rotation vector channels, never turned on
+      break;   // the gyro rotation vector channel, never turned on
   }
 }
 
@@ -349,11 +357,12 @@ static bool pollUntil(I2cBus &bus, System &system, uint16_t timeoutMs, bool (*do
 enum class Enable : uint8_t { NotSent, Sent, Confirmed };
 
 // Set Feature (BNO085 datasheet Figure 1-33)
-static Status sendSetFeature(I2cBus &bus, uint8_t index, uint32_t intervalUs)
+static Status sendSetFeature(I2cBus &bus, uint8_t reportId, uint8_t flags, uint32_t intervalUs)
 {
   uint8_t command[kSh2SetFeatureLength] = {0};
   command[0] = kSh2SetFeature;
-  command[1] = kReportIds[index];
+  command[1] = reportId;
+  command[2] = flags;
   command[5] = static_cast<uint8_t>(intervalUs);
   command[6] = static_cast<uint8_t>(intervalUs >> 8);
   command[7] = static_cast<uint8_t>(intervalUs >> 16);
@@ -368,7 +377,7 @@ static Enable enableReport(I2cBus &bus, System &system, uint8_t index, uint32_t 
   wantedIndex = index;
   wantedCountBefore = slots[index].count;
   featureReplies &= static_cast<uint8_t>(~(1U << index));
-  if (sendSetFeature(bus, index, intervalUs) != Status::Ok) {
+  if (sendSetFeature(bus, kReportIds[index], 0, intervalUs) != Status::Ok) {
     return Enable::NotSent;
   }
   const bool answered = pollUntil(bus, system, kImuReplyWaitMs, [] {
@@ -497,6 +506,7 @@ Status Imu::begin(uint16_t reportIntervalMs)
   reportIntervalMs_ = reportIntervalMs;
   sleeping_ = false;
   ready_ = false;
+  begun_ = true;
   LOG_I(Imu, "start");
   const uint32_t startMs = system_.nowMs();
   const char *reason = "noack";
@@ -576,12 +586,18 @@ Status Imu::begin(uint16_t reportIntervalMs)
 
 void Imu::service()
 {
+  // Setup's boot packet waits on this before Wire is up, when the bus reads both lines low. The bus
+  // watch would take that for a bus the IMU holds and reset the IMU at the first loop, on a parked
+  // board just after its sleep command (pull 1837-board18, 2026-11-30)
+  if (!begun_) {
+    return;
+  }
   if (!ready_) {
     restartStep();
   } else if (!sleeping_) {
     update();
     if (ready_ && intervalIndex < 4) {
-      if (sendSetFeature(bus_, intervalIndex, static_cast<uint32_t>(reportIntervalMs_) * 1000UL) == Status::Ok) {
+      if (sendSetFeature(bus_, kReportIds[intervalIndex], 0, static_cast<uint32_t>(reportIntervalMs_) * 1000UL) == Status::Ok) {
         ++intervalIndex;
         intervalTries = 0;
       } else if (++intervalTries >= kImuEnableAttempts) {
@@ -656,7 +672,7 @@ void Imu::restartStep()
 
     case Restart::Enabling:
       // one enable per call, not confirmed. The reports showing up in update() are the check
-      if (sendSetFeature(bus_, restartIndex, static_cast<uint32_t>(reportIntervalMs_) * 1000UL) != Status::Ok) {
+      if (sendSetFeature(bus_, kReportIds[restartIndex], 0, static_cast<uint32_t>(reportIntervalMs_) * 1000UL) != Status::Ok) {
         restartFailed(now, kWhyNoEnable, "enable");
         return;
       }
@@ -860,6 +876,17 @@ Status Imu::sleep()
   }
 
   LOG_D(Imu, "sleep") { line.field("step", "start"); }
+  // Only always-on and wake sensors run through the sleep command (datasheet 1.3.1), and only a wake
+  // sensor's report asserts INT for a sleeping host. No reply is waited for: the 0xFC and anything else
+  // queued are read by drainAsleep(). Not armed, it still sleeps, and the tilt check at each wake is left
+  stabilityExited = false;
+  if (kWakeOnMotion &&
+      sendSetFeature(bus_, kSh2StabilityDetector, kSh2FeatureWake | kSh2FeatureAlwaysOn, kSh2StabilityIntervalUs) != Status::Ok) {
+    LOG_W(Imu, "sleep") {
+      line.field("ok", false);
+      line.field("step", "arm");
+    }
+  }
   const uint8_t command = kImuCommandSleep;
   const Status status = sendPacket(bus_, kShtpChannelExecutable, &command, 1);
   if (status != Status::Ok) {
@@ -873,6 +900,27 @@ Status Imu::sleep()
   sleeping_ = true;
   LOG_I(Imu, "sleep") { line.field("ok", true); }
   return Status::Ok;
+}
+
+// Up to kImuRestartReads packets, until the hub has none. A reset the hub did by itself while asleep
+// loses the detector and the reports: restartStep() has it from the next service(), at the next wake
+bool Imu::drainAsleep()
+{
+  if (!ready_ || !sleeping_) {
+    return false;
+  }
+  for (uint8_t read = 0; read < kImuRestartReads; ++read) {
+    if (readPacket(bus_) != Status::Ok || packetLength == 0) {
+      break;
+    }
+    handlePacket();
+  }
+  if (resetSeen) {
+    LOG_W(Imu, "reset") { line.field("asleep", true); }
+    lose(true);
+    return false;
+  }
+  return stabilityExited;
 }
 
 Status Imu::wake()

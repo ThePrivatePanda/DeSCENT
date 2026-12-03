@@ -73,6 +73,7 @@ void FlightPhase::sample(Track &t, uint32_t nowMs, float altitudeM)
     t.flat = false;   // back after a gap, so the flat starts again
     t.binIndex = UINT32_MAX;
     t.lowM = altitudeM;
+    t.descentFromMs = nowMs;
   }
   const uint32_t bin = nowMs / kDescentBinMs;
   if (bin != t.binIndex) {
@@ -106,6 +107,9 @@ void FlightPhase::sample(Track &t, uint32_t nowMs, float altitudeM)
       t.rateMps = (altitudeM - t.histM[at]) * 1000.0f / static_cast<float>(ageMs);
       break;
     }
+  }
+  if (t.rateMps > -kDescentRateMps) {
+    t.descentFromMs = nowMs;
   }
 
   if (!t.have) {
@@ -208,12 +212,19 @@ void FlightPhase::imuLost(uint32_t nowMs)
   judge(nowMs);
 }
 
-void FlightPhase::tilted(uint32_t nowMs)
+void FlightPhase::park()
+{
+  bootAir_ = false;
+  logChanged_ = true;
+  landed_ = true;
+}
+
+void FlightPhase::movedAsleep(uint32_t nowMs, uint8_t why)
 {
   stillSinceMs_ = nowMs;
   if (!imuFast()) {
     waking_ = true;
-    noteSystem(kSourcePhase, kPhaseImuFast, kPartImu, kWhyTilted, 0, nowMs);
+    noteSystem(kSourcePhase, kPhaseImuFast, kPartImu, why, 0, nowMs);
   }
 }
 
@@ -309,7 +320,9 @@ void FlightPhase::enter(Phase next, uint32_t nowMs, uint8_t why, uint8_t part)
   waking_ = false;
   landed_ = next == Phase::Ground;
   if (next == Phase::Air) {
-    altitudeInAir_ = false;
+    airWhy_ = why;
+    airPart_ = part;
+    altitudeSeen_ = false;
     stillSinceMs_ = nowMs;
   } else {
     settle();
@@ -341,7 +354,9 @@ void FlightPhase::judge(uint32_t nowMs)
     // been on the ground since a hover or a missed take-off, and a drop shorter than kRiseGainM never
     // climbs back past the baseline. A climb needs nothing from the IMU: with transmit readings kept
     // out the barometer can be taken at its word, and a drone climbs smoothly with its IMU often
-    // quiet (board 15's missed drop, 2026-11-08). It is judged on the last whole second's lowest
+    // quiet (board 15's missed drop, 2026-11-08). It is judged on the last whole second's lowest. A
+    // steady descent is a fall the IMU missed, timed on the readings so a judge between two GPS
+    // seconds can't count the second still to come
     uint8_t why = 0;
     if (imuValid_ && spinLastMs_ - spinSinceMs_ >= kTumbleMs && nowMs - spinLastMs_ <= kSpellGapMs) {
       why = kWhyTumbling;
@@ -352,35 +367,51 @@ void FlightPhase::judge(uint32_t nowMs)
       why = kWhyMotionHint;
     } else if (t != nullptr && t->lowM - t->baselineM >= t->riseGainM) {
       why = kWhyClimb;
+    } else if (t != nullptr && t->lastMs - t->descentFromMs >= kDescentHeldMs) {
+      why = kWhyDescent;
     }
     if (why != 0) {
-      enter(Phase::Air, nowMs, why, why == kWhyClimb ? sourcePart() : kPartImu);
+      enter(Phase::Air, nowMs, why, why == kWhyClimb || why == kWhyDescent ? sourcePart() : kPartImu);
       return;
     }
     if (waking_ && nowMs - stillSinceMs_ >= kWakeQuietMs) {
       waking_ = false;
       noteSystem(kSourcePhase, kPhaseImuSlow, kPartImu, kWhyQuiet, 0, nowMs);
     }
+    if (t != nullptr) {
+      altitudeSeen_ = true;
+    }
     // without this boot-air might never end and the chip would wrap over older flights
-    if (!bootAir_) {
+    if (bootAir_) {
+      const bool rest = nowMs - stillSinceMs_ >= kLandedMs && (t == nullptr || t->flatFor(nowMs, kLandedMs));
+      if (rest || nowMs >= kBootAirMaxMs) {
+        if (rest) {
+          noteSystem(kSourcePhase, kPhaseBootAirEnd, kPartImu, kWhyQuiet, 0, nowMs);
+        } else {
+          noteSystem(kSourcePhase, kPhaseBootAirEnd, kPartNone, kWhyBootAirLimit, 0, nowMs);
+        }
+        bootAir_ = false;
+        logChanged_ = true;
+        settle();
+      }
       return;
     }
-    const bool rest = nowMs - stillSinceMs_ >= kLandedMs && (t == nullptr || t->flatFor(nowMs, kLandedMs));
-    if (rest || nowMs >= kBootAirMaxMs) {
-      if (rest) {
-        noteSystem(kSourcePhase, kPhaseBootAirEnd, kPartImu, kWhyQuiet, 0, nowMs);
-      } else {
-        noteSystem(kSourcePhase, kPhaseBootAirEnd, kPartNone, kWhyBootAirLimit, 0, nowMs);
+    // A board mounted and waiting lands too, on the same rules, so it parks and saves its battery
+    // (the user, 2026-11-30). A still one does so on the reading after boot-air ends at rest. The
+    // phase doesn't change, so changed() stays quiet and no packet is made due
+    if (!landed_) {
+      const uint8_t why = landing(nowMs, t);
+      if (why != 0) {
+        noteSystem(kSourcePhase, kPhaseToGround, kPartImu, kWhyPad, why, nowMs);
+        landed_ = true;
+        settle();
       }
-      bootAir_ = false;
-      logChanged_ = true;
-      settle();
     }
     return;
   }
 
   if (t != nullptr) {
-    altitudeInAir_ = true;
+    altitudeSeen_ = true;
   }
   const uint8_t why = landing(nowMs, t);
   if (why != 0) {
@@ -392,11 +423,11 @@ void FlightPhase::judge(uint32_t nowMs)
 // altitude flat as well lands it at kLandedMs, and kLandedImuMs lands it whatever the altitude does:
 // on 2026-11-08 the barometer kept boards lying still from ever reading flat. With no altitude live
 // all through the air, kGroundQuietMs quiet. An IMU with no readings is quiet, dead or in a gap
-// (decided 2026-11-16): the altitude is only the backup
+// (decided 2026-11-16): the altitude is only the backup. The pad landing is judged the same way
 uint8_t FlightPhase::landing(uint32_t nowMs, Track *t)
 {
   const uint32_t quietMs = nowMs - stillSinceMs_;
-  if (!altitudeInAir_) {
+  if (!altitudeSeen_) {
     return quietMs >= kGroundQuietMs ? kWhyQuietNoAlt : 0;
   }
   if (quietMs >= kLandedMs && (t == nullptr || t->flatFor(nowMs, kLandedMs))) {

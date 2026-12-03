@@ -19,6 +19,14 @@ struct ResetCause
   bool radioIllegalAccess = false;
 };
 
+// What a sleepFor did: how long it slept, and whether the IMU's INT fell since the last one, during it
+// or before (watchImuInt)
+struct Slept
+{
+  uint32_t ms = 0;
+  bool imuInt = false;
+};
+
 class System
 {
 public:
@@ -28,10 +36,16 @@ public:
   // Sleeps until the next interrupt, the 1 ms tick at the latest (config.h kSleepWhenIdle)
   void idleUntilTick() const;
 
-  // Stop2 for ms, kSleepMaxMs at most, then back on the core's clock with nowMs() moved on by what
-  // it slept, which it returns. Everything but LSI stops: nothing is received meanwhile, and anything
-  // still being sent is cut off. Feeds the watchdog first
-  uint32_t sleepFor(uint32_t ms) const;
+  // Stop1 for ms, kSleepMaxMs at most, then back on the core's clock with nowMs() moved on by what
+  // it slept. Everything but LSI stops: nothing is received meanwhile, and anything still being sent
+  // is cut off. The IMU's INT falling ends it early while watched. Feeds the watchdog first
+  Slept sleepFor(uint32_t ms) const;
+
+  // The BNO085's H_INTN (kImuIntPin), low while the hub has something to be read. Watched, its falling
+  // edge is a Stop1 wake source and is latched for sleepFor to report. Asking for what it is already
+  // does nothing
+  void watchImuInt(bool on);
+  bool imuIntLow() const;
 
   // for the GPS port, it only buffers 64 bytes
   void onWait(void (*idle)()) { idle_ = idle; }

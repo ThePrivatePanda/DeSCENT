@@ -424,13 +424,20 @@ set(select "")
 if(PROBE)
   set(select -c "adapter serial ${PROBE}")
 endif()
-execute_process(COMMAND "${OPENOCD_DIR}/bin/openocd${EXE}"
-                        -s "${OPENOCD_DIR}/openocd/scripts"
-                        -f interface/stlink.cfg ${select}
-                        -f target/stm32wlx.cfg
-                        -c "program {${BUILD}/chipsat.elf} verify reset exit"
+set(openocd "${OPENOCD_DIR}/bin/openocd${EXE}" -s "${OPENOCD_DIR}/openocd/scripts" -f interface/stlink.cfg ${select})
+set(program -f target/stm32wlx.cfg -c "program {${BUILD}/chipsat.elf} verify reset exit")
+# Under reset first: a board in Stop has its debug block off, and a new module may not answer a
+# plain attach either. Not every board has NRST on the probe connector, so a plain attach is
+# tried after
+execute_process(COMMAND ${openocd} -c "reset_config srst_only srst_nogate connect_assert_srst" ${program}
                 RESULT_VARIABLE rc)
+if(rc EQUAL 0)
+  message("flashed under reset, and reset")
+  return()
+endif()
+message("could not flash under reset (is NRST wired to the probe?), trying a plain attach")
+execute_process(COMMAND ${openocd} ${program} RESULT_VARIABLE rc)
 if(NOT rc EQUAL 0)
   message(FATAL_ERROR "flash failed. Is the ST-Link plugged in and the board powered? 'probes' lists the ST-Links")
 endif()
-message("flashed and reset")
+message("flashed with a plain attach, and reset")

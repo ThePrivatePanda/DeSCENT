@@ -51,9 +51,11 @@ public:
   // Called when the IMU's data is older than the controller trusts, every loop until it is back
   void imuLost(uint32_t nowMs);
 
-  // Asleep after landing the controller found gravity turned since it fell asleep: the board was
-  // moved, so as a moving reading at 1 Hz, 20 Hz and the quiet timers from now
-  void tilted(uint32_t nowMs);
+  // Asleep after landing the controller found the board moved: gravity turned since it fell asleep
+  // (kWhyTilted) or the IMU's stability detector (kWhyMoved). As a moving reading at 1 Hz, 20 Hz and
+  // the quiet timers from now
+  void movedAsleep(uint32_t nowMs, uint8_t why);
+  void park();   // CHIPSAT_BENCH_PARKED: on the ground and landed, with boot-air over
 
   Phase phase() const { return phase_; }
 
@@ -66,8 +68,14 @@ public:
   // 20 Hz: boot-air, the air, and the ground once something moved. 1 Hz otherwise
   bool imuFast() const { return bootAir_ || phase_ == Phase::Air || waking_; }
 
-  // On the ground after a spell in the air this boot. Boot-air ending doesn't count
+  // On the ground and at rest by a landing's rules (landing()): after a spell in the air this boot,
+  // or on the pad, never flown since boot-air ended (event reason kWhyPad). Boot-air ending is not
+  // one by itself. Only going to the air clears it, so it holds through the parked state
   bool landed() const { return landed_; }
+
+  // What took it to the air last, the reason and part its kPhaseToAir event had
+  uint8_t airWhy() const { return airWhy_; }
+  uint8_t airPart() const { return airPart_; }
 
   // Which altitude is live, as of the last sample: the barometer first, else GPS
   AltitudeSource altitudeSource() const { return source_; }
@@ -94,6 +102,7 @@ private:
     uint32_t lastMs = 0;
     float riseGainM = 0.0f;   // how far above the baseline is the air, on this source
     float flatM = 0.0f;       // how far each second's lowest and highest may spread and still be flat
+    uint32_t descentFromMs = 0;   // the last reading not falling kDescentRateMps, or the first after a gap
 
     // The second filling now, and the span of whole seconds before it that stayed flat
     uint32_t binIndex = UINT32_MAX;
@@ -138,11 +147,13 @@ private:
   bool logChanged_ = false;
   bool waking_ = false;
   bool landed_ = false;
+  uint8_t airWhy_ = 0;
+  uint8_t airPart_ = 0;
   AltitudeSource source_ = AltitudeSource::None;
 
   Track baro_;
   Track gps_;
-  bool altitudeInAir_ = false;   // a source was live at some point of this air
+  bool altitudeSeen_ = false;   // a source was live at some point of this air, or of the ground before a pad landing
   Bin bins_[ChipSatConfig::kDescentBins + 1];   // by time, the one filling and the kDescentBins before it
 
   // The last kMotionWindowMs of IMU readings by time, a bit for each slot whose reading moved. The

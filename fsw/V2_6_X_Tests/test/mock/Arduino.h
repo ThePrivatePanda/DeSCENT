@@ -58,6 +58,7 @@ class HardwareSerial : public Stream {
 #define PB9 25
 #define PB13 29
 #define PB14 30
+#define PB3 19
 #define PB4 20
 #define PB6 22
 #define PB7 23

@@ -29,8 +29,15 @@ public:
   ChipSatPlatform::Status begin(uint16_t reportIntervalMs);
   void service();   // call every loop pass
   ChipSatPlatform::Status waitForFresh(uint16_t timeoutMs);
-  ChipSatPlatform::Status sleep();   // Ok if already asleep
+  // Ok if already asleep. Own driver with kWakeOnMotion: first turns the stability detector on as an
+  // always-on wake sensor, so every sleep arms it, after any reset too. It stays on once awake, where
+  // nothing but drainAsleep() looks at it
+  ChipSatPlatform::Status sleep();
   ChipSatPlatform::Status wake();    // Ok if it wasn't asleep
+
+  // Asleep: reads what the hub has queued, which lets its INT go high again. True once the stability
+  // detector has said it left stable since sleep(). Library driver: never armed, false
+  bool drainAsleep();
 
   // All four reports at a new interval, no reset. Own driver: one Set Feature a service() call and
   // no wait for the replies, the reports coming at the new rate are the check. Kept for any restart
@@ -71,6 +78,7 @@ private:
   uint16_t reportIntervalMs_ = 50;
   bool ready_ = false;
   bool sleeping_ = false;
+  bool begun_ = false;   // own driver only
 
   uint8_t missing_ = 0;
   uint8_t tries_[4] = {0, 0, 0, 0};

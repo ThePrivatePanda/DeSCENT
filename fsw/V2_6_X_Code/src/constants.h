@@ -18,6 +18,7 @@ constexpr uint32_t kI2cSclPin = PB15;
 constexpr uint32_t kGpsRxPin = PC1;   // (rx, tx) is right, the core swaps the LPUART pins itself
 constexpr uint32_t kGpsTxPin = PC0;
 constexpr uint32_t kImuResetPin = PB4;   // BNO085 NRST, R15 pulls it up. Driven only during a pin reset
+constexpr uint32_t kImuIntPin = PB3;     // BNO085 H_INTN, a 10k pull-up. JTDO at reset, free with SWD only. On V2.5.0's schematic, not checked on V2.6.x
 
 // failed probes in a row before the bench scan gives up
 constexpr uint8_t kI2cStuckTransfers = 3;
@@ -74,6 +75,7 @@ constexpr uint8_t  kShtpChannelCommand = 0;     // the advertisement comes on th
 constexpr uint8_t  kShtpChannelExecutable = 1;
 constexpr uint8_t  kShtpChannelControl = 2;
 constexpr uint8_t  kShtpChannelReports = 3;
+constexpr uint8_t  kShtpChannelWake = 4;        // reports of sensors turned on as wake sensors
 constexpr uint8_t  kShtpChunkLength = 32;       // Wire's own buffer size, so it never reallocs
 constexpr uint16_t kShtpPacketMax = 384;        // SparkFun's receive buffer, the advertisement fits
 
@@ -113,6 +115,18 @@ constexpr uint8_t kSh2Magnetometer = 0x03;      // calibrated
 constexpr uint8_t kSh2RotationVector = 0x05;
 constexpr uint8_t kSh2ReportLength = 10;        // id, sequence, status, delay, x y z
 constexpr uint8_t kSh2RotationVectorLength = 14;   // plus real and accuracy
+// Stability detector: stable entered or exited, accelerometer only, 0.12 + 0.01 mA at 31.25 Hz (BNO08X
+// datasheet Figure 6-17). Threshold 0.784 m/s2 for 500 ms by default (2.4.1, FRS 0xED85, left alone).
+// Its report is a 16 bit flag field after the usual four bytes (sh2_SensorValue.h); the length is
+// checked against the advertisement at boot
+constexpr uint8_t  kSh2StabilityDetector = 0x1C;
+constexpr uint8_t  kSh2StabilityReportLength = 6;
+constexpr uint16_t kSh2StabilityExited = 2;
+constexpr uint32_t kSh2StabilityIntervalUs = 32000;
+// Set Feature flags byte (sh2.c FEAT_*): a wake sensor asserts H_INTN while the host sleeps, an
+// always-on one keeps running after the sleep command
+constexpr uint8_t kSh2FeatureWake = 0x04;
+constexpr uint8_t kSh2FeatureAlwaysOn = 0x08;
 
 // Fixed point: value / 2^Q (sh2_SensorValue.c)
 constexpr uint8_t kSh2LinearAccelerationQ = 8;  // m/s^2

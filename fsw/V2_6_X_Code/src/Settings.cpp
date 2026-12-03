@@ -93,6 +93,7 @@ constexpr BlockBytes buildBlock()
     putRate(out.b + kOffRates + kRateBytes * p, defaultTransmit(p));
     putRate(out.b + kOffRates + kRateBytes * (kPhases + p), defaultLog(p));
   }
+  // the parked fields stay 0, the defaults, so a ground app that wants 138 to 157 clear can still write it
   const uint16_t crc = calculateCRC16(out.b, kOffCrc);
   out.b[kOffCrc] = crc & 0xFF;
   out.b[kOffCrc + 1] = (crc >> 8) & 0xFF;
@@ -117,6 +118,8 @@ Settings compiledDefaults()
     out.transmit[p] = defaultTransmit(p);
     out.log[p] = defaultLog(p);
   }
+  out.parkedWakeMs = 0;
+  out.parkedFixEvery = 0;
   return out;
 }
 
@@ -188,8 +191,29 @@ bool usable(const Settings& settings, const char** whyNot)
       return false;
     }
   }
+  if (settings.parkedWakeMs != 0 && (settings.parkedWakeMs < kParkedWakeMinMs || settings.parkedWakeMs > kParkedWakeMaxMs)) {
+    *whyNot = "a parked wake interval outside 5 s to 1 h";
+    return false;
+  }
+  if (settings.parkedFixEvery > kParkedFixEveryMax) {
+    *whyNot = "a GPS search every 1 to 1000 parked wakes";
+    return false;
+  }
   *whyNot = nullptr;
   return true;
+}
+
+// FlightController takes the jitter off the interval with nothing to stop it going under 0
+static_assert(kParkedWakeMinMs > kLandedJitterMs && kParkedWakeMsDefault > kLandedJitterMs, "parked wake interval under the jitter");
+
+uint32_t parkedWakeMs(const Settings& settings)
+{
+  return settings.parkedWakeMs != 0 ? settings.parkedWakeMs : kParkedWakeMsDefault;
+}
+
+uint16_t parkedFixEvery(const Settings& settings)
+{
+  return settings.parkedFixEvery != 0 ? settings.parkedFixEvery : kParkedFixEveryDefault;
 }
 
 Parse parse(const uint8_t block[kBlockBytes], Settings* out, const char** whyNot)
@@ -228,6 +252,8 @@ Parse parse(const uint8_t block[kBlockBytes], Settings* out, const char** whyNot
       rate.socIntervalMs[i] = get32(r + kRateInterval + 4 * i);
     }
   }
+  wanted.parkedWakeMs = get32(block + kOffParkedWake);
+  wanted.parkedFixEvery = static_cast<uint16_t>(block[kOffParkedFix] | block[kOffParkedFix + 1] << 8);
 
   if (!usable(wanted, whyNot)) {
     return Parse::kRejected;

@@ -2,6 +2,7 @@
 // drivers and a chip kept in RAM, and the landed states down to the wakes while asleep. Once per
 // module
 //   for m in 1 2; do g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -DCHIPSAT_RADIO_MODULE=$m test/test_flight_loop.cpp ../V2_6_X_Code/src/app/{FlightController,FlashLog,Phase,Health,SensorWatch,Telemetry,RateGap,ImuValidity}.cpp ../V2_6_X_Code/src/Settings.cpp ../V2_6_X_Code/src/log/Log.cpp -o /tmp/flightloop$m && /tmp/flightloop$m; done
+// Once more with -DCHIPSAT_IMU_DRIVER=1 for the motion wake turned off (kWakeOnMotion follows the driver)
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,8 @@ struct World
 {
   float groundM = 100.0f;
   float climbM = 30.0f;
+  uint32_t sinkFromMs = 0xFFFFFFFF;   // the barometer falls sinkMps from here on
+  float sinkMps = 8.0f;
   uint32_t climbAtMs = 0xFFFFFFFF;   // the barometer reads groundM + climbM from here on
   uint32_t moveAtMs = 0xFFFFFFFF;    // and the IMU a running drone from here on
   uint32_t landAtMs = 0xFFFFFFFF;    // both back on the ground and still from here on
@@ -34,6 +37,7 @@ struct World
   uint32_t fixMissingMs = 0xFFFFFFFF;   // this second's NAV-PVT never comes
   uint32_t noFixFromMs = 0xFFFFFFFF;    // NAV-PVTs keep coming from here, none with a fix
   uint32_t utcFromMs = 0xFFFFFFFF;      // the receiver has resolved time from here
+  uint32_t fixAfterWakeMs = 0;          // no NAV-PVT this long after each wake of the receiver
   int standbys = 0;
   int wakes = 0;
   int gpsTouchedAsleep = 0;   // restarts while in standby
@@ -42,6 +46,7 @@ struct World
   bool gpsOn = true;
   uint32_t gpsWokeMs = 0;
   std::vector<uint32_t> searches;   // ms from each wake of the GPS to its standby
+  std::vector<uint32_t> gpsWakes;   // when
   ChipSatSensors::Quaternionf orientation;   // lying flat
   uint32_t fedMs = 0;
   uint32_t longestUnfedMs = 0;   // between two feeds of the watchdog, from asleepFromMs on
@@ -69,6 +74,13 @@ struct World
   uint32_t knockEveryMs = 0;   // one moving reading this often
   uint32_t envStartedMs = 0;
   std::string boot;   // the IMU's pin, Wire and the IMU's begin, in the order they ran
+  uint32_t intFallsAtMs = 0xFFFFFFFF;   // the stability detector leaves stable: its report queued, INT low
+  bool stabilityExited = false;   // queued since the IMU's last sleep
+  bool intLow = false;            // the hub has something to be read
+  bool intWatched = false;
+  bool intWatchedEver = false;
+  int drains = 0;
+  int sleepsIntLow = 0;   // Stop1 entered with INT watched and already low: nothing would end it
 };
 static World world;
 
@@ -115,8 +127,16 @@ void System::waitMs(uint32_t ms) const
   fed();
 }
 void System::idleUntilTick() const {}
-// kSleepMaxMs at most and a feed before it, as the real one
-uint32_t System::sleepFor(uint32_t ms) const
+static void intFalls()
+{
+  if (fakeNow >= world.intFallsAtMs) {
+    world.intFallsAtMs = 0xFFFFFFFF;
+    world.intLow = true;
+    world.stabilityExited = true;
+  }
+}
+// kSleepMaxMs at most and a feed before it, as the real one, and INT falling while watched ends it there
+Slept System::sleepFor(uint32_t ms) const
 {
   ms = std::min(ms, ChipSatConfig::kSleepMaxMs);
   fed();
@@ -124,8 +144,25 @@ uint32_t System::sleepFor(uint32_t ms) const
   world.sleepsWithRing += currentLog->waiting() > 0 ? 1 : 0;
   world.sleepsFlashOn += currentFlash->paused() ? 0 : 1;
   world.sleepsAwakeParts += !currentImu->sleeping() || world.gpsOn ? 1 : 0;
+  world.sleepsIntLow += world.intWatched && world.intLow ? 1 : 0;
+  if (world.intWatched && world.intFallsAtMs > fakeNow && world.intFallsAtMs - fakeNow <= ms) {
+    const uint32_t slept = world.intFallsAtMs - fakeNow;
+    fakeNow = world.intFallsAtMs;
+    intFalls();
+    return Slept{slept, true};
+  }
   fakeNow += ms;
-  return ms;
+  return Slept{ms, false};
+}
+void System::watchImuInt(bool on)
+{
+  world.intWatched = on;
+  world.intWatchedEver = world.intWatchedEver || on;
+}
+bool System::imuIntLow() const
+{
+  intFalls();
+  return world.intLow;
 }
 void System::startWatchdog(uint32_t) {}
 void System::feedWatchdog() const { fed(); }
@@ -204,7 +241,16 @@ void Imu::service()
     ++events_[i];
   }
 }
-Status Imu::sleep() { sleeping_ = true; return Status::Ok; }
+Status Imu::sleep() { sleeping_ = true; world.stabilityExited = false; return Status::Ok; }
+bool Imu::drainAsleep()
+{
+  if (!ready_ || !sleeping_) {
+    return false;
+  }
+  ++world.drains;
+  world.intLow = false;
+  return world.stabilityExited;
+}
 Status Imu::wake() { sleeping_ = false; return Status::Ok; }
 Status Imu::resetHub() { return Status::Ok; }
 Status Imu::fullRestart() { return Status::Ok; }
@@ -218,7 +264,8 @@ Status Gps::read() { return Status::Ok; }
 void Gps::service()
 {
   const uint32_t second = fakeNow - fakeNow % 1000;
-  if (standby_ || fakeNow < world.fixFromMs || (pvtSeen_ && second == lastPvtMs_) || second == world.fixMissingMs) {
+  if (standby_ || fakeNow < world.fixFromMs || fakeNow - world.gpsWokeMs < world.fixAfterWakeMs ||
+      (pvtSeen_ && second == lastPvtMs_) || second == world.fixMissingMs) {
     return;
   }
   pvtSeen_ = byteSeen_ = true;
@@ -251,6 +298,7 @@ Status Gps::wake()
   standby_ = false;
   world.gpsOn = true;
   world.gpsWokeMs = fakeNow;
+  world.gpsWakes.push_back(fakeNow);
   ++world.wakes;
   return Status::Ok;
 }
@@ -267,6 +315,9 @@ Status EnvSensor::read()
   data_.valid = true;
   data_.updatedMs = fakeNow;
   data_.altitudeM = fakeNow >= world.climbAtMs && fakeNow < world.landAtMs ? world.groundM + world.climbM : world.groundM;
+  if (fakeNow >= world.sinkFromMs) {
+    data_.altitudeM -= world.sinkMps * static_cast<float>(fakeNow - world.sinkFromMs) / 1000.0f;
+  }
   if (world.onAir || (!world.txEnd.empty() && world.txEnd.back() >= world.envStartedMs)) {
     data_.altitudeM += world.txOffsetM;
   }
@@ -904,36 +955,6 @@ static std::unique_ptr<Board> flyAndLand(uint32_t fixFromMs, uint32_t haccMm)
   return board;
 }
 
-// The fix to hold: five trusted fixes in a row under 10 m, the first 30 s after landing; under 20 m
-// once 5 min have passed; a missing second starts the five again; 30 m never does
-static void testGoodFix()
-{
-  std::unique_ptr<Board> board = flyAndLand(100000, 5000);
-  runUntil(*board, 230000);
-  const uint32_t landed = landedMs();
-  const uint32_t good = world.standbyMs;
-  printf("     landed %u ms, asleep %u ms\n", static_cast<unsigned int>(landed), static_cast<unsigned int>(good));
-  check(landed > 145000 && landed < 155000, "landing 30 s after the board came to rest");
-  check(world.standbys >= 1 && good >= landed + 34000 && good <= landed + 36000,
-        "5 m fixes all along: asleep on the fifth from 30 s after landing");
-
-  board = flyAndLand(100000, 5000);
-  world.fixMissingMs = good - good % 1000 - 2000;   // the third of the five
-  runUntil(*board, 230000);
-  check(world.standbys >= 1 && world.standbyMs >= good + 2000, "a missing second inside the five starts them again");
-
-  board = flyAndLand(100000, 15000);
-  runUntil(*board, landed + 290000);
-  check(world.standbys == 0, "15 m fixes: not good enough for 5 min");
-  runUntil(*board, landed + 320000);
-  check(world.standbys == 1 && world.standbyMs >= landed + 300000 && world.standbyMs <= landed + 306000,
-        "and held once 5 min have passed, under 20 m");
-
-  board = flyAndLand(100000, 30000);
-  runUntil(*board, landed + 400000);
-  check(world.standbys == 0, "30 m fixes: never held, the GPS keeps trying");
-}
-
 static ChipSatSettings::Rate &transmitRate(ChipSatApp::Phase phase)
 {
   auto &settings = const_cast<ChipSatSettings::Settings &>(ChipSatSettings::active());
@@ -961,11 +982,138 @@ static std::vector<ChipSatTelemetry::TelemetryPacket> sentAfter(uint32_t ms)
   return out;
 }
 
-// Flown, landed at 120 s, asleep on its fifth fix about a minute later. The watchdog is watched from
-// the return on
-static std::unique_ptr<Board> asleep()
+// The board has booted on the defaults and the parked fields are changed under it, as logRate does
+static void parked(uint32_t wakeMs, uint16_t every)
+{
+  auto &settings = const_cast<ChipSatSettings::Settings &>(ChipSatSettings::active());
+  settings.parkedWakeMs = wakeMs;
+  settings.parkedFixEvery = every;
+}
+
+// the uptime of the first console line holding text after from, 0 if none
+static uint32_t lineMs(const char *text, size_t from)
+{
+  const size_t at = captured.find(text, from);
+  if (at == std::string::npos) {
+    return 0;
+  }
+  const size_t start = captured.rfind('\n', at) + 1;
+  return static_cast<uint32_t>(atol(captured.c_str() + captured.find(' ', captured.find(' ', start) + 1)));
+}
+
+static uint32_t systemDetail(uint8_t what, uint8_t reason)
+{
+  uint32_t detail = 0xFFFFFFFF;
+  for (const SystemRecord &r : systemOnChip()) {
+    if (r.source == ChipSatLog::kSourcePhase && r.what == what && r.reason == reason) {
+      detail = r.detail;
+    }
+  }
+  return detail;
+}
+
+// The fix to hold (the user, 2026-11-30): the first good one no sooner than 30 s after landing and
+// within 5 min of it, then up to 5 min from it for two more, not necessarily in a row, the best of
+// them held. None in 5 min parks holding no position: its packets 0, 0 with the GPS bit clear
+static void testFixToHold()
+{
+  using namespace ChipSatLog;
+  const uint32_t wakeMs = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
+  std::unique_ptr<Board> board = flyAndLand(100000, 5000);
+  runUntil(*board, 230000);
+  const uint32_t landed = landedMs();
+  const uint32_t good = world.standbyMs;
+  printf("     landed %u ms, parked %u ms\n", static_cast<unsigned int>(landed), static_cast<unsigned int>(good));
+  check(landed > 145000 && landed < 155000, "landing 30 s after the board came to rest");
+  check(world.standbys == 1 && good >= landed + 32000 && good <= landed + 34000,
+        "5 m fixes all along: parked on the third, the first 30 s after landing");
+  // the mock's hAcc is 5 m plus 100 mm for each second past a multiple of five
+  uint32_t bestSecond = 0;
+  for (uint32_t second = good / 1000 - 2; second <= good / 1000; ++second) {
+    bestSecond = bestSecond == 0 || second % 5 < bestSecond % 5 ? second : bestSecond;
+  }
+  runUntil(*board, good + wakeMs + 10000);
+  const std::vector<ChipSatTelemetry::TelemetryPacket> sent = sentAfter(good);
+  check(!sent.empty() && sent[0].latitudeE7 == 370000000 + static_cast<int32_t>(bestSecond) &&
+        !(sent[0].sensorValidity & ChipSatTelemetry::kGPSValidBit) &&
+        systemDetail(kPhaseAsleep, kWhyGoodFix) == 5000 + (bestSecond % 5) * 100,
+        "the best of the three is held, sent with the GPS bit clear, its hAcc in the asleep event");
+
+  board = flyAndLand(100000, 5000);
+  world.fixMissingMs = good - good % 1000 - 1000;   // the second of the three
+  runUntil(*board, 230000);
+  check(world.standbys == 1 && world.standbyMs >= good - good % 1000 + 1000 && world.standbyMs < good - good % 1000 + 2000,
+        "a second missing between them: parked a second later, the three need not be in a row");
+
+  const uint32_t late = (landed / 1000 + 240) * 1000;
+  board = flyAndLand(late, 5000);
+  runUntil(*board, late + 5000);
+  check(world.standbys == 1 && world.standbyMs >= late + 2000 && world.standbyMs < late + 3000,
+        "the first fix 4 min after landing: within the 5 min, parked on the third");
+
+  const uint32_t one = (landed / 1000 + 60) * 1000;
+  board = flyAndLand(one, 5000);
+  world.noFixFromMs = one + 500;   // one good fix, then NAV-PVTs with none
+  runUntil(*board, one + 299000);
+  check(world.standbys == 0, "one fix and none after: still looking 299 s after it");
+  runUntil(*board, one + 320000 + wakeMs);
+  const std::vector<ChipSatTelemetry::TelemetryPacket> oneSent = sentAfter(world.standbyMs);
+  check(world.standbys == 1 && world.standbyMs >= one + 300000 && world.standbyMs < one + 301000 && !oneSent.empty() &&
+        oneSent[0].latitudeE7 == 370000000 + static_cast<int32_t>(one / 1000) &&
+        systemDetail(kPhaseAsleep, kWhyGoodFix) == 5000 + (one / 1000 % 5) * 100,
+        "parked 5 min after it, holding that one");
+
+  board = flyAndLand(100000, 30000);
+  runUntil(*board, landed + 299000);
+  check(world.standbys == 0, "30 m fixes: none good, still looking at 299 s");
+  runUntil(*board, landed + 320000 + wakeMs);
+  const std::vector<ChipSatTelemetry::TelemetryPacket> none = sentAfter(world.standbyMs);
+  bool zero = !none.empty();
+  for (const ChipSatTelemetry::TelemetryPacket &p : none) {
+    zero = zero && p.latitudeE7 == 0 && p.longitudeE7 == 0 && p.gpsAltitudeMSLmm == 0 &&
+           !(p.sensorValidity & ChipSatTelemetry::kGPSValidBit);
+  }
+  check(world.standbys == 1 && world.standbyMs >= landed + 300000 && world.standbyMs < landed + 302000 &&
+        onChip(kSourcePhase, kPhaseAsleep, kPartGps, kWhyNoFix), "parked 5 min after landing, the asleep event saying nofix");
+  check(zero, "and its packets carry 0, 0 with the GPS bit clear, no position, not a point");
+}
+
+// A board that never flew lands too (the user, 2026-11-30). Lying still after boot-air with fixes to
+// be had it parks on its third, 30 s after; with none it parks 5 min after landing, holding no
+// position. The phase stays the ground, so the landing makes no packet due
+static void testPadLanding()
+{
+  using namespace ChipSatLog;
+  const uint32_t wakeMs = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
+  std::unique_ptr<Board> board = boot(0xFFFFFFFF);
+  world.fixFromMs = 0;
+  runUntil(*board, 100000 + wakeMs);
+  printf("     pad, fixes to be had: parked %u ms\n", static_cast<unsigned int>(world.standbyMs));
+  check(captured.find(": now phase=") == std::string::npos && systemDetail(kPhaseToGround, kWhyPad) == kWhyQuiet &&
+        onChip(kSourcePhase, kPhaseAsleep, kPartGps, kWhyGoodFix),
+        "pad: landed as boot-air ends at rest, said as toground pad, the phase unchanged, parked holding a fix");
+  check(world.standbys == 1 && world.standbyMs >= 61000 && world.standbyMs <= 66000, "parked on the third fix, about 63 s in");
+
+  board = boot(0xFFFFFFFF);
+  runUntil(*board, 325000);
+  check(world.standbys == 0, "pad, no fix: still looking at 325 s");
+  runUntil(*board, 360000 + wakeMs);
+  const std::vector<ChipSatTelemetry::TelemetryPacket> sent = sentAfter(world.standbyMs);
+  bool zero = !sent.empty();
+  for (const ChipSatTelemetry::TelemetryPacket &p : sent) {
+    zero = zero && p.latitudeE7 == 0 && p.longitudeE7 == 0 && !(p.sensorValidity & ChipSatTelemetry::kGPSValidBit);
+  }
+  check(world.standbys == 1 && world.standbyMs >= 329000 && world.standbyMs <= 333000 &&
+        onChip(kSourcePhase, kPhaseAsleep, kPartGps, kWhyNoFix) && zero,
+        "and parked 5 min after landing with no position: nofix, packets 0, 0 with the GPS bit clear");
+}
+
+// Flown, landed at 120 s, parked on its third fix about 32 s later, on the parked fields given (0 is
+// the default). The watchdog is watched from the return on
+static std::unique_ptr<Board> asleep(uint32_t wakeMs = 0, uint16_t every = 0)
 {
   std::unique_ptr<Board> board = flyAndLand(100000, 5000);
+  parked(wakeMs, every);
   runUntil(*board, 230000);
   world.asleepFromMs = fakeNow;
   world.longestUnfedMs = 0;
@@ -974,10 +1122,15 @@ static std::unique_ptr<Board> asleep()
   return board;
 }
 
-// Landed with a fix held and left ten minutes with fixes to be had: a wake each ground gap, a fresh
-// fix each wake, one packet and one record, and Stop2 between with everything off
+// Parked with a fix held and the settings' parked fields 0, so their defaults: left one wake past the
+// first GPS search, a wake each parked wake interval, one packet and one record each with the held
+// position and the GPS bit clear. The GPS stays in standby but on the search wake, which finds a fresh
+// fix in a second or so. Stop1 between, 4 s at a time with a barometer reading after each, everything off
 static void testAsleep()
 {
+  const uint32_t wakeMs = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
+  const uint16_t every = ChipSatSettings::parkedFixEvery(ChipSatSettings::active());
+  const uint32_t runMs = (every + 1) * wakeMs;
   std::unique_ptr<Board> board = flyAndLand(100000, 5000);
   runUntil(*board, 230000);
   const uint32_t landed = landedMs();
@@ -994,18 +1147,25 @@ static void testAsleep()
   const size_t capturedAt = captured.size();
   world.asleepFromMs = fakeNow;
   world.sleeps.clear();
-  runUntil(*board, asleepMs + 600000);
+  const size_t searchesBefore = world.searches.size();
+  runUntil(*board, asleepMs + runMs);
   check(captured.find("recover", capturedAt) == std::string::npos && world.boot.find("pin1 ") == std::string::npos &&
-        world.gpsTouchedAsleep == 0, "asleep ten minutes: Health touched nothing, no pin reset, the GPS left alone in standby");
+        world.gpsTouchedAsleep == 0, "parked to a wake past the search: Health touched nothing, no pin reset, the GPS left alone in standby");
 
   const std::vector<ChipSatTelemetry::TelemetryPacket> sent = sentAfter(asleepMs);
-  bool fresh = sent.size() >= 9;
-  int32_t lastLat = 370000000 + static_cast<int32_t>(asleepMs / 1000);
-  for (const ChipSatTelemetry::TelemetryPacket &p : sent) {
-    fresh = fresh && (p.sensorValidity & ChipSatTelemetry::kGPSValidBit) && p.latitudeE7 > lastLat;
-    lastLat = p.latitudeE7;
+  const int32_t heldLat = sent.empty() ? 0 : sent[0].latitudeE7;
+  size_t freshAt = sent.size();
+  bool held = sent.size() >= every;
+  for (size_t i = 0; i < sent.size(); ++i) {
+    const bool valid = sent[i].sensorValidity & ChipSatTelemetry::kGPSValidBit;
+    if (valid && freshAt == sent.size()) {
+      freshAt = i;
+    } else {
+      held = held && !valid && sent[i].latitudeE7 == (i < freshAt ? heldLat : sent[freshAt].latitudeE7);
+    }
   }
-  check(fresh, "asleep, fixes to be had: each packet carries a fresh one, GPS valid");
+  check(held && freshAt == every - 1u && sent[every - 1u].latitudeE7 > heldLat,
+        "default search wake: the wakes before carry the held position, GPS bit clear, the search wake a fresh fix, GPS valid, held after it");
 
   uint32_t least = 0xFFFFFFFF, most = 0;
   bool moved = false;
@@ -1016,15 +1176,13 @@ static void testAsleep()
     most = std::max(most, gap);
     moved = moved || gap != world.txStart[first + 1] - world.txEnd[first];
   }
-  uint32_t longestSearch = 0;
-  for (uint32_t ms : world.searches) {
-    longestSearch = std::max(longestSearch, ms);
-  }
-  printf("     asleep: %u packets, gaps %u to %u ms, %u sleeps, GPS on at most %u ms a wake\n", static_cast<unsigned int>(sent.size()),
+  const std::vector<uint32_t> searches(world.searches.begin() + searchesBefore, world.searches.end());
+  printf("     parked: %u packets, gaps %u to %u ms, %u sleeps, %u GPS searches\n", static_cast<unsigned int>(sent.size()),
          static_cast<unsigned int>(least), static_cast<unsigned int>(most), static_cast<unsigned int>(world.sleeps.size()),
-         static_cast<unsigned int>(longestSearch));
-  check(least >= 58000 && most <= 63500 && moved, "asleep: the ground gap give or take 2 s, not the same each time, plus the wake");
-  check(!world.searches.empty() && longestSearch <= 1500, "a fix to be had: the GPS on a second or so a wake");
+         static_cast<unsigned int>(searches.size()));
+  check(least >= wakeMs - ChipSatConfig::kLandedJitterMs && most <= wakeMs + ChipSatConfig::kLandedJitterMs + 1500 && moved,
+        "default wake interval, give or take 2 s, not the same each time, plus the wake");
+  check(searches.size() == 1 && searches[0] <= 1500, "the GPS woken once, on the search wake, on a second or so");
   check(countOf("asleep nexts=") == sent.size(), "one console line a wake");
 
   const std::vector<uint32_t> records = packetsIn(memory, asleepMs + 1, fakeNow);
@@ -1032,108 +1190,149 @@ static void testAsleep()
   for (size_t i = 1; i < records.size(); ++i) {
     ordered = ordered && records[i] > records[i - 1];
   }
-  check(ordered, "asleep: one record a packet, in time order on the chip");
+  check(ordered, "parked: one record a packet, in time order on the chip");
 
   uint32_t longest = 0;
+  size_t conversions = 0;
   for (uint32_t ms : world.sleeps) {
     longest = std::max(longest, ms);
+    conversions += ms == ChipSatConfig::kEnvConversionMs ? 1 : 0;
   }
-  printf("     longest Stop2 %u ms, longest without a feed %u ms\n", static_cast<unsigned int>(longest),
-         static_cast<unsigned int>(world.longestUnfedMs));
+  printf("     longest Stop1 %u ms, %u barometer conversions in Stop1, longest without a feed %u ms\n",
+         static_cast<unsigned int>(longest), static_cast<unsigned int>(conversions), static_cast<unsigned int>(world.longestUnfedMs));
   check(world.sleeps.size() > 100 && longest <= ChipSatConfig::kSleepMaxMs &&
-        world.longestUnfedMs < ChipSatConfig::kWatchdogTimeoutMs, "Stop2 4 s at a time at most, the watchdog fed between");
+        world.longestUnfedMs < ChipSatConfig::kWatchdogTimeoutMs, "Stop1 4 s at a time at most, the watchdog fed between");
+  check(conversions >= (runMs - 60000) / 4200 && countOf("watched above=") == 0,
+        "a barometer reading after every 4 s, the MCU in Stop1 through its conversion; the ground still, so none watched");
   check(world.sleepsWithRing == 0 && world.sleepsFlashOn == 0 && world.sleepsAwakeParts == 0,
-        "Stop2 never with the ring holding records, the chip, the IMU or the GPS awake");
+        "Stop1 never with the ring holding records, the chip, the IMU or the GPS awake");
   check(world.txFromAwake == 0 && world.radioSleeps == static_cast<int>(world.txStart.size()),
         "the radio asleep after every packet, in every state, woken for the next");
 }
 
-// No fix to be had once asleep: each wake looks 10 s, every tenth 60 s, and sends the held fix with
-// its valid bit, the barometer and gauge read again for it. A fix again replaces it, and the time the
-// receiver has is anchored on the chip
+// The wake interval and GPS search set in the settings: a wake every 20 s, a search every third. No
+// fix to be had, the search runs its 2 min on every third wake and the others leave the GPS alone,
+// and every packet carries the held position with the GPS bit clear, the barometer and gauge read
+// again for the packet after a search. A fix again: the next search stops at it, it replaces the
+// held one, GPS valid, and the time the receiver has is anchored on the chip
 static void testAsleepGps()
 {
-  std::unique_ptr<Board> board = asleep();
+  std::unique_ptr<Board> board = asleep(20000, 3);
   const uint32_t noFixMs = fakeNow;
   world.noFixFromMs = noFixMs;
   const size_t searchesBefore = world.searches.size();
-  runUntil(*board, fakeNow + 12 * 72000);
-  std::vector<uint32_t> searches(world.searches.begin() + searchesBefore, world.searches.end());
-  bool paced = searches.size() >= 11;
-  for (size_t i = 0; i < searches.size(); ++i) {
-    const uint32_t want = (searchesBefore + i + 1) % ChipSatConfig::kAsleepFixLongEvery == 0 ? ChipSatConfig::kAsleepFixLongMs
-                                                                                             : ChipSatConfig::kAsleepFixMs;
-    paced = paced && searches[i] >= want && searches[i] <= want + 10;
-  }
-  printf("     no fix: %u wakes, the GPS on", static_cast<unsigned int>(searches.size()));
+  const size_t gpsWakesBefore = world.gpsWakes.size();
+  runUntil(*board, fakeNow + 600000);
+  const std::vector<uint32_t> searches(world.searches.begin() + searchesBefore, world.searches.end());
+  const std::vector<uint32_t> gpsWakes(world.gpsWakes.begin() + gpsWakesBefore, world.gpsWakes.end());
+  bool paced = searches.size() >= 3;
   for (uint32_t ms : searches) {
-    printf(" %u", static_cast<unsigned int>(ms));
+    paced = paced && ms >= ChipSatConfig::kParkedFixMs && ms <= ChipSatConfig::kParkedFixMs + 10;
   }
-  printf(" ms\n");
-  check(paced, "no fix to be had: the GPS on 10 s a wake, 60 s every tenth");
+  for (size_t i = 1; i < gpsWakes.size(); ++i) {
+    paced = paced && txAfter(gpsWakes[i]) - txAfter(gpsWakes[i - 1]) == 3;
+  }
+  uint32_t least = 0xFFFFFFFF, most = 0;
+  for (size_t i = txAfter(noFixMs) + 1; i < world.txStart.size(); ++i) {
+    const bool searched = std::any_of(gpsWakes.begin(), gpsWakes.end(), [i](uint32_t g) { return g > world.txEnd[i - 1] && g < world.txStart[i]; });
+    if (!searched) {
+      least = std::min(least, world.txStart[i] - world.txEnd[i - 1]);
+      most = std::max(most, world.txStart[i] - world.txEnd[i - 1]);
+    }
+  }
+  printf("     no fix: %u searches, %u packets, gaps without a search %u to %u ms\n", static_cast<unsigned int>(searches.size()),
+         static_cast<unsigned int>(sentAfter(noFixMs).size()), static_cast<unsigned int>(least), static_cast<unsigned int>(most));
+  check(paced, "a GPS search every third wake, 2 min each with no fix, none between");
+  check(least >= 18000 && most <= 23500, "a wake every 20 s give or take 2 s, as set, plus the wake");
 
   const std::vector<ChipSatTelemetry::TelemetryPacket> sent = sentAfter(noFixMs);
-  const uint8_t bits = ChipSatTelemetry::kGPSValidBit | ChipSatTelemetry::kEnvironmentalValidBit |
-                       ChipSatTelemetry::kStateOfChargeValidBit | ChipSatTelemetry::kQuaternionValidBit;
-  bool held = sent.size() >= 11;
+  const uint8_t bits = ChipSatTelemetry::kEnvironmentalValidBit | ChipSatTelemetry::kStateOfChargeValidBit |
+                       ChipSatTelemetry::kQuaternionValidBit;
+  const int32_t heldLat = sent.empty() ? 0 : sent[0].latitudeE7;
+  bool held = sent.size() >= 10 && heldLat > 370000000 && heldLat <= 370000000 + static_cast<int32_t>(noFixMs / 1000);
   for (const ChipSatTelemetry::TelemetryPacket &p : sent) {
-    held = held && (p.sensorValidity & bits) == bits && p.latitudeE7 == sent[0].latitudeE7 &&
-           p.latitudeE7 <= 370000000 + static_cast<int32_t>(noFixMs / 1000);
+    held = held && (p.sensorValidity & bits) == bits && !(p.sensorValidity & ChipSatTelemetry::kGPSValidBit) &&
+           p.latitudeE7 == heldLat;
   }
-  check(held, "and every packet carries the held fix, GPS valid, barometer, gauge and IMU fresh");
+  check(held, "and every packet carries the held position, GPS invalid, barometer, gauge and IMU fresh");
 
+  // back between two wakes, not inside a search
+  const size_t sentThen = world.txStart.size();
+  while (world.txStart.size() == sentThen || world.gpsOn) {
+    board->flight.loop();
+    ++fakeNow;
+  }
   world.noFixFromMs = 0xFFFFFFFF;
   world.utcFromMs = fakeNow;
   const uint32_t backMs = fakeNow;
-  runUntil(*board, fakeNow + 72000);
+  const size_t searchesBack = world.searches.size();
+  runUntil(*board, fakeNow + 100000);
   const std::vector<ChipSatTelemetry::TelemetryPacket> after = sentAfter(backMs);
+  size_t freshAt = after.size();
+  for (size_t i = 0; i < after.size() && freshAt == after.size(); ++i) {
+    freshAt = after[i].sensorValidity & ChipSatTelemetry::kGPSValidBit ? i : freshAt;
+  }
+  const int32_t freshLat = freshAt < after.size() ? after[freshAt].latitudeE7 : 0;
+  bool replaced = freshAt < after.size() - 1 && freshLat > 370000000 + static_cast<int32_t>(backMs / 1000);
+  for (size_t i = 0; i < after.size(); ++i) {
+    replaced = replaced && (i == freshAt || !(after[i].sensorValidity & ChipSatTelemetry::kGPSValidBit)) &&
+               after[i].latitudeE7 == (i < freshAt ? heldLat : freshLat);
+  }
   bool anchored = false;
+  size_t heldRecords = 0, otherRecords = 0;
   LogRecord record;
   for (uint32_t index = 0; index < ChipSatApp::kLogRecordCount; ++index) {
-    anchored = anchored || (ChipSatApp::decodeRecord(&memory[index * ChipSatApp::kLogRecordSize], record) &&
-                            record.type == ChipSatApp::kLogTypeTime && record.uptimeMs >= backMs);
+    if (!ChipSatApp::decodeRecord(&memory[index * ChipSatApp::kLogRecordSize], record) || record.uptimeMs < noFixMs) {
+      continue;
+    }
+    anchored = anchored || (record.type == ChipSatApp::kLogTypeTime && record.uptimeMs >= backMs);
+    if (record.type == ChipSatApp::kLogTypePacket) {
+      const bool heldRecord = record.uptimeMs < backMs && record.packet.latitudeE7 == heldLat &&
+                              !(record.packet.sensorValidity & ChipSatTelemetry::kGPSValidBit);
+      heldRecords += heldRecord ? 1 : 0;
+      otherRecords += record.uptimeMs >= backMs ? 1 : 0;
+    }
   }
-  check(!after.empty() && after[0].latitudeE7 > 370000000 + static_cast<int32_t>(backMs / 1000) &&
-        (after[0].sensorValidity & ChipSatTelemetry::kGPSValidBit) && anchored,
-        "a fix again: it replaces the held one, and the receiver's time goes on the chip");
+  check(world.searches.size() == searchesBack + 1 && world.searches.back() <= 1500 && replaced && anchored,
+        "a fix again: the next search stops at it, it replaces the held one, valid once and held after, the time on the chip");
+  check(heldRecords == sentAfter(noFixMs).size() - after.size() && otherRecords == after.size(),
+        "on the chip the same: one record a packet, the held position with GPS invalid until the fix");
+  parked(0, 0);
 }
 
-// Asleep, turned about the vertical it sleeps on: that is the heading, which the magnetometer moves on
-// a still board. Tipped 30 deg it is awake at the next wake, the IMU at 20 Hz, and the fix search
-// starts again, asleep once more on five
+// Parked, turned about the vertical it sleeps on: that is the heading, which the magnetometer moves
+// on a still board. Tipped 30 deg it is awake at the next wake, the IMU at 20 Hz, and the fix search
+// starts again, parked once more on three
 static void testAsleepTilt()
 {
+  const uint32_t wakeMs = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
   std::unique_ptr<Board> board = asleep();
   const size_t capturedAt = captured.size();
   world.orientation = {0.0f, 0.0f, sinf(0.7854f), cosf(0.7854f)};
-  const size_t searchesBefore = world.searches.size();
-  runUntil(*board, fakeNow + 3 * 63500);
-  check(world.searches.size() >= searchesBefore + 3 && captured.find("awake phase=", capturedAt) == std::string::npos,
-        "turned 90 deg about the vertical: three wakes, still asleep");
+  const uint32_t turnedMs = fakeNow;
+  runUntil(*board, fakeNow + 3 * (wakeMs + 3500));
+  check(sentAfter(turnedMs).size() >= 3 && captured.find("awake phase=", capturedAt) == std::string::npos,
+        "turned 90 deg about the vertical: three wakes, still parked");
 
   world.orientation = {sinf(0.2618f), 0.0f, 0.0f, cosf(0.2618f)};
   const uint32_t tippedMs = fakeNow;
-  runUntil(*board, tippedMs + 63500 + 6000);
-  uint32_t degrees = 0;
-  for (const SystemRecord &r : systemOnChip()) {
-    if (r.source == ChipSatLog::kSourcePhase && r.what == ChipSatLog::kPhaseAwake && r.reason == ChipSatLog::kWhyTilted) {
-      degrees = r.detail;
-    }
-  }
+  runUntil(*board, tippedMs + wakeMs + 3500 + 6000);
+  const uint32_t degrees = systemDetail(ChipSatLog::kPhaseAwake, ChipSatLog::kWhyTilted);
   printf("     tipped 30 deg: awake, detail %u deg\n", static_cast<unsigned int>(degrees));
   check(degrees == 30 && onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseImuFast, ChipSatLog::kPartImu, ChipSatLog::kWhyTilted),
         "tipped 30 deg: awake at the next wake, its reason tilted and the angle, the IMU to 20 Hz");
-  runUntil(*board, tippedMs + 63500 + 75000);
+  runUntil(*board, tippedMs + wakeMs + 3500 + 75000);
   uint32_t slowMs = 0;
   for (const auto &i : world.intervals) {
     slowMs = i.first > tippedMs && i.second == ChipSatConfig::kImuGroundIntervalMs ? i.first : slowMs;
   }
-  check(slowMs != 0 && occurrences(captured.substr(capturedAt), " asleep haccmm=") == 1,
-        "lying still again: 1 Hz after its 30 s and asleep on five fixes from 30 s after that");
+  check(slowMs != 0 && occurrences(captured.substr(capturedAt), " asleep fixes=3 ") == 1,
+        "lying still again: 1 Hz after its 30 s and parked on three fixes from 30 s after that");
 }
 
-// Asleep with the IMU still, carried 30 m up: the barometer read at the next wake is the climb, the
-// air without the IMU stepping up first, so the wake says climb, and then the air's packets
+// Parked with the IMU still, carried 30 m up: the barometer read after the next 4 s Stop1 is the
+// climb, the air without the IMU stepping up first, so it wakes saying climb with no wake due, and then
+// the air's packets
 static void testAsleepClimb()
 {
   std::unique_ptr<Board> board = asleep();
@@ -1141,63 +1340,201 @@ static void testAsleepClimb()
   world.climbAtMs = fakeNow + 500;
   world.landAtMs = 0xFFFFFFFF;
   const uint32_t climbMs = fakeNow;
-  runUntil(*board, fakeNow + 63500 + 15000);
+  const size_t capturedAt = captured.size();
+  runUntil(*board, fakeNow + 20000);
   size_t fastTx = 0;
   for (size_t i = txAfter(climbMs) + 1; i < world.txStart.size(); ++i) {
     fastTx += world.txStart[i] - world.txEnd[i - 1] < 2000 ? 1 : 0;
   }
-  check(onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseAwake, ChipSatLog::kPartEnv, ChipSatLog::kWhyClimb) &&
+  const uint32_t awakeMs = lineMs("awake phase=1", capturedAt);
+  printf("     carried up 500 ms in: awake %u ms after\n", static_cast<unsigned int>(awakeMs - climbMs));
+  check(awakeMs != 0 && awakeMs - climbMs <= 500 + ChipSatConfig::kSleepMaxMs + 200 &&
+        onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseAwake, ChipSatLog::kPartEnv, ChipSatLog::kWhyClimb) &&
         onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseToAir, ChipSatLog::kPartEnv, ChipSatLog::kWhyClimb),
-        "asleep, carried 30 m up with the IMU still: woken by the climb, into the air");
-  check(!board->flash.paused() && fastTx > 5, "and then the air: the chip awake, packets at the air's gap");
+        "parked, carried 30 m up with the IMU still: woken by the climb at the next 4 s barometer reading, into the air");
+  check(!board->flash.paused() && !board->imu.sleeping() && fastTx > 5, "and then the air: the chip and the IMU awake, packets at the air's gap");
 }
 
-// Asleep, the IMU stops answering: each wake gives it one pin reset, goes on without it and still
+// Parked with the IMU still, sinking 8 m/s: a 4 s barometer reading over 3 m below the ground keeps
+// the MCU up reading it every 200 ms, and those are the descent, so it wakes saying descent
+static void testAsleepDescent()
+{
+  std::unique_ptr<Board> board = asleep();
+  world.sinkFromMs = fakeNow;
+  const uint32_t sinkMs = fakeNow;
+  const size_t capturedAt = captured.size();
+  runUntil(*board, fakeNow + 20000);
+  const uint32_t awakeMs = lineMs("awake phase=1", capturedAt);
+  printf("     sinking from %u ms: awake %u ms after\n", static_cast<unsigned int>(sinkMs), static_cast<unsigned int>(awakeMs - sinkMs));
+  check(awakeMs != 0 && awakeMs - sinkMs <= 2 * ChipSatConfig::kSleepMaxMs + 3000 && countOf("watched above=") == 1 &&
+        onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseAwake, ChipSatLog::kPartEnv, ChipSatLog::kWhyDescent) &&
+        onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseToAir, ChipSatLog::kPartEnv, ChipSatLog::kWhyDescent) &&
+        !onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseAwake, ChipSatLog::kPartEnv, ChipSatLog::kWhyClimb),
+        "parked, sinking 8 m/s with the IMU still: a barometer watch, woken by the descent, not a climb");
+}
+
+// Parked, the barometer 5 m up from one chunk on and staying there, a shelf or the weather: one
+// reading over the 3 m step, so 10 s awake reading it, neither a climb nor a descent, then asleep
+// again. The ground follows it meanwhile, so the chunks after don't watch again
+static void testAsleepBaroStep()
+{
+  std::unique_ptr<Board> board = asleep();
+  world.moveAtMs = 0xFFFFFFFF;
+  world.landAtMs = 0xFFFFFFFF;
+  world.climbM = 5.0f;
+  world.climbAtMs = fakeNow + 500;
+  const size_t capturedAt = captured.size();
+  const size_t sleepsBefore = world.sleeps.size();
+  runUntil(*board, fakeNow + 150000);
+  const std::string out = captured.substr(capturedAt);
+  const size_t watched = out.find("watched above=");
+  const uint32_t ms = watched == std::string::npos ? 0 : static_cast<uint32_t>(atol(out.c_str() + out.find(" ms=", watched) + 4));
+  printf("     a 5 m step: watched %u ms\n", static_cast<unsigned int>(ms));
+  check(occurrences(out, "watched above=") == 1 && occurrences(out, " air=0") == 1 && ms >= ChipSatConfig::kParkedWatchMs &&
+        ms <= ChipSatConfig::kParkedWatchMs + 300 && out.find("awake phase=") == std::string::npos,
+        "a 5 m step: one 10 s watch, not the air, and the chunks after it quiet");
+  check(world.sleeps.size() > sleepsBefore + 30 && world.longestUnfedMs < ChipSatConfig::kWatchdogTimeoutMs && board->flash.paused(),
+        "asleep again after it, the watchdog fed all through");
+}
+
+// Parked, the IMU stops answering: each wake gives it one pin reset, goes on without it and still
 // sends its packet. A dead IMU never wakes the board
 static void testAsleepImuDead()
 {
+  const uint32_t wakeMs = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
   std::unique_ptr<Board> board = asleep();
   const size_t capturedAt = captured.size();
   const uint32_t deadMs = fakeNow;
   world.imuStopsAtMs = deadMs;
-  const size_t searchesBefore = world.searches.size();
-  runUntil(*board, fakeNow + 5 * 70000);
-  const size_t wakes = world.searches.size() - searchesBefore;
-  printf("     IMU dead: %u wakes, %u pin resets, %u packets\n", static_cast<unsigned int>(wakes),
-         static_cast<unsigned int>(occurrences(world.boot, "pin1 ")), static_cast<unsigned int>(sentAfter(deadMs).size()));
-  check(wakes >= 4 && occurrences(world.boot, "pin1 ") == wakes && sentAfter(deadMs).size() == wakes,
-        "IMU dead asleep: one pin reset a wake, and every wake still sends its packet");
+  runUntil(*board, fakeNow + 5 * (wakeMs + 10000));
+  const size_t wakes = sentAfter(deadMs).size();
+  printf("     IMU dead: %u wakes, %u pin resets\n", static_cast<unsigned int>(wakes),
+         static_cast<unsigned int>(occurrences(world.boot, "pin1 ")));
+  check(wakes >= 4 && occurrences(world.boot, "pin1 ") == wakes,
+        "IMU dead while parked: one pin reset a wake, and every wake still sends its packet");
   check(onChip(ChipSatLog::kSourceSensor, ChipSatLog::kSensorAside, ChipSatLog::kPartImu, ChipSatLog::kWhyAsleep) &&
         captured.find("recover", capturedAt) == std::string::npos && captured.find("awake phase=", capturedAt) == std::string::npos,
-        "set aside on the chip, Health touching nothing, and still asleep");
+        "set aside on the chip, Health touching nothing, and still parked");
 }
 
-// A ground rate of 0 in both slots: back to back and every reading on the ground, and asleep the
-// wakes back to back, a packet and a record each, never more than the 2 s jitter apart
+// A ground rate of 0 in both slots: back to back and every reading on the ground, but parked the
+// wakes go at the parked wake interval, which is no longer the ground's (the user, 2026-11-30)
 static void testAsleepGroundZero()
 {
   ChipSatSettings::Rate &tx = transmitRate(ChipSatApp::Phase::Ground);
   ChipSatSettings::Rate &log = logRate(ChipSatApp::Phase::Ground);
   const ChipSatSettings::Rate txWas = tx, logWas = log;
+  const uint32_t wakeMs = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
   std::unique_ptr<Board> board = flyAndLand(100000, 5000);
   tx.fixedMs = log.fixedMs = 0;
   tx.fromSoc = log.fromSoc = false;
   runUntil(*board, 230000);
   const uint32_t asleepMs = world.standbyMs;
-  runUntil(*board, std::max(fakeNow, asleepMs) + 30000);
+  runUntil(*board, std::max(fakeNow, asleepMs) + 3 * wakeMs + 20000);
   const size_t first = txAfter(asleepMs);
-  uint32_t most = 0;
+  uint32_t least = 0xFFFFFFFF, most = 0;
   for (size_t i = first + 1; i < world.txStart.size(); ++i) {
+    least = std::min(least, world.txStart[i] - world.txEnd[i - 1]);
     most = std::max(most, world.txStart[i] - world.txEnd[i - 1]);
   }
   const size_t packets = world.txStart.size() - first;
-  printf("     ground rate 0: asleep at %u ms, %u wakes in 30 s, gaps up to %u ms\n", static_cast<unsigned int>(asleepMs),
-         static_cast<unsigned int>(packets), static_cast<unsigned int>(most));
-  check(asleepMs != 0 && packets >= 8 && most <= ChipSatConfig::kLandedJitterMs + 1500 &&
-        packetsIn(memory, asleepMs + 1, fakeNow).size() == packets,
-        "ground rate 0: asleep all the same, the wakes back to back, a packet and a record each");
+  printf("     ground rate 0: parked at %u ms, %u wakes, gaps %u to %u ms\n", static_cast<unsigned int>(asleepMs),
+         static_cast<unsigned int>(packets), static_cast<unsigned int>(least), static_cast<unsigned int>(most));
+  check(asleepMs != 0 && packets >= 3 && least >= wakeMs - ChipSatConfig::kLandedJitterMs &&
+        most <= wakeMs + ChipSatConfig::kLandedJitterMs + 1500 && packetsIn(memory, asleepMs + 1, fakeNow).size() == packets,
+        "ground rate 0: parked all the same, a wake each parked wake interval, a packet and a record each");
   tx = txWas;
   log = logWas;
+}
+
+// Parked with a fix held and a wake gone by, picked up 10 s into a Stop1: the stability detector leaves
+// stable, INT falls and ends the Stop1, and the board is awake at once saying moved, the IMU at 20 Hz.
+// Put down again it parks once the 30 s of quiet are over, on the fix it held: no fix window started
+// over, so no fresh fix in its packets (the user, 2026-11-30)
+static void testMotionWake()
+{
+  using namespace ChipSatLog;
+  const uint32_t wakeMs = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
+  std::unique_ptr<Board> board = asleep();
+  runUntil(*board, world.standbyMs + wakeMs + 5000);
+  const uint32_t heldHacc = systemDetail(kPhaseAsleep, kWhyGoodFix);
+  const std::vector<ChipSatTelemetry::TelemetryPacket> before = sentAfter(world.standbyMs);
+  const int32_t heldLat = before.empty() ? 0 : before[0].latitudeE7;
+  const size_t capturedAt = captured.size();
+  const int standbys = world.standbys;
+  const uint32_t fallMs = fakeNow + 10000;
+  world.intFallsAtMs = fallMs;
+  runUntil(*board, fallMs + 1000);
+  const uint32_t awakeMs = lineMs("awake phase=0 why=moved detail=0", capturedAt);
+  printf("     picked up at %u ms: awake %u ms after\n", static_cast<unsigned int>(fallMs), static_cast<unsigned int>(awakeMs - fallMs));
+  check(world.intWatchedEver && awakeMs >= fallMs && awakeMs - fallMs <= 20 && world.sleepsIntLow == 0 &&
+        !board->imu.sleeping() && !world.intWatched,
+        "INT falls mid-Stop1: awake at once, the console saying why=moved, INT no longer watched");
+
+  runUntil(*board, fallMs + 40000);
+  const uint32_t parkedMs = lineMs(" asleep fixes=", capturedAt);
+  runUntil(*board, parkedMs + wakeMs + 5000);
+  const std::vector<ChipSatTelemetry::TelemetryPacket> after = sentAfter(parkedMs);
+  printf("     put down: parked again %u ms after the wake\n", static_cast<unsigned int>(parkedMs - fallMs));
+  check(onChip(kSourcePhase, kPhaseAwake, kPartImu, kWhyMoved) && onChip(kSourcePhase, kPhaseImuFast, kPartImu, kWhyMoved),
+        "on the chip: awake and the IMU to 20 Hz, both saying moved");
+  check(world.standbys == standbys + 1 && parkedMs >= fallMs + ChipSatConfig::kWakeQuietMs &&
+        parkedMs <= fallMs + ChipSatConfig::kWakeQuietMs + 1000 &&
+        occurrences(captured.substr(capturedAt), " asleep fixes=0 ") == 1 && captured.find(" kept=1", capturedAt) != std::string::npos,
+        "quiet after it: parked again right after the 30 s, no fix searched for");
+  check(heldLat != 0 && !after.empty() && after[0].latitudeE7 == heldLat && !(after[0].sensorValidity & ChipSatTelemetry::kGPSValidBit) &&
+        systemDetail(kPhaseAsleep, kWhyGoodFix) == heldHacc,
+        "and still holding the fix from before, GPS bit clear, the asleep event saying goodfix with its hAcc");
+}
+
+// Picked up and carried about: the motion hint at 20 Hz after the wake is the air, as from the ground.
+// Put down that is a landing like any other, and the fix search starts over
+static void testMotionWakeToAir()
+{
+  using namespace ChipSatLog;
+  std::unique_ptr<Board> board = asleep();
+  const size_t capturedAt = captured.size();
+  const uint32_t fallMs = fakeNow + 10000;
+  world.intFallsAtMs = fallMs;
+  world.climbAtMs = 0xFFFFFFFF;
+  world.moveAtMs = fallMs + 200;
+  world.landAtMs = fallMs + 20000;
+  runUntil(*board, fallMs + 5000);
+  check(captured.find("why=moved", capturedAt) != std::string::npos && captured.find(": now phase=1", capturedAt) != std::string::npos &&
+        onChip(kSourcePhase, kPhaseToAir, kPartImu, kWhyMotionHint),
+        "moved, then carried about: the air on the hint");
+  runUntil(*board, fallMs + 20000 + 120000);
+  const std::string out = captured.substr(capturedAt);
+  check(occurrences(out, " asleep fixes=3 ") == 1 && out.find(" kept=1") == std::string::npos,
+        "landed again: parked on three new fixes, not on the one held before");
+}
+
+// INT already low before a Stop1 (a reply or report still queued in the hub): no edge would come to end
+// it, so the hub is read first. A Get Feature reply is no movement, so it stays parked
+static void testImuIntLow()
+{
+  std::unique_ptr<Board> board = asleep();
+  const size_t capturedAt = captured.size();
+  const size_t sleepsBefore = world.sleeps.size();
+  const int drainsBefore = world.drains;
+  world.intLow = true;
+  runUntil(*board, fakeNow + 10000);
+  check(world.drains > drainsBefore && !world.intLow && world.sleepsIntLow == 0 && world.sleeps.size() > sleepsBefore &&
+        captured.find("awake phase=", capturedAt) == std::string::npos && board->imu.sleeping(),
+        "INT low before Stop1: the hub read first, never a Stop1 with it low, and no movement in it so still parked");
+}
+
+// kWakeOnMotion false: INT is never watched or read, a fall of it changes nothing
+static void testMotionWakeOff()
+{
+  std::unique_ptr<Board> board = asleep();
+  const size_t capturedAt = captured.size();
+  const uint32_t fallMs = fakeNow + 10000;
+  world.intFallsAtMs = fallMs;
+  runUntil(*board, fallMs + 30000);
+  check(!world.intWatchedEver && world.drains == 0 && captured.find("awake phase=", capturedAt) == std::string::npos &&
+        board->imu.sleeping() && world.sleeps.size() > 5,
+        "motion wake off: INT never watched nor read, still parked through the fall");
 }
 
 // Board 18 on 2026-11-08 at 22 dBm SF12: its barometer read 11 m high on every conversion that
@@ -1291,14 +1628,47 @@ static void testLandedNoFixGroundGap()
         "no fix all along: landed on the IMU 30 s after coming to rest");
   check(airMost <= 1100 && world.txStart.size() - first >= 6 && least >= 20000 && most <= 20100,
         "no fix: 1 s gaps in the air, the ground's 20 s from the landing on");
-  check(world.standbys == 0 && world.gpsOn && countOf(" asleep haccmm=") == 0,
-        "and all the while still looking for a fix: the GPS on, never asleep");
+  check(world.standbys == 0 && world.gpsOn && countOf(" asleep fixes=") == 0,
+        "and all the while still looking for a fix inside its 5 min: the GPS on, not parked");
   air = airWas;
   ground = groundWas;
 }
 
+#if CHIPSAT_BENCH_PARKED
+// The bench parked image parks at the end of setup and wakes at once, so the boot packet, sent before
+// the sensors start, is followed within seconds by one with readings, then one each parked wake interval
+static void testBenchParked()
+{
+  std::unique_ptr<Board> board = boot(0xFFFFFFFF);
+  const uint32_t wakeMs = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
+  runUntil(*board, 30000);
+  std::vector<ChipSatTelemetry::TelemetryPacket> first;   // sentAfter() skips the boot packet, sent at 0 ms here
+  for (const std::vector<uint8_t> &raw : world.sent) {
+    ChipSatTelemetry::TelemetryPacket p;
+    memcpy(&p, raw.data(), sizeof p);
+    first.push_back(p);
+  }
+  const uint8_t readings = ChipSatTelemetry::kQuaternionValidBit | ChipSatTelemetry::kEnvironmentalValidBit;
+  check(first.size() == 2 && first[0].sensorValidity == 0 && (first[1].sensorValidity & readings) == readings &&
+        world.txStart.size() == 2 && world.txStart[1] < 15000,
+        "bench parked: the boot packet with nothing valid, then one with readings inside 15 s");
+  if (world.txStart.size() < 2) {
+    return;
+  }
+  runUntil(*board, world.txStart[1] + wakeMs + ChipSatConfig::kLandedJitterMs + 10000);
+  check(world.txStart.size() == 3 && world.txStart[2] - world.txStart[1] >= wakeMs - ChipSatConfig::kLandedJitterMs - 4000 &&
+        world.txStart[2] - world.txStart[1] <= wakeMs + ChipSatConfig::kLandedJitterMs + 4000,
+        "and the next a parked wake interval later");
+}
+#endif
+
 int main()
 {
+#if CHIPSAT_BENCH_PARKED
+  testBenchParked();
+  printf("%s: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);
+  return failures == 0 ? 0 : 1;
+#endif
   printf("module %s\n", ChipSatSettings::active().module == ChipSatSettings::kModuleHp ? "hp" : "le");
   testChangeDuringTx();
   testChangeBetweenTx();
@@ -1318,13 +1688,23 @@ int main()
   testSystemPhase();
   testSystemRadio();
   testGroundGapRules();
-  testGoodFix();
+  testFixToHold();
+  testPadLanding();
   testAsleep();
   testAsleepGps();
   testAsleepTilt();
   testAsleepClimb();
+  testAsleepDescent();
+  testAsleepBaroStep();
   testAsleepImuDead();
   testAsleepGroundZero();
+  if (ChipSatConfig::kWakeOnMotion) {
+    testMotionWake();
+    testMotionWakeToAir();
+    testImuIntLow();
+  } else {
+    testMotionWakeOff();
+  }
   testBarometerOffAir();
   testDeskKnockedOffAir();
   testLandedNoFixGroundGap();

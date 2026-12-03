@@ -388,6 +388,13 @@ Status Imu::sleep()
   return Status::Ok;
 }
 
+// The library can't turn on a wake sensor, so there is never a stability report (kWakeOnMotion is
+// false with this driver)
+bool Imu::drainAsleep()
+{
+  return false;
+}
+
 Status Imu::wake()
 {
   if (!ready_) {

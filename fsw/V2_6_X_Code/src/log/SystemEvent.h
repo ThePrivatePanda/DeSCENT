@@ -70,13 +70,13 @@ constexpr uint8_t kWhyClearSclHeld = 3;   // SCL never came up, clocking can't h
 
 // what, phase. part is what decided: the IMU, or the altitude source (env or GPS). detail 0 unless it says
 constexpr uint8_t kPhaseToAir = 1;
-constexpr uint8_t kPhaseToGround = 2;
+constexpr uint8_t kPhaseToGround = 2;     // reason kWhyPad when it was the ground already: landed without a flight
 constexpr uint8_t kPhaseDescent = 3;       // the barometer started falling in the air, which holds it there
 constexpr uint8_t kPhaseBootAirEnd = 4;    // the log and transmit gap go from boot-air to the ground's, the phase doesn't move
-constexpr uint8_t kPhaseImuFast = 5;       // the IMU to 20 Hz on the ground. reason kWhyMoving, or kWhyTilted out of asleep
+constexpr uint8_t kPhaseImuFast = 5;       // the IMU to 20 Hz on the ground. reason kWhyMoving, or kWhyTilted or kWhyMoved out of asleep
 constexpr uint8_t kPhaseImuSlow = 6;       // back to 1 Hz on the ground without going up. reason kWhyQuiet
-constexpr uint8_t kPhaseAsleep = 7;        // landed with a fix held: everything off, a wake each ground gap. part GPS, reason kWhyGoodFix, detail hAcc mm
-constexpr uint8_t kPhaseAwake = 8;         // out of it, everything on again. reason kWhyTilted (detail deg) or kWhyClimb; old records kWhyMoving, kWhyImuDead
+constexpr uint8_t kPhaseAsleep = 7;        // parked: everything off, a wake each parked wake interval. part GPS, reason kWhyGoodFix (detail hAcc mm) or kWhyNoFix
+constexpr uint8_t kPhaseAwake = 8;         // out of it, everything on again. reason kWhyTilted (detail deg), kWhyMoved, or the phase's own for the air, kWhyClimb or kWhyDescent; old records kWhyMoving, kWhyImuDead
 // reason, phase
 constexpr uint8_t kWhyImuMotion = 1;       // old records only: most of 10 s of IMU readings moved
 constexpr uint8_t kWhyQuiet = 2;           // no moving reading for kLandedMs (30 s)
@@ -87,13 +87,17 @@ constexpr uint8_t kWhyBootAirLimit = 6;    // kBootAirMaxMs of uptime
 constexpr uint8_t kWhyMotionHeld = 7;      // old records only: the 10 s window moving a minute, no climb
 constexpr uint8_t kWhyQuietHigh = 8;       // old records only: quiet and flat 5 min, above half the climb
 constexpr uint8_t kWhyMoving = 9;          // a reading at 1 Hz moved
-constexpr uint8_t kWhyGoodFix = 10;        // kFixRun fixes in a row under the hAcc limit
+constexpr uint8_t kWhyGoodFix = 10;        // the best of the good fixes found held, kFixesHeld or fewer once kFixMoreMs ran out; old records kFixRun in a row
 constexpr uint8_t kWhyQuietImu = 11;       // no moving reading for kLandedImuMs (1 min), whatever the altitude says
 constexpr uint8_t kWhyTumbling = 12;       // kTumbleRadPerSec held kTumbleMs
 constexpr uint8_t kWhyFreeFall = 13;       // the felt acceleration under kFreeFallMps2 for kFreeFallMs
 constexpr uint8_t kWhyClimb = 14;          // a climb of kRiseGainM (kRiseGainGpsM) on the live altitude
 constexpr uint8_t kWhyMotionHint = 15;     // kHintMoving moving readings in kMotionWindowMs
 constexpr uint8_t kWhyTilted = 16;         // asleep, gravity more than kAsleepTiltRad from where it lay
+constexpr uint8_t kWhyDescent = 17;        // the live altitude down kDescentRateMps for kDescentHeldMs, the IMU quiet or not
+constexpr uint8_t kWhyPad = 18;            // on the ground since boot-air ended, never flown, at rest by a landing's rules. detail: that rule's kWhy
+constexpr uint8_t kWhyNoFix = 19;          // parked with no good fix in kFixFirstMs, holding no position
+constexpr uint8_t kWhyMoved = 20;          // asleep, the IMU's stability detector said it left stable (kWakeOnMotion)
 
 // what, radio. detail is the radio's last code (int16, sign extended) unless it says otherwise
 constexpr uint8_t kRadioTxFail = 1;      // reason: kWhyStartRefused or kWhyFinishFailed

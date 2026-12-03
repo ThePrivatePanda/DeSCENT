@@ -449,7 +449,7 @@ void Gps::hotStart()
 }
 
 // Duration 0 is until woken. V_BCKP is tied to VCC, so it keeps its ephemeris for a hot start. Not
-// acknowledged. Flushed so a Stop2 straight after can't cut the frame off
+// acknowledged. Flushed so a Stop1 straight after can't cut the frame off
 void Gps::standby()
 {
   const uint8_t payload[16] = {0, 0, 0, 0, 0, 0, 0, 0, kUbxPmreqBackupForce, 0, 0, 0, kUbxPmreqWakeUartRx, 0, 0, 0};

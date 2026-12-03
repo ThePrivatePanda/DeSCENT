@@ -63,6 +63,8 @@ int main(int argc, char** argv)
           }
         }
       }
+      printf("    parked          a wake every %u ms, a GPS search every %u wakes%s\n", parkedWakeMs(s), parkedFixEvery(s),
+             s.parkedWakeMs == 0 && s.parkedFixEvery == 0 ? " (0 in the block, the defaults)" : "");
       return 0;
     case Parse::kDamaged:
       printf("  REFUSED, running the values it was built with: %s\n", why);

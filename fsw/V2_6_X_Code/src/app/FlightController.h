@@ -21,10 +21,12 @@
 namespace ChipSatApp
 {
 
-// Boot sequence and the telemetry cycle. Landed after a flight it first puts the fall on the chip and
-// looks for a fix to hold (kFixRun in a row under the hAcc limit), then sleeps: the IMU, GPS, radio
-// and flash chip off, Stop2 (kDeepSleepWhenLanded). Once a ground transmit gap it wakes for one
-// packet and its record, and a board turned or carried up stays awake (docs/phases.md)
+// Boot sequence and the telemetry cycle. Landed, after a flight or on the pad, it first puts what it
+// logged as air on the chip and looks for a fix to hold (kFixesHeld under the hAcc limit, or what it
+// found in the time allowed), then parks: the IMU, GPS, radio and flash chip off, Stop1
+// (kDeepSleepWhenLanded), the barometer read each Stop1 chunk. Once a parked wake interval it wakes
+// for one packet and its record, and a board turned, moved (kWakeOnMotion) or carried up stays awake
+// (docs/phases.md)
 class FlightController
 {
 public:
@@ -65,15 +67,18 @@ private:
   bool configRadio();                  // false if any step failed
   void sampleSensors();     // each sensor at its own pace, nothing waits on the radio
   void followPhase();       // hands fresh readings to the phase and acts on a change
-  void followLanding();     // the fix to hold once landed, and asleep
+  void followLanding();     // the fix to hold once landed, and parking
   void goAsleep(uint32_t nowMs);
   void wakeUp(uint8_t part, uint8_t why, uint32_t detail);
-  void cycleAsleep();       // one wake while asleep, the packet and its record
-  bool wakeImu();           // asleep, for one wake. false with no orientation after a pin reset
-  bool wakeIfMoved();       // asleep, a climb or a tilt wakes it for good
+  void cycleAsleep();       // one wake while parked, the packet and its record
+  bool wakeImu();           // parked, for one wake. false with no orientation after a pin reset
+  bool wakeIfMoved();       // parked, the air or a tilt wakes it for good
+  bool wakeOnMotion();      // parked, the IMU's stability detector wakes it for good
   bool fixGood(uint32_t nowMs) const;   // the NAV-PVT last seen is a fix to hold
-  void readForPacket();     // asleep: the gauge and one barometer reading
-  void restUntilDue();      // asleep between wakes
+  void readForPacket();     // parked: the gauge and one barometer reading
+  void restUntilDue();      // parked between wakes
+  void watchBarometer();    // parked, once a Stop1 chunk
+  bool readBarometerParked();   // one reading with the MCU in Stop1 through the conversion, to the phase. false without one
   uint32_t imuMaxAgeMs() const;
   const ChipSatSettings::Rate &transmitRate() const;
   uint32_t phaseTxIntervalMs(bool socOkay);
@@ -130,17 +135,22 @@ private:
   uint32_t txBeganMs_ = 0;
   uint32_t lastTxMs_ = 0;   // when the last transmission ended
 
-  bool asleep_ = false;
-  bool airWrittenSaid_ = false;   // landed: the console has said the fall is on the chip
+  bool asleep_ = false;   // parked
+  bool looking_ = false;   // landed and its fix search started
+  bool airWrittenSaid_ = false;   // landed: the console has said what was logged as air is on the chip
   uint32_t lookingSinceMs_ = 0;   // landed, or last moved since
   uint32_t pvtSeenMs_ = 0;        // the last NAV-PVT the fix rule looked at
-  uint8_t fixRun_ = 0;
-  ChipSatSensors::GPSData bestFix_;   // of the run so far
-  ChipSatSensors::GPSData heldFix_;   // what the packets carry asleep
-  uint32_t jitter_ = 0;   // xorshift state for the landed transmit gap
-  uint32_t wakes_ = 0;    // asleep, for the longer fix search every kAsleepFixLongEvery
+  uint8_t fixes_ = 0;             // good ones since lookingSinceMs_
+  uint32_t firstFixMs_ = 0;
+  ChipSatSensors::GPSData bestFix_;   // of those
+  ChipSatSensors::GPSData heldFix_;   // what the packets carry parked, all zeros for no position
+  uint32_t jitter_ = 0;   // xorshift state for the parked wake interval
+  uint32_t wakes_ = 0;    // parked, for the GPS search every so many
+  uint32_t baroCheckedMs_ = 0;   // parked, the last chunk's barometer reading
   ChipSatSensors::Vector3f restUp_;   // which way was up in the IMU's frame as it fell asleep
   bool restUpKnown_ = false;
+  bool imuIntFell_ = false;   // parked, a sleepFor saw the IMU's INT fall and nothing has read the hub since
+  bool fixKept_ = false;      // awake from a motion wake: parks again on the fix it held
 };
 
 } // namespace ChipSatApp

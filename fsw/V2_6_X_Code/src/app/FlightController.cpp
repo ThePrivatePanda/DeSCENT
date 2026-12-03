@@ -22,6 +22,18 @@ using namespace ChipSatConstants;
          (imu.magnetometerValid ? 4U : 0U) | (imu.orientationValid ? 8U : 0U);
 }
 
+// What an awake line says woke it: the ways out of asleep
+static const char *awakeWord(uint8_t why)
+{
+  switch (why) {
+    case ChipSatLog::kWhyTilted: return "tilted";
+    case ChipSatLog::kWhyMoved: return "moved";
+    case ChipSatLog::kWhyClimb: return "climb";
+    case ChipSatLog::kWhyDescent: return "descent";
+  }
+  return "?";
+}
+
 // Which way is up in the IMU's frame, a unit vector: the third row of the orientation's rotation to
 // the world. The heading doesn't move it
 static ChipSatSensors::Vector3f upOf(const ChipSatSensors::Quaternionf &q)
@@ -67,6 +79,9 @@ void FlightController::setup()
     line.field("log", CHIPSAT_LOG_LEVEL);
     line.field("mhz", kRadioFrequencyMhz, 3);
   }
+  if (kBenchParked) {
+    LOG_BOOT(Boot, "bench") { line.field("parked", true); }
+  }
 
   // Before anything is configured, because the radio and the packets both need to know which board
   // this is. Reads the settings block if a tool wrote one, and stands on the compiled defaults if not
@@ -93,6 +108,8 @@ void FlightController::setup()
     line.fieldList("soc", soc, ChipSatSettings::kPhases);
     line.fieldList("logms", logFixed, ChipSatSettings::kPhases);
     line.fieldList("logsoc", logSoc, ChipSatSettings::kPhases);
+    line.field("parkms", ChipSatSettings::parkedWakeMs(s));
+    line.field("parkgps", ChipSatSettings::parkedFixEvery(s));
     // only when something was wrong with a block that was actually written, so a plain image is quiet
     if (ChipSatSettings::rejectReason() != nullptr) {
       line.field("refused", ChipSatSettings::rejectReason());
@@ -110,6 +127,10 @@ void FlightController::setup()
 
   beginSensors();
   health_.begin();
+  // not before: parking stops the GPS and the IMU, which the boot packet's wait reaches before they are up
+  if (kBenchParked) {
+    phase_.park();
+  }
 
   LOG_BOOT(Boot, "setup") {
     line.field("done", true);
@@ -275,8 +296,9 @@ void FlightController::loop()
   }
 }
 
-// Asleep between wakes. The chip only stays up while something waits to be written or an erase runs,
-// then Stop2 until the next wake, kSleepMaxMs at a time
+// Parked between wakes. The chip only stays up while something waits to be written or an erase runs,
+// then Stop1 until the next wake, kSleepMaxMs at a time, with a barometer reading after each. The
+// IMU's INT is looked at before every Stop1, so after each one too
 void FlightController::restUntilDue()
 {
   if (flashLog_.ready() && (flashLog_.waiting() > 0 || flashLog_.busy())) {
@@ -285,18 +307,72 @@ void FlightController::restUntilDue()
     return;
   }
   flash_.pause();
-  if (!kDeepSleepWhenLanded) {
-    system_.idleUntilTick();
+  if (wakeOnMotion()) {
     return;
   }
-  console_.flush();
-  system_.sleepFor(previousReadMs_ + txIntervalMs_ - system_.nowMs());
+  if (kDeepSleepWhenLanded) {
+    console_.flush();
+    imuIntFell_ = system_.sleepFor(previousReadMs_ + txIntervalMs_ - system_.nowMs()).imuInt || imuIntFell_;
+  } else {
+    system_.idleUntilTick();
+  }
+  if (!transmitDue() && system_.nowMs() - baroCheckedMs_ >= kSleepMaxMs) {
+    watchBarometer();
+  }
 }
 
-// One wake while asleep. The IMU and the barometer first, for a board that was moved or carried up,
-// then a short look for a fresh fix, then the packet with the held fix or the fresh one, its record,
-// and back to sleep. The phase gets the barometer and no IMU readings: asleep is no movement until
-// gravity says otherwise. Health isn't run, an IMU that won't wake gets one pin reset a wake here
+// One reading a chunk, to the phase as a wake's is, so the ground follows the weather and a climb of
+// kRiseGainM on one reading is the air. One more than kParkedStepM off the ground keeps the MCU up
+// reading it every kEnvIntervalMs for kParkedWatchMs, the IMU asleep, so the phase can see a climb
+// or a steady descent come on; if it doesn't, back to sleep. waitMs and sleepFor feed the watchdog.
+// Readings overlapping a transmission never reach the phase (followPhase), and parked there is none
+void FlightController::watchBarometer()
+{
+  baroCheckedMs_ = system_.nowMs();
+  if (!readBarometerParked()) {
+    return;
+  }
+  const float aboveM = phase_.aboveGroundM();
+  if (phase_.phase() != Phase::Air && fabsf(aboveM) > kParkedStepM) {
+    const uint32_t fromMs = system_.nowMs();
+    while (phase_.phase() != Phase::Air && system_.nowMs() - fromMs < kParkedWatchMs) {
+      system_.waitMs(kEnvIntervalMs - kEnvConversionMs);
+      readBarometerParked();
+    }
+    LOG_I(Env, "watched") {
+      line.field("above", aboveM, 1);
+      line.field("ms", system_.nowMs() - fromMs);
+      line.field("air", phase_.phase() == Phase::Air);
+    }
+  }
+  if (phase_.phase() == Phase::Air) {
+    wakeUp(phase_.airPart(), phase_.airWhy(), 0);
+  }
+}
+
+// The BME280 converts on its own, so the MCU can be in Stop1 for it (x16 takes up to 113 ms)
+bool FlightController::readBarometerParked()
+{
+  envStartedMs_ = system_.nowMs();
+  if (env_.startMeasurement() != Status::Ok) {
+    return false;
+  }
+  imuIntFell_ = system_.sleepFor(kEnvConversionMs).imuInt || imuIntFell_;
+  env_.read();
+  const ChipSatSensors::EnvironmentalData &env = env_.data();
+  if (!env.valid || env.updatedMs == envSeenMs_) {
+    return false;
+  }
+  envSeenMs_ = env.updatedMs;
+  phase_.envSample(system_.nowMs(), env.altitudeM);
+  return true;
+}
+
+// One wake while parked. The IMU, the barometer and the gauge first, for a board that was moved or
+// carried up, then the packet with the held fix, its record, and back to sleep. Every so many wakes
+// (the settings' parked GPS search) the GPS first looks up to kParkedFixMs for a fresh fix, the
+// others leave it in standby. The phase gets the barometer and no IMU readings: parked is no movement
+// until gravity says otherwise. Health isn't run, an IMU that won't wake gets one pin reset a wake here
 void FlightController::cycleAsleep()
 {
   const uint32_t startMs = system_.nowMs();
@@ -307,43 +383,55 @@ void FlightController::cycleAsleep()
     return;
   }
 
-  gps_.wake();
-  const uint32_t searchMs = ++wakes_ % kAsleepFixLongEvery == 0 ? kAsleepFixLongMs : kAsleepFixMs;
-  const uint32_t searchFromMs = system_.nowMs();
   bool fresh = false;
-  while (!fresh && system_.nowMs() - searchFromMs < searchMs) {
-    system_.waitMs(1);
-    imu_.service();
-    gps_.service();
-    if (system_.nowMs() - gpsReadMs_ >= kGpsIntervalMs) {
-      gps_.read();
-      gpsReadMs_ = system_.nowMs();
+  uint32_t searchedMs = 0;
+  if (++wakes_ % ChipSatSettings::parkedFixEvery(ChipSatSettings::active()) == 0) {
+    gps_.wake();
+    const uint32_t searchFromMs = system_.nowMs();
+    while (!fresh && system_.nowMs() - searchFromMs < kParkedFixMs) {
+      system_.waitMs(1);
+      imu_.service();
+      gps_.service();
+      if (system_.nowMs() - gpsReadMs_ >= kGpsIntervalMs) {
+        gps_.read();
+        gpsReadMs_ = system_.nowMs();
+      }
+      if (gps_.pvtSeen() && gps_.lastPvtMs() != pvtSeenMs_) {
+        pvtSeenMs_ = gps_.lastPvtMs();
+        fresh = fixGood(system_.nowMs());
+      }
     }
-    if (gps_.pvtSeen() && gps_.lastPvtMs() != pvtSeenMs_) {
-      pvtSeenMs_ = gps_.lastPvtMs();
-      fresh = fixGood(system_.nowMs());
+    searchedMs = system_.nowMs() - searchFromMs;
+    if (fresh) {
+      heldFix_ = gps_.data();
     }
-  }
-  const uint32_t searchedMs = system_.nowMs() - searchFromMs;
-  if (fresh) {
-    heldFix_ = gps_.data();
-  }
-  anchorUtc(system_.nowMs());   // the uptime drifts with the LSI in Stop2, this puts it right
-  gps_.standby();
+    anchorUtc(system_.nowMs());   // the uptime drifts with the LSI in Stop1, this puts it right
+    gps_.standby();
 
-  // the readings from before the search are too old for the packet by now
-  if (system_.nowMs() - env_.data().updatedMs > kEnvMaxAgeMs) {
-    readForPacket();
-    if (wakeIfMoved()) {
-      return;
+    // the readings from before the search are too old for the packet by now
+    if (system_.nowMs() - env_.data().updatedMs > kEnvMaxAgeMs) {
+      readForPacket();
+      if (wakeIfMoved()) {
+        return;
+      }
     }
+  }
+  // The held position still goes out, but not as valid: on 2026-11-22 a lost board sent its pad
+  // position as a valid fix for 3 hours and the ground took it as current (the user, 2026-11-24)
+  if (!fresh) {
+    heldFix_.valid = false;
   }
 
   flash_.resume();
   const uint32_t builtMs = system_.nowMs();
   runCycle();
   flashLog_.append(packet_, builtMs);
+  // the system events noted since the last wake, asleep's own among them: nothing else writes them
+  // while parked
+  flashLog_.ensureSpace();
   imu_.sleep();
+  system_.watchImuInt(kWakeOnMotion && imu_.sleeping());
+  baroCheckedMs_ = system_.nowMs();
   if (!imuUp) {
     ChipSatLog::noteSystem(ChipSatLog::kSourceSensor, ChipSatLog::kSensorAside, ChipSatLog::kPartImu,
                            ChipSatLog::kWhyAsleep, txIntervalMs_, system_.nowMs());
@@ -386,9 +474,9 @@ bool FlightController::wakeImu()
   return orientedSince(system_.nowMs(), kImuWatchSettleMs);
 }
 
-// Awake for good: a climb on the barometer, as anywhere on the ground, or gravity more than
+// Awake for good: the barometer taking it to the air, as anywhere on the ground, or gravity more than
 // kAsleepTiltRad from where it lay as it fell asleep. No orientation now is no tilt; none then and
-// this one is where it lies
+// this one is where it lies. Tilted it stays landed, pad landing or not
 bool FlightController::wakeIfMoved()
 {
   const uint32_t now = system_.nowMs();
@@ -397,8 +485,8 @@ bool FlightController::wakeIfMoved()
     envSeenMs_ = env.updatedMs;
     phase_.envSample(now, env.altitudeM);
   }
-  if (!phase_.landed()) {
-    wakeUp(ChipSatLog::kPartEnv, ChipSatLog::kWhyClimb, 0);
+  if (phase_.phase() == Phase::Air) {
+    wakeUp(phase_.airPart(), phase_.airWhy(), 0);
     return true;
   }
   const ChipSatSensors::IMUData &imu = imu_.data();
@@ -415,8 +503,25 @@ bool FlightController::wakeIfMoved()
   if (cosine >= cosf(kAsleepTiltRad)) {
     return false;
   }
-  phase_.tilted(now);
+  phase_.movedAsleep(now, ChipSatLog::kWhyTilted);
   wakeUp(ChipSatLog::kPartImu, ChipSatLog::kWhyTilted, static_cast<uint32_t>(acosf(fmaxf(cosine, -1.0f)) * 57.29578f + 0.5f));
+  return true;
+}
+
+// The IMU's stability detector saying it left stable is a board moved: awake for good as a tilt is, the
+// take-off rules to decide the air, but its fix kept (followLanding). INT is a level as well as an
+// edge: the hub holds it low until it is read, so with a packet queued no new edge would end a Stop1.
+// Whatever is queued is read first, a stability report or anything else
+bool FlightController::wakeOnMotion()
+{
+  const bool fell = imuIntFell_;
+  imuIntFell_ = false;
+  if (!kWakeOnMotion || !imu_.sleeping() || !(fell || system_.imuIntLow()) || !imu_.drainAsleep()) {
+    return false;
+  }
+  phase_.movedAsleep(system_.nowMs(), ChipSatLog::kWhyMoved);
+  wakeUp(ChipSatLog::kPartImu, ChipSatLog::kWhyMoved, 0);
+  fixKept_ = true;
   return true;
 }
 
@@ -519,11 +624,6 @@ void FlightController::followPhase()
     txIntervalMs_ = phaseTxIntervalMs(gauge_.data().valid);
     updateLogGaps(gauge_.data().valid);
     phaseDue_ = true;   // not the clock, runCycle resets that after a TX this may be inside
-    if (phase_.landed()) {
-      lookingSinceMs_ = now;
-      fixRun_ = 0;
-      airWrittenSaid_ = false;
-    }
   }
   // boot-air can end without a phase change
   if (phase_.logChanged()) {
@@ -539,12 +639,24 @@ void FlightController::followPhase()
   followLanding();
 }
 
-// Movement starts the fix over: the board may have been carried
+// Landed after a flight or on the pad (Phase.h landed()), the same either way. Up to kFixFirstMs for
+// a first good fix, then up to kFixMoreMs from it for the rest of kFixesHeld; the best is held, and
+// none parks with no position. Movement starts it over: the board may have been carried. Not after a
+// motion wake that never reached the air, which is no new landing: that parks again once quiet, on the
+// fix it held (the user, 2026-11-30)
 void FlightController::followLanding()
 {
   const uint32_t now = system_.nowMs();
   if (!phase_.landed()) {
+    looking_ = false;
+    fixKept_ = false;
     return;
+  }
+  if (!looking_) {
+    looking_ = true;
+    lookingSinceMs_ = now;
+    fixes_ = 0;
+    airWrittenSaid_ = false;
   }
   if (!airWrittenSaid_ && flashLog_.airWritten()) {
     airWrittenSaid_ = true;
@@ -552,27 +664,30 @@ void FlightController::followLanding()
   }
   if (phase_.imuFast()) {
     lookingSinceMs_ = now;
-    fixRun_ = 0;
+    fixes_ = 0;
+    return;
+  }
+  if (fixKept_) {
+    goAsleep(now);
     return;
   }
 
-  // Each new NAV-PVT, with or without a fix: five good ones with no gap between them
   if (gps_.pvtSeen() && gps_.lastPvtMs() != pvtSeenMs_) {
-    const bool gap = gps_.lastPvtMs() - pvtSeenMs_ > kGpsPvtMaxAgeMs;
     pvtSeenMs_ = gps_.lastPvtMs();
     const ChipSatSensors::GPSData &fix = gps_.data();
-    const bool good = fixGood(now);
-    if (!good || gap) {
-      fixRun_ = 0;
-    }
-    if (good) {
-      if (fixRun_ == 0 || fix.horizontalAccuracyMm < bestFix_.horizontalAccuracyMm) {
+    if (fixGood(now)) {
+      if (fixes_ == 0) {
+        firstFixMs_ = now;
+      }
+      if (fixes_ == 0 || fix.horizontalAccuracyMm < bestFix_.horizontalAccuracyMm) {
         bestFix_ = fix;
       }
-      ++fixRun_;
+      ++fixes_;
     }
   }
-  if (fixRun_ >= kFixRun && (airWrittenSaid_ || !flashLog_.ready())) {
+  const bool done = fixes_ == 0 ? now - lookingSinceMs_ >= kFixFirstMs
+                                : fixes_ >= kFixesHeld || now - firstFixMs_ >= kFixMoreMs;
+  if (kBenchParked || (done && (airWrittenSaid_ || !flashLog_.ready()))) {
     goAsleep(now);
   }
 }
@@ -582,37 +697,58 @@ void FlightController::followLanding()
 bool FlightController::fixGood(uint32_t nowMs) const
 {
   const ChipSatSensors::GPSData &fix = gps_.data();
-  const uint32_t limitMm = nowMs - lookingSinceMs_ >= kFixRelaxMs ? kFixFairMm : kFixGoodMm;
-  return fix.valid && fix.updatedMs == pvtSeenMs_ && fix.horizontalAccuracyMm < limitMm &&
+  return fix.valid && fix.updatedMs == pvtSeenMs_ && fix.horizontalAccuracyMm < kFixGoodMm &&
          nowMs - lookingSinceMs_ >= kFixAfterLandingMs;
 }
 
+// With no fix the packets carry all zeros and the GPS bit clear, which the ground shows as no
+// position at all (stream.js heldFix), never as a point at 0, 0. Back from a motion wake it keeps what
+// it held, the fix from before or one a parked search found since
 void FlightController::goAsleep(uint32_t nowMs)
 {
   asleep_ = true;
-  heldFix_ = bestFix_;
+  if (!fixKept_) {
+    heldFix_ = fixes_ > 0 ? bestFix_ : ChipSatSensors::GPSData();
+  }
+  heldFix_.valid = false;
+  const bool holding = heldFix_.latitudeE7 != 0 || heldFix_.longitudeE7 != 0;
+  txIntervalMs_ = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
+  if (kBenchParked) {
+    // the first wake at once: the boot packet goes out before the sensors start, so without it the
+    // bench would wait a whole wake interval for a packet with readings in it
+    previousReadMs_ = nowMs - txIntervalMs_;
+  }
   gps_.standby();
   const ChipSatSensors::IMUData &imu = imu_.data();
   restUpKnown_ = imu.orientationValid && nowMs - imu.orientationUpdatedMs <= imuMaxAgeMs();
   restUp_ = upOf(imu.orientation);
   imu_.sleep();
+  system_.watchImuInt(kWakeOnMotion && imu_.sleeping());
   flashLog_.setLanded(true);
   envMeasuring_ = false;
   wakes_ = 0;
   jitter_ = (static_cast<uint32_t>(ChipSatSettings::active().csid) * 2654435761UL) ^ nowMs ^ 1U;
   health_.expect(false);
   ChipSatLog::noteSystem(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseAsleep, ChipSatLog::kPartGps,
-                         ChipSatLog::kWhyGoodFix, heldFix_.horizontalAccuracyMm, nowMs);
+                         holding ? ChipSatLog::kWhyGoodFix : ChipSatLog::kWhyNoFix,
+                         heldFix_.horizontalAccuracyMm, nowMs);
   LOG_I(Phase, "asleep") {
+    line.field("fixes", fixes_);
     line.field("haccmm", heldFix_.horizontalAccuracyMm);
     line.field("deep", kDeepSleepWhenLanded);
+    line.field("kept", fixKept_);
   }
+  fixKept_ = false;
 }
 
-// The IMU is already up, from the wake that found the reason
+// A wake's IMU is already up; a barometer reading or a motion wake between wakes finds it asleep
 void FlightController::wakeUp(uint8_t part, uint8_t why, uint32_t detail)
 {
   asleep_ = false;
+  system_.watchImuInt(false);
+  if (imu_.sleeping()) {
+    imu_.wake();
+  }
   flash_.resume();
   flashLog_.setLanded(false);
   gps_.wake();
@@ -621,7 +757,7 @@ void FlightController::wakeUp(uint8_t part, uint8_t why, uint32_t detail)
   ChipSatLog::noteSystem(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseAwake, part, why, detail, system_.nowMs());
   LOG_I(Phase, "awake") {
     line.field("phase", static_cast<unsigned int>(phase_.phase()));
-    line.field("why", static_cast<unsigned int>(why));
+    line.field("why", awakeWord(why));
     line.field("detail", detail);
   }
 }
@@ -818,8 +954,7 @@ void FlightController::runCycle()
     jitter_ ^= jitter_ << 13;
     jitter_ ^= jitter_ >> 17;
     jitter_ ^= jitter_ << 5;
-    const uint32_t up = jitter_ % (2 * kLandedJitterMs + 1);
-    txIntervalMs_ = txIntervalMs_ + up < kLandedJitterMs ? 0 : txIntervalMs_ + up - kLandedJitterMs;
+    txIntervalMs_ = ChipSatSettings::parkedWakeMs(ChipSatSettings::active()) + jitter_ % (2 * kLandedJitterMs + 1) - kLandedJitterMs;
   }
 
   previousReadMs_ = system_.nowMs();

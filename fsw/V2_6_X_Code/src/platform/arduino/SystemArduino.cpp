@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "../../config.h"
+#include "../../constants.h"
 
 #if CHIPSAT_SYSTEM_DRIVER == CHIPSAT_DRIVER_LIBRARY
 
@@ -16,6 +17,15 @@ namespace
 constexpr uint32_t kStackPaint = 0x5AC3A55Cu;
 uint32_t *paintBottom = nullptr;
 uint32_t *paintTop = nullptr;
+volatile bool imuIntFell = false;
+bool imuIntWatched = false;
+
+// The core's EXTI3_IRQHandler clears the pending bit and calls this, so the line never sits in the
+// default handler the way an LPTIM1 match with no handler would
+void latchImuInt()
+{
+  imuIntFell = true;
+}
 }
 
 uint32_t System::nowMs() const
@@ -46,14 +56,14 @@ void System::idleUntilTick() const
 }
 
 // LPTIM1 counts LSI / 32, so about a ms a tick (LSI's own error, a few percent, is in the uptime
-// too), and its match is the one interrupt Stop2 waits for. sleepFor clears it before interrupts are
+// too), and its match is the one interrupt Stop1 waits for. sleepFor clears it before interrupts are
 // back on, so this only runs if that ever misses one; the default handler would hang
 extern "C" void LPTIM1_IRQHandler(void)
 {
   LPTIM1->ICR = LPTIM_ICR_ARRMCF;
 }
 
-uint32_t System::sleepFor(uint32_t ms) const
+Slept System::sleepFor(uint32_t ms) const
 {
   static bool timerReady = false;
   if (!timerReady) {
@@ -74,7 +84,7 @@ uint32_t System::sleepFor(uint32_t ms) const
   }
   const uint32_t ticks = ms * LSI_VALUE / 32000UL;
   if (ticks < 2) {
-    return 0;
+    return Slept{};
   }
 
   IWatchdog.reload();
@@ -87,11 +97,16 @@ uint32_t System::sleepFor(uint32_t ms) const
   SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;   // a tick already pending would end the WFI at once
 
   // With interrupts masked the match can't be taken between starting the timer and the WFI, which
-  // would sleep until the watchdog. A pending one still ends the WFI
+  // would sleep until the watchdog. A pending one still ends the WFI, the IMU's INT on EXTI3 included,
+  // whose handler runs once they are back on
   __disable_irq();
   LPTIM1->CR = LPTIM_CR_ENABLE | LPTIM_CR_SNGSTRT;
-  HAL_PWREx_EnterSTOP2Mode(PWR_STOPENTRY_WFI);
-  // Stop2 wakes on MSI, at the range MSIRANGE or MSISRANGE gives (RM0461 not checked here), so the
+  // Stop1, not Stop2: Stop2 resets the peripherals that cannot run in it. Read on board 18 on
+  // 2026-11-19 after a power-on, USART1 (the console) and I2C2 (every sensor) came out of each Stop2
+  // with CR1, BRR and TIMINGR at 0, while RCC and GPIO kept theirs. A debugger's "debug in Stop"
+  // hides it until the next power-on. Stop1 keeps them, for a few uA more
+  HAL_PWREx_EnterSTOP1Mode(PWR_STOPENTRY_WFI);
+  // Stop1 wakes on MSI, at the range MSIRANGE or MSISRANGE gives (RM0461 not checked here), so the
   // core's own setup puts back MSI range 11, 48 MHz, and two flash wait states either way
   SystemClock_Config();
   uint32_t count = LPTIM1->CNT;
@@ -106,7 +121,30 @@ uint32_t System::sleepFor(uint32_t ms) const
   uwTick += slept;   // before the tick's own interrupt can run again
   HAL_ResumeTick();
   __enable_irq();
-  return slept;
+  const bool fell = imuIntFell;
+  imuIntFell = false;
+  return Slept{slept, fell};
+}
+
+// attachInterrupt makes PB3 an input, its pull as it was (none: the board has the pull-up), and maps
+// EXTI3 to port B. An EXTI line wakes Stop1 by itself
+void System::watchImuInt(bool on)
+{
+  if (on == imuIntWatched) {
+    return;
+  }
+  imuIntWatched = on;
+  imuIntFell = false;
+  if (on) {
+    attachInterrupt(digitalPinToInterrupt(ChipSatConstants::kImuIntPin), latchImuInt, FALLING);
+  } else {
+    detachInterrupt(digitalPinToInterrupt(ChipSatConstants::kImuIntPin));
+  }
+}
+
+bool System::imuIntLow() const
+{
+  return digitalRead(ChipSatConstants::kImuIntPin) == LOW;
 }
 
 void System::startWatchdog(uint32_t timeoutMs)

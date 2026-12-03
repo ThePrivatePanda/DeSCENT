@@ -1,7 +1,7 @@
 // ImuSh2.cpp against a simulated BNO085 over SHTP: the HP wake after TX has to stay within
 // kImuWakeBudgetMs (plus one try) even when the hub takes writes and never answers, the
-// report interval moves between 20 Hz and 1 Hz without a reset, and a hub the I2C reset can't
-// reach gets the NRST pin
+// report interval moves between 20 Hz and 1 Hz without a reset, a hub the I2C reset can't reach gets
+// the NRST pin, and every sleep arms the stability detector as a wake sensor, its reports read
 //   g++ -std=gnu++17 -Wall -Wextra -Itest/mock test/test_imu_wake.cpp ../V2_6_X_Code/src/log/Log.cpp -o /tmp/imuwake && /tmp/imuwake
 #include <cstdio>
 #include <algorithm>
@@ -32,9 +32,12 @@ struct Hub
   bool awake = true;
   uint8_t enabled = 0;
   uint32_t intervalUs[4] = {0, 0, 0, 0};
+  int stabilityArms = 0;   // Set Features for the stability detector
+  uint8_t stabilityFlags = 0;
+  uint32_t stabilityUs = 0;
   int resets = 0;
   uint32_t lastReportMs = 0;
-  uint8_t seq[4] = {0, 0, 0, 0};
+  uint8_t seq[5] = {0, 0, 0, 0, 0};
   std::deque<std::vector<uint8_t>> out;
   bool inPacket = false;
   size_t offset = 0;
@@ -102,6 +105,11 @@ struct Hub
       reply[1] = cargo[1];
       memcpy(&reply[5], &cargo[5], 4);
       send(kShtpChannelControl, reply);
+      if (cargo[1] == kSh2StabilityDetector) {
+        ++stabilityArms;
+        stabilityFlags = cargo[2];
+        stabilityUs = static_cast<uint32_t>(cargo[5] | cargo[6] << 8 | cargo[7] << 16) | static_cast<uint32_t>(cargo[8]) << 24;
+      }
       for (uint8_t i = 0; i < 4; ++i) {
         if (cargo[1] == kReportIds[i]) {
           enabled |= static_cast<uint8_t>(1U << i);
@@ -182,10 +190,13 @@ Stream &Uart::arduinoStream() { static Stream s; return s; }
 uint32_t System::nowMs() const { return fakeNow; }
 void System::waitMs(uint32_t ms) const { fakeNow += ms; }
 
+static int busCalls = 0;
+
 // a transfer of a few bytes at 100 kHz, rounded up to 1 ms
-Status I2cBus::probe(uint8_t) { ++fakeNow; return hub.acks() ? Status::Ok : Status::NoAck; }
+Status I2cBus::probe(uint8_t) { ++busCalls; ++fakeNow; return hub.acks() ? Status::Ok : Status::NoAck; }
 Status I2cBus::write(uint8_t, const uint8_t *data, size_t length)
 {
+  ++busCalls;
   ++fakeNow;
   if (!hub.acks()) {
     return Status::NoAck;
@@ -195,6 +206,7 @@ Status I2cBus::write(uint8_t, const uint8_t *data, size_t length)
 }
 Status I2cBus::read(uint8_t, uint8_t *buffer, size_t length)
 {
+  ++busCalls;
   ++fakeNow;
   if (!hub.acks()) {
     return Status::NoAck;
@@ -235,6 +247,12 @@ int main()
   static ChipSatPlatform::System chipSystem;
   static ChipSatPlatform::I2cBus bus;
   ChipSatDevices::Imu imu(bus, chipSystem);
+  // setup sends the boot packet before Wire starts, and the wait for it services the IMU. A bus that
+  // isn't up reads both lines low, and the bus watch took that for a held bus the IMU was blamed for
+  for (fakeNow = 0; fakeNow < 900; ++fakeNow) {
+    imu.service();
+  }
+  check(ChipSatPlatform::busCalls == 0, "service() before begin() leaves the bus alone");
   fakeNow = 1000;
   check(imu.begin(ChipSatConfig::kImuReportIntervalMs) == Status::Ok && imu.ready(), "begin against the simulated hub");
   for (int i = 0; i < 20; ++i) {
@@ -317,6 +335,28 @@ int main()
   imu.wake();
   check(hub.intervalUs[0] == 1000000, "and the wake turns them on at it");
 
+  // parked: each sleep turns the stability detector on as an always-on wake sensor first, and its
+  // reports come on the wake channel, which only drainAsleep() reads while asleep
+  hub.stabilityArms = 0;
+  check(imu.sleep() == Status::Ok && hub.stabilityArms == 1 && hub.stabilityFlags == (kSh2FeatureWake | kSh2FeatureAlwaysOn) &&
+        hub.stabilityUs == kSh2StabilityIntervalUs && !hub.awake, "sleep: Set Feature 0x1C first, wake and always-on, 31.25 Hz, then the sleep");
+  check(!imu.drainAsleep() && hub.out.empty(), "asleep: its 0xFC reply read out, no movement");
+  hub.send(kShtpChannelWake, {kSh2StabilityDetector, 0, 0, 0, 1, 0});
+  check(!imu.drainAsleep() && hub.out.empty(), "stable entered on the wake channel: read, no movement");
+  hub.send(kShtpChannelWake, {kSh2StabilityDetector, 1, 0, 0, 2, 0});
+  check(imu.drainAsleep() && imu.sleeping(), "stable exited on the wake channel: moved");
+  imu.wake();
+  imu.sleep();
+  check(hub.stabilityArms == 2 && !imu.drainAsleep(), "the next sleep arms it again and starts over");
+  hub.send(kShtpChannelExecutable, {kImuResetComplete});
+  check(!imu.drainAsleep() && !imu.ready(), "the hub resetting itself asleep: read, no movement, and handed to the restart");
+  for (const uint32_t until = fakeNow + 3000; fakeNow < until; fakeNow += 10) {
+    imu.service();
+  }
+  hub.stabilityArms = 0;
+  check(imu.ready() && imu.sleep() == Status::Ok && hub.stabilityArms == 1, "back from that restart, the next sleep arms it");
+  imu.wake();
+
   using namespace ChipSatLog;
   setSystemSink([](void *, const SystemEvent &e) { events.push_back(e); }, nullptr);
   const auto steps = [] {
@@ -356,6 +396,15 @@ int main()
         "the pin waits the usual retry spacing");
   serviceFor(200);
   check(imu.data().valid, "reports flowing after the pin reset");
+  hub.stabilityArms = 0;
+  check(imu.sleep() == Status::Ok && hub.stabilityArms == 1 && hub.stabilityFlags == (kSh2FeatureWake | kSh2FeatureAlwaysOn),
+        "after the pin reset the next sleep arms the detector again");
+  imu.wake();
+  imu.resetHub();
+  serviceFor(3000);
+  hub.stabilityArms = 0;
+  check(imu.ready() && imu.sleep() == Status::Ok && hub.stabilityArms == 1, "and after a soft reset of the hub");
+  imu.wake();
 
   // takes the I2C reset, never says reset complete
   events.clear();

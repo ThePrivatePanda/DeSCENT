@@ -29,6 +29,7 @@ static Status fromEndTransmission(uint8_t code)
 
 static uint32_t sda = 0;
 static uint32_t scl = 0;
+static bool begun = false;
 static bool wireUp = false;
 static BusWatch watch;
 
@@ -65,8 +66,14 @@ static void startWire()
   wireUp = true;
 }
 
+// Before begin() there are no pins to look at: setup's boot packet waits before Wire starts, and the
+// barometer serviced in that wait read both lines low, which the watch took for a held bus and cleared
+// right after parking (board 18, 2026-11-30). Refused as not ready, the watch never sees it
 static Status gate(uint8_t address)
 {
+  if (!begun) {
+    return Status::NotReady;
+  }
   bool sdaHigh = true;
   bool sclHigh = true;
   linesIdle(sdaHigh, sclHigh);
@@ -104,6 +111,7 @@ Status I2cBus::begin(uint32_t sdaPin, uint32_t sclPin)
 {
   sda = sdaPin;
   scl = sclPin;
+  begun = true;
   startWire();
   Wire.flush();
   return Status::Ok;

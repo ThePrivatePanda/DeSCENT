@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "Settings.h"
+#include "config.h"
 #include "app/Telemetry.h"
 
 using namespace ChipSatSettings;
@@ -175,9 +176,37 @@ int main()
   sign(block);
   check(run(block, &got, &why) == Parse::kGood, "1 to 19 ms is still fine for transmit: it never was refused");
 
-  // The bytes layout 3 kept log gaps in mean nothing now
+  // The bytes layout 3 kept log gaps in hold the parked fields from 138 and are reserved from 144
   build(block, 9, kModuleLe, 12, 15);
-  check(block[kOffReserved] == 0 && block[kOffCrc - 1] == 0 && kOffReserved + 20 == kOffCrc, "138 to 157 are reserved zero");
+  check(kOffParkedWake == 138 && kOffParkedFix == 142 && block[kOffReserved] == 0 && block[kOffCrc - 1] == 0 &&
+        kOffReserved + 14 == kOffCrc, "the parked fields at 138 and 142, 144 to 157 reserved zero");
+  check(run(block, &got, &why) == Parse::kGood && got.parkedWakeMs == 0 && got.parkedFixEvery == 0 &&
+        parkedWakeMs(got) == ChipSatConfig::kParkedWakeMsDefault && parkedFixEvery(got) == ChipSatConfig::kParkedFixEveryDefault,
+        "parked fields 0, as every block written before them: the compiled defaults, 10 min and every 6th wake");
+
+  build(block, 9, kModuleLe, 12, 15);
+  put32(block + kOffParkedWake, 300000);
+  block[kOffParkedFix] = 0xE8;   // 1000, little endian
+  block[kOffParkedFix + 1] = 0x03;
+  sign(block);
+  check(run(block, &got, &why) == Parse::kGood && parkedWakeMs(got) == 300000 && parkedFixEvery(got) == 1000,
+        "a parked wake of 5 min and a GPS search every 1000th wake are read as written");
+
+  struct Parked { uint32_t wakeMs; uint16_t every; bool good; };
+  for (Parked c : {Parked{5000, 1, true}, Parked{3600000, 1000, true}, Parked{4999, 0, false}, Parked{3600001, 0, false},
+                   Parked{1, 0, false}, Parked{0, 1001, false}, Parked{0, 0xFFFF, false}}) {
+    build(block, 9, kModuleLe, 12, 15);
+    put32(block + kOffParkedWake, c.wakeMs);
+    block[kOffParkedFix] = c.every & 0xFF;
+    block[kOffParkedFix + 1] = c.every >> 8;
+    sign(block);
+    if ((run(block, &got, &why) == Parse::kGood) != c.good) {
+      printf("FAILED parked wake %u ms, every %u: %s\n", static_cast<unsigned>(c.wakeMs), static_cast<unsigned>(c.every),
+             c.good ? "refused" : "accepted");
+      failures++;
+    }
+  }
+  check(true, "a parked wake under 5 s or over 1 h is refused, and a GPS search every more than 1000 wakes; 0 is the default");
 
   // the same block settings.rs reads, offsets copied by hand between the two
   static const uint8_t golden[kBlockBytes] = {
@@ -199,6 +228,13 @@ int main()
   check(al.fixedMs == 50 && !al.fromSoc && al.socPercent[0] == 70 && al.socPercent[3] == 10 && al.socIntervalMs[0] == 50 &&
         al.socIntervalMs[1] == 100 && al.socIntervalMs[2] == 0 && al.socIntervalMs[3] == 20 && al.socIntervalMs[4] == 5000,
         "golden: air log");
+  check(got.parkedWakeMs == 0 && got.parkedFixEvery == 0, "golden: parked fields 0");
+
+  static const uint8_t goldenParked[kBlockBytes] = {
+#include "data/settings_layout4_parked.inc"
+  };
+  check(run(goldenParked, &got, &why) == Parse::kGood && got.parkedWakeMs == 90000 && got.parkedFixEvery == 5 &&
+        got.transmit[0].socIntervalMs[4] == 51000, "golden with the parked fields: a wake every 90 s, a GPS search every 5th");
 
   build(block, 0, kModuleLe, 12, 15);
   check(run(block, &got, &why) == Parse::kRejected, "board id 0 is refused");
@@ -231,7 +267,7 @@ int main()
   // the magic has to be exactly the agreed bytes, or a tool and the firmware disagree about where
   // the block is
   check(kMagic[2] == 'C' && kMagic[11] == 'G' && kBlockBytes == 160 && kOffCrc == 158 && kLayoutVersion == 4 &&
-        kRateSlots == 4 && kOffRates + kRateBytes * kRateSlots == kOffReserved,
+        kRateSlots == 4 && kOffRates + kRateBytes * kRateSlots == kOffParkedWake,
         "the layout is the one the dashboard was given");
 
   // a rate per slot

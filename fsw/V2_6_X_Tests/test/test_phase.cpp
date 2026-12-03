@@ -850,13 +850,13 @@ static void bootAir()
     check(!f.logsAir() && f.phase() == Phase::Ground && f.logChanged(), "reset mid-fall: 30 s at rest is the ground for the log");
   }
 
-  // reset mid-fall, not tumbling: the barometer falling holds boot-air until it stops
+  // reset mid-fall, not tumbling: the barometer's descent is the air, and holds it until it stops
   {
     FlightPhase f;
     Sim s{f, 0};
     const uint32_t t0 = s.now;
     s.run(40000, [t0](uint32_t t) { return 500.0f - 10.0f * (t - t0) / 1000.0f; }, 0.5f, 0.05f);
-    check(f.logsAir() && f.phase() == Phase::Ground, "reset in a flat fall: 40 s quiet but falling, still logged as the air");
+    check(f.logsAir() && f.phase() == Phase::Air, "reset in a flat fall: 40 s quiet but falling, the air on the descent");
     s.run(29000, [](uint32_t) { return 100.0f; }, 0.5f, 0.05f);
     check(f.logsAir(), "reset in a flat fall: 29 s after it stops, still logged as the air");
     s.run(4000, [](uint32_t) { return 100.0f; }, 0.5f, 0.05f);
@@ -1073,9 +1073,124 @@ static void landingRules()
     FlightPhase f;
     check(!f.landed(), "boot: not landed");
     Sim s{f, 0};
-    s.run(40000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
-    check(!f.logsAir() && !f.landed(), "boot-air ending is not a landing");
+    while (f.logsAir() && s.now < 40000) {
+      s.run(50, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    }
+    check(!f.logsAir() && !f.landed(), "boot-air ending is not a landing by itself");
+    s.run(1000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    check(f.landed() && f.phase() == Phase::Ground, "lying still on after it is, the pad landing (padLanding)");
   }
+}
+
+// A board that never flew lands too, on the rules of a landing after a flight (the user,
+// 2026-11-30), so one mounted and waiting parks. The phase stays the ground, nothing is made due, and
+// the event says pad with the rule in the detail
+static void padLanding()
+{
+  using namespace ChipSatLog;
+  static std::vector<SystemEvent> seen;
+  setSystemSink([](void *, const SystemEvent &e) { seen.push_back(e); }, nullptr);
+  const auto padRule = []() -> uint32_t {
+    for (const SystemEvent &e : seen) {
+      if (e.source == kSourcePhase && e.what == kPhaseToGround && e.part == kPartImu && e.reason == kWhyPad) {
+        return e.detail;
+      }
+    }
+    return 0;
+  };
+  const auto at = [](uint32_t) { return 120.0f; };
+  {
+    seen.clear();
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    s.run(31000, at, 0.1f, 0.01f);
+    check(f.landed() && f.phase() == Phase::Ground && !f.changed() && !f.logsAir(),
+          "still from boot: landed as boot-air ends at rest, the phase the ground, nothing made due");
+    check(padRule() == kWhyQuiet, "said as toground pad, the detail quiet: 30 s still and flat");
+  }
+  {
+    seen.clear();
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    for (int i = 0; i < 16; ++i) {   // looked at now and then, a knock or two each time
+      s.run(500, at, 3.0f, 0.1f);
+      s.run(9500, at, 0.1f, 0.01f);
+    }
+    s.run(19000, at, 0.1f, 0.01f);
+    check(!f.landed() && !s.sawAir, "knocked every 10 s, the last at 150 s: not landed 29 s after it, never the air");
+    s.run(2000, at, 0.1f, 0.01f);
+    check(f.landed() && padRule() == kWhyQuiet, "and landed at 30 s, as boot-air ends");
+  }
+  {
+    seen.clear();
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    auto jumpy = [](uint32_t t) { return 555.0f + ((t / 200) % 5 == 2 ? ((t / 1000) % 2 ? 34.0f : -40.0f) : 0.0f); };
+    s.run(ChipSatConfig::kBootAirMaxMs - 1000, jumpy, 0.04f, 0.009f);
+    check(f.logsAir() && !f.landed(), "still, the barometer never flat: boot-air to its 5 min");
+    s.run(2000, jumpy, 0.04f, 0.009f);
+    check(f.landed() && padRule() == kWhyQuietImu, "then landed at once, on the IMU's minute");
+  }
+  {
+    seen.clear();
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    s.baro = false;
+    s.run(170000, at, 0.1f, 0.01f);
+    check(!f.logsAir() && !f.landed(), "no altitude at all: boot-air over at 30 s, not landed at 170 s");
+    s.run(11000, at, 0.1f, 0.01f);
+    check(f.landed() && padRule() == kWhyQuietNoAlt, "landed at 3 min, as a flight with no altitude would be");
+  }
+  {
+    seen.clear();
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    s.run(60000, at, 0.1f, 0.01f);
+    s.run(5000, [](uint32_t) { return 150.0f; }, 0.1f, 0.01f);
+    check(f.phase() == Phase::Air && !f.landed(), "pad-landed, then carried 30 m up: the air, landed cleared");
+    seen.clear();
+    s.run(40000, [](uint32_t) { return 150.0f; }, 0.1f, 0.01f);
+    bool flown = false;
+    for (const SystemEvent &e : seen) {
+      flown = flown || (e.what == kPhaseToGround && e.reason == kWhyQuiet);
+    }
+    check(f.landed() && flown && padRule() == 0, "down again: landed after a flight, not pad");
+  }
+  setSystemSink(nullptr, nullptr);
+}
+
+// Parked, the controller reads the barometer once every 4 s, and more than 3 m off the ground keeps
+// reading it every 200 ms for 10 s (FlightController::watchBarometer). Readings 4 s apart are each
+// after a gap, so a fall can't show as a descent on them alone; at 200 ms it does
+static void parkedBarometer()
+{
+  FlightPhase f;
+  Sim s{f, 0};
+  s.paced = true;
+  s.run(60000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+  float alt = 120.0f;
+  for (int chunk = 0; chunk < 20; ++chunk) {
+    s.now += 4000;
+    alt -= 32.0f;
+    f.imuLost(s.now);
+    f.envSample(s.now, alt);
+  }
+  check(f.phase() == Phase::Ground && f.aboveGroundM() < -3.0f, "falling 8 m/s read every 4 s: never the descent, but over 3 m off");
+  const uint32_t from = s.now;
+  while (f.phase() != Phase::Air && s.now - from < 10000) {
+    s.now += 200;
+    alt -= 1.6f;
+    f.imuLost(s.now);
+    f.envSample(s.now, alt);
+  }
+  printf("parked, falling 8 m/s read every 200 ms: the air %u ms in\n", static_cast<unsigned int>(s.now - from));
+  check(f.phase() == Phase::Air && f.airWhy() == ChipSatLog::kWhyDescent && s.now - from <= 3000,
+        "and every 200 ms it is the descent within 3 s");
 }
 
 // Lying still after a flight while the barometer jumps every second, as board 17's did for the
@@ -1328,6 +1443,71 @@ static void climbs()
   setSystemSink(nullptr, nullptr);
 }
 
+// A barometer reading's scatter, +-1.5 m: as wide as kFlatAltitudeM lets a flat second spread. The
+// same for the same reading, so a run is repeatable
+static float scatter(uint32_t t)
+{
+  uint32_t h = t / 200 + 1;
+  h ^= h >> 16;
+  h *= 0x85EBCA6BU;
+  h ^= h >> 13;
+  h *= 0xC2B2AE35U;
+  h ^= h >> 16;
+  return 3.0f * static_cast<float>(h & 0xFFFF) / 65535.0f - 1.5f;
+}
+
+// The IMU quiet at 1 Hz and the live altitude alone: a steady 7 m/s fall, the drone drops' rate, is
+// the air within 4 s on the barometer, 5 s on GPS. Lying still with the barometer
+// scattering, or carried down at a lift's or the stairs' 1-3 m/s, is not
+static void descents()
+{
+  using namespace ChipSatLog;
+  static std::vector<SystemEvent> seen;
+  seen.clear();
+  setSystemSink([](void *, const SystemEvent &e) { seen.push_back(e); }, nullptr);
+  for (int onGps = 0; onGps < 2; onGps++) {
+    seen.clear();
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    s.baro = !onGps;
+    s.gps = onGps;
+    s.run(60000, [](uint32_t t) { return 600.0f + scatter(t); }, 0.1f, 0.01f);
+    const uint32_t t0 = s.now;
+    while (s.now - t0 < 10000 && f.phase() != Phase::Air) {
+      s.run(50, [t0](uint32_t t) { return 600.0f - 7.0f * (t - t0) / 1000.0f + scatter(t); }, 0.1f, 0.01f);
+    }
+    printf("a 7 m/s descent on %s, the IMU quiet: the air %u ms in\n", onGps ? "GPS" : "the barometer",
+           static_cast<unsigned int>(s.now - t0));
+    bool said = false;
+    for (const SystemEvent &e : seen) {
+      said = said || (e.what == kPhaseToAir && e.reason == kWhyDescent && e.part == (onGps ? kPartGps : kPartEnv));
+    }
+    // GPS's rate is one pair of readings a second apart, which the scatter can slow under the line
+    check(f.phase() == Phase::Air && s.now - t0 <= (onGps ? 5000u : 4000u) && said,
+          onGps ? "a 7 m/s descent on GPS, the IMU quiet: the air within 5 s, said as descent"
+                : "a 7 m/s descent on the barometer, the IMU quiet: the air within 4 s, said as descent");
+  }
+  {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    s.run(600000, [](uint32_t t) { return 600.0f + scatter(t); }, 0.1f, 0.01f);
+    check(!s.sawAir, "lying still ten minutes, the barometer scattering +-1.5 m: never the air");
+  }
+  for (float rate : {1.0f, 3.0f}) {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    s.run(60000, [](uint32_t t) { return 600.0f + scatter(t); }, 0.1f, 0.01f);
+    const uint32_t t0 = s.now;
+    s.run(30000, [t0, rate](uint32_t t) { return 600.0f - rate * (t - t0) / 1000.0f + scatter(t); }, 0.1f, 0.01f);
+    check(!s.sawAir, rate < 2.0f ? "carried down at 1 m/s for 30 s, the IMU quiet: never the air"
+                                 : "carried down at 3 m/s for 30 s, the IMU quiet: never the air");
+  }
+  setSystemSink(nullptr, nullptr);
+}
+
 // The orientation turning more than kTurnedRad in kTurnSpanMs counts as movement for the quiet
 // timers, not for the air: a slow fall that keeps turning never lands, a heading snap on a still
 // board only holds the landing off
@@ -1401,7 +1581,7 @@ static void asleepWakes()
   s.nextEnv = s.now;
   s.run(10000, [weather](uint32_t) { return weather; }, 0.1f, 0.01f);
   check(f.phase() == Phase::Ground && !f.imuFast(), "readings again after the hour: nothing moved in it");
-  f.tilted(s.now);
+  f.movedAsleep(s.now, ChipSatLog::kWhyTilted);
   check(f.imuFast() && f.phase() == Phase::Ground, "tilted: 20 Hz, still the ground");
   s.run(31000, [weather](uint32_t) { return weather; }, 0.1f, 0.01f);
   check(!f.imuFast() && !s.sawAir, "30 s quiet after it: 1 Hz again, never the air");
@@ -1425,6 +1605,8 @@ int main()
   asleepWakes();
   takeOff();
   landingRules();
+  padLanding();
+  parkedBarometer();
   bootAirTimeout();
   onTheBarometer();
   onGps();
@@ -1441,6 +1623,7 @@ int main()
   stillJumpyBarometer();
   falls();
   climbs();
+  descents();
   turning();
   printf("%s: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);
   return failures == 0 ? 0 : 1;
