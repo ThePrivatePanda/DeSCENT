@@ -33,7 +33,7 @@
 
   // What the app starts with; the drawer shows the app's own once it has answered.
   const MODEL_DEFAULTS = {
-    lostAfterMs: 600000, staleIntervals: 3, staleMinMs: 5000, lowBatteryV: 3.5,
+    lostAfterMs: 600000, staleIntervals: 3, staleMinMs: 5000, lowBatteryPct: 20,
     weakRssiDbm: -115, accelSatMs2: 75, dedupeWindowMs: 1500,
   };
   const STALE_DEFAULT_MS = 30000;   // fleet.js's, before the interval is known
@@ -133,7 +133,7 @@
       const model = Object.assign({}, MODEL_DEFAULTS, this.cfg.model, cfg.model);
       this.cfg = Object.assign({ maxPoints: 20000, retainMin: 0 }, this.cfg, cfg, {
         model,
-        lowBatteryV: model.lowBatteryV, weakRssiDbm: model.weakRssiDbm, saturationMps2: model.accelSatMs2,
+        lowBatteryPct: model.lowBatteryPct, weakRssiDbm: model.weakRssiDbm, saturationMps2: model.accelSatMs2,
         lostMin: model.lostAfterMs / 60000, staleFactor: model.staleIntervals, staleMinS: model.staleMinMs / 1000,
         dedupeMs: model.dedupeWindowMs,
       });

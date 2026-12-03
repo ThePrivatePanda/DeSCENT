@@ -39,7 +39,7 @@
     { key: 'lostMin', model: 'lostAfterMs', scale: 60000, label: 'Lost after silence of (min)', type: 'number', min: 1, step: 1 },
     { key: 'staleFactor', model: 'staleIntervals', scale: 1, label: 'Stale after missed intervals', type: 'number', min: 1, step: 0.5 },
     { key: 'staleMinS', model: 'staleMinMs', scale: 1000, label: 'Stale no sooner than (s)', type: 'number', min: 1, step: 1 },
-    { key: 'lowBatteryV', model: 'lowBatteryV', scale: 1, label: 'Low battery below (V)', type: 'number', min: 2.5, max: 4.5, step: 0.05 },
+    { key: 'lowBatteryPct', model: 'lowBatteryPct', scale: 1, label: 'Low battery below (%)', type: 'number', min: 0, max: 100, step: 1 },
     { key: 'weakRssiDbm', model: 'weakRssiDbm', scale: 1, label: 'Weak RF below (dBm)', type: 'number', max: 0, step: 1 },
     { key: 'saturationMps2', model: 'accelSatMs2', scale: 1, label: 'Accel saturation at (m/s²)', type: 'number', min: 1, step: 1,
       hint: 'BNO085 range is ±8 g ≈ 78 m/s².' },

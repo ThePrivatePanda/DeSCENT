@@ -253,7 +253,7 @@
       '<div class="an-part"><p class="note">Records counts the packet records with the flag set, of those whose packet passed its CRC' + (bad ? ' (' + plural(bad, 'record') + ' failed it and are left out)' : '') +
         '. Spacing is the middle step between those records. Every record carries each part\'s latest reading, so it is how often the chip logged, not how often the part measured. ' +
         'Uptime is from the boot\'s start.</p>' +
-        '<p class="note">Not in the record: the satellite count, the fix type, GPS speed and heading, and the state of charge in percent. The GPS flag is set on a 3D fix whose position the receiver did not mark invalid; the battery byte is the cell voltage.</p></div></div>';
+        '<p class="note">Not in the record: the satellite count, the fix type, GPS speed and heading, and the cell voltage. The GPS flag is set on a 3D fix whose position the receiver did not mark invalid; the battery byte is the gauge\'s state of charge.</p></div></div>';
   }
 
   // One chart's points over the boots ticked. cells: [{b, left, width}], each boot's stretch of the

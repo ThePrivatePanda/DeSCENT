@@ -34,7 +34,7 @@ test('a save says its size from the tiles already saved, or from typical sizes a
 const CARD = {
   key: '17', name: 'CSID 17', colour: '#2a78d6', why: 'down', td: { t: 1794159592.7 },
   spot: { lat: LAT, lon: LON, n: 61, half: 1.4, all: 4.2, rule: 'median of the 61 fixes in the first 60 s after touchdown' },
-  station: { lat: LAT - 0.001, lon: LON, from: 'set on the map' }, lastT: 1794159700, now: 1794159730, battery: 3.91,
+  station: { lat: LAT - 0.001, lon: LON, from: 'set on the map' }, lastT: 1794159700, now: 1794159730, battery: 78.5,
   rx: [{ name: 'SF12', rssi: -97.5, snr: 6.25 }, { name: 'LNA SF10', rssi: -110, snr: -2 }],
 };
 
@@ -50,7 +50,7 @@ test('a Find card says where to walk, from where, and that touchdown is derived'
   assert.match(html, /href="geo:42\.457705,-76\.384733"/);
   assert.match(html, /data-copy="42\.457705, -76\.384733"/);
   assert.match(html, /SF12 <b>-98<\/b> dBm, 6\.3 dB<br>LNA SF10 <b>-110<\/b> dBm/);
-  assert.match(html, /<b>3\.91<\/b> V/);
+  assert.match(html, /<b>78\.5<\/b> %/);
   assert.match(html, /30 s ago/);
 });
 

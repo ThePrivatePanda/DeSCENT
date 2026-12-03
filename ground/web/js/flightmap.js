@@ -94,7 +94,7 @@
         (c.restart.fixes ? c.restart.fixes + ' fixes' : 'no fix') + ' since; the touchdown and fixes above are from before it</span>');
     }
     row('Last packet', '<b>' + clock(c.lastT) + '</b> <span class="note">' + ago(c.now - c.lastT) + ' ago</span>');
-    row('Cell', c.battery === null ? '<span class="note">flag clear</span>' : '<b>' + fixed(c.battery, 2) + '</b> V');
+    row('Cell', c.battery === null ? '<span class="note">flag clear</span>' : '<b>' + fixed(c.battery, 1) + '</b> %');
     row('Last heard by', c.rx.length ? c.rx.map((r) => esc(r.name) + ' <b>' + fixed(r.rssi, 0) + '</b> dBm, ' + fixed(r.snr, 1) + ' dB').join('<br>') : '—');
     const acts = c.spot ? '<div class="fv-acts"><button data-copy="' + esc(coords(c.spot.lat, c.spot.lon)) + '">Copy coordinates</button>' +
       '<a class="button ghost" href="geo:' + c.spot.lat.toFixed(6) + ',' + c.spot.lon.toFixed(6) + '">Open in a maps app</a>' +

@@ -27,8 +27,9 @@
   // because a board's earlier runs are a list to act on, not a graph; Map is the other.
   const TABS = [
     { id: 'overview', label: 'Overview', panels: [
-      // A LiPo's working span, so a few millivolts of noise don't fill the card. Readings outside it widen it
-      { title: 'Cell voltage', unit: 'V', dec: 2, span: [3.0, 4.2], series: [{ key: 'battery', label: 'Cell voltage' }] },
+      // The gauge's whole range, so a half percent step doesn't fill the card. Readings outside it widen it:
+      // a log from 2026-10-17 to 2026-12-03 carried volts in this byte and reads up to 127.5 %
+      { title: 'State of charge', unit: '%', dec: 1, span: [0, 100], series: [{ key: 'battery', label: 'State of charge' }] },
       { title: 'Pressure altitude', unit: 'm', dec: 1, series: [{ key: 'envAlt', label: 'Altitude' }] },
       { title: 'RSSI, best receiver', unit: 'dBm', dec: 1, series: [{ key: 'rssi', label: 'RSSI' }] },
       { title: 'SNR, best receiver', unit: 'dB', dec: 1, series: [{ key: 'snr', label: 'SNR' }] },

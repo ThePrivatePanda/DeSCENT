@@ -30,7 +30,7 @@ test('every status field in the drawer is one of the app\'s seven settings, and 
 });
 
 test('loading asks the app and sends nothing', async () => {
-  const { calls, fetch } = app({ lostAfterMs: 120000, staleIntervals: 4, staleMinMs: 5000, lowBatteryV: 3.6, weakRssiDbm: -110, accelSatMs2: 75, dedupeWindowMs: 1500 });
+  const { calls, fetch } = app({ lostAfterMs: 120000, staleIntervals: 4, staleMinMs: 5000, lowBatteryPct: 25, weakRssiDbm: -110, accelSatMs2: 75, dedupeWindowMs: 1500 });
   const m = new S.ModelSettings({ fetch });
   await m.load();
   assert.deepStrictEqual(calls.map((c) => c.method + ' ' + c.url), ['GET /api/model-settings']);
@@ -72,10 +72,10 @@ test('a display field stays in this browser and asks nothing of the app', () => 
 test('a settings message from another screen updates the values, and only the keys it carries', () => {
   const seen = [];
   const m = new S.ModelSettings({ fetch: async () => { throw new Error('not asked'); }, onChange: () => seen.push(1) });
-  assert.strictEqual(m.fromStream({ kind: 'settings', seq: 4, t: 1, lowBatteryV: 3.7 }), true);
-  assert.strictEqual(m.values.lowBatteryV, 3.7);
+  assert.strictEqual(m.fromStream({ kind: 'settings', seq: 4, t: 1, lowBatteryPct: 30 }), true);
+  assert.strictEqual(m.values.lowBatteryPct, 30);
   assert.strictEqual(m.values.lostAfterMs, S.MODEL_DEFAULTS.lostAfterMs);
-  assert.strictEqual(m.fromStream({ kind: 'settings', lowBatteryV: 3.7 }), false, 'the same again is no change');
+  assert.strictEqual(m.fromStream({ kind: 'settings', lowBatteryPct: 30 }), false, 'the same again is no change');
   assert.strictEqual(seen.length, 1);
 });
 

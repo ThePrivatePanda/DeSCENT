@@ -8,17 +8,17 @@ const vm = require('node:vm');
 const sandbox = {};
 sandbox.self = sandbox;
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'web', 'js', 'charts.js'), 'utf8'), sandbox);
-const PANEL = { series: [{ key: 'battery', label: 'Cell voltage' }] };
+const PANEL = { series: [{ key: 'battery', label: 'State of charge' }] };
 
 // [t in s, counter] per packet, as stream.js keeps a run's history
 function unit(points, intervalMs) {
-  return { intervalMs, history: { t: points.map((p) => p[0]), counter: points.map((p) => p[1]), battery: points.map(() => 3.9) } };
+  return { intervalMs, history: { t: points.map((p) => p[0]), counter: points.map((p) => p[1]), battery: points.map(() => 78) } };
 }
 // [from, to] in s of each red segment; the line itself is every packet, joined
 function red(u) {
   const { data: [x, y], missed } = sandbox.DG.Charts.prototype.panelData.call({}, PANEL, u, -Infinity);
   assert.deepStrictEqual(Array.from(x), u.history.t);
-  assert.ok(y.every((v) => v === 3.9));
+  assert.ok(y.every((v) => v === 78));
   return Array.from(missed, (i) => [x[i - 1], x[i]]);
 }
 // n packets from t on, every s seconds, counter from c

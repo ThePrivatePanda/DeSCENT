@@ -20,7 +20,7 @@ pub struct Config {
     pub dedupe_ms: f64,         // same bytes within this window = same over-the-air packet (ms)
     pub retain_min: f64,        // drop history older than this (min, 0 = keep everything)
     pub max_points: f64,        // history points kept per unit (f64::INFINITY keeps all, as a replay does)
-    pub low_battery_v: f64,     // a lithium cell under load (V)
+    pub low_battery_pct: f64,   // the gauge's state of charge (%)
     pub weak_rssi_dbm: f64,     // best RSSI under this is weak RF (dBm)
     pub saturation_mps2: f64,   // BNO085 accelerometer range is ±8 g, about 78 m/s²
     // Not in DEFAULTS: fleet.js only splits when cfg.splitOnReset is not false
@@ -36,7 +36,7 @@ impl Default for Config {
             dedupe_ms: 1500.0,
             retain_min: 0.0,
             max_points: 20000.0,
-            low_battery_v: 3.5,
+            low_battery_pct: 20.0,
             weak_rssi_dbm: -115.0,
             saturation_mps2: 75.0,
             split_on_reset: true,
@@ -832,7 +832,7 @@ impl Fleet {
     pub fn issues(&self, u: &Unit) -> Vec<String> {
         let mut out = Vec::new();
         let Some(d) = &u.latest else { return out };
-        if d.valid[SOC] && d.values[BATTERY] < self.cfg.low_battery_v {
+        if d.valid[SOC] && d.values[BATTERY] < self.cfg.low_battery_pct {
             out.push("low battery".to_string());
         }
         for (bit, name) in VALIDITY_NAMES.iter().enumerate() {
@@ -906,7 +906,7 @@ impl Fleet {
                 State::Lost => s.lost += 1,
             }
             let Some(d) = &u.latest else { continue };
-            if d.valid[SOC] && d.values[BATTERY] < self.cfg.low_battery_v {
+            if d.valid[SOC] && d.values[BATTERY] < self.cfg.low_battery_pct {
                 s.low_battery += 1;
             }
             if (d.values[VALIDITY] as u32 & 0x7f) != 0x7f {
@@ -1241,10 +1241,10 @@ mod tests {
     use crate::lines::{log_events, merge_files, parse_line};
 
     // A packet with a good CRC, built as packet.js encode builds one: everything 0 but
-    // these, battery 3.0 V
+    // these, battery 10 %
     fn pkt(csid: u8, counter: u16, rssi: &str, snr: &str, validity: u8, ax: f64) -> String {
         let mut v = [0.0; 24];
-        v[BATTERY] = 3.0;
+        v[BATTERY] = 10.0;
         v[21] = csid as f64;
         v[COUNTER] = counter as f64;
         v[VALIDITY] = validity as f64;
@@ -1270,7 +1270,7 @@ mod tests {
     fn test_packets_are_the_ones_packet_js_builds() {
         assert_eq!(
             pkt(5, 65530, "-80", "9", 127, 0.0),
-            "PKT,55,000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FAFF05327F2698,-80,9,0"
+            "PKT,55,000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FAFF05147F6634,-80,9,0"
         );
     }
 
@@ -1568,7 +1568,7 @@ mod tests {
     fn a_held_fix_leaves_the_last_fresh_one_and_its_time_alone() {
         let at = |lat: f64, lon: f64, validity: u8, counter: u16| {
             let mut v = [0.0; 24];
-            v[BATTERY] = 3.0;
+            v[BATTERY] = 10.0;
             v[21] = 9.0;
             v[COUNTER] = counter as f64;
             v[VALIDITY] = validity as f64;

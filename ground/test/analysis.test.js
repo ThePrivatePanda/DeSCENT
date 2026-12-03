@@ -16,7 +16,7 @@ const range = (key, words, unit, flag, o) => Object.assign({ key, words, unit, f
 const ranges = (o) => [
   ['envAlt', 'barometer altitude', 'm', 'env'], ['gpsAlt', 'GPS altitude', 'm', 'gps'], ['lat', 'GPS latitude', '°', 'gps'], ['lon', 'GPS longitude', '°', 'gps'],
   ['accel', 'linear acceleration', 'm/s²', 'accel'], ['gyro', 'rotation rate', 'deg/s', 'gyro'], ['mag', 'magnetic field', 'µT', 'mag'], ['pressure', 'pressure', 'hPa', 'env'],
-  ['temp', 'temperature', '°C', 'env'], ['humidity', 'humidity', '%RH', 'env'], ['battery', 'cell voltage', 'V', 'soc'], ['counter', 'packet counter, the last one sent', '', null],
+  ['temp', 'temperature', '°C', 'env'], ['humidity', 'humidity', '%RH', 'env'], ['battery', 'state of charge', '%', 'soc'], ['counter', 'packet counter, the last one sent', '', null],
 ].map(([key, words, unit, flag]) => range(key, words, unit, flag, o[key]));
 const boot = (o) => Object.assign({
   n: 0, records: 0, firstMs: 0, lastMs: 0, startUtc: null, anchors: 0, anchorsRejected: 0, anchorMs: [], csids: [15], resetCsr: null, reset: null,
@@ -162,7 +162,7 @@ test('the inventory lists every kind of data the chip keeps, over the boots tick
   const all = inv(new Set([0, 1, 2]));
   assert.match(all, /over the boots ticked under Phases and sensors: boots 0–2\./);
   const kinds = ['Linear acceleration, length of x y z', 'Rotation rate, length of x y z', 'Magnetic field, length of x y z', 'Orientation quaternion, i j k real',
-    'Pressure', 'Temperature', 'Humidity', 'Barometer altitude', 'GPS latitude', 'GPS longitude', 'GPS altitude', 'Cell voltage', 'Packet counter, the last one sent',
+    'Pressure', 'Temperature', 'Humidity', 'Barometer altitude', 'GPS latitude', 'GPS longitude', 'GPS altitude', 'State of charge', 'Packet counter, the last one sent',
     'Board id', 'All-fresh flag', 'GPS time anchors', 'Boot events, with the reset cause', 'Phase events', 'System events: sensor, bus, radio, flash', 'Dropped-record events', 'Settings'];
   let at = 0;
   for (const k of kinds) {
@@ -178,7 +178,7 @@ test('the inventory lists every kind of data the chip keeps, over the boots tick
   assert.match(all, /Phase events — 2 2 times — boot 2 up 37\.0 s to 50\.0 s bootairend ×1, asleep ×1/);
   assert.match(all, /System events: sensor, bus, radio, flash — 1 2 times — boot 2 up 922 ms to 930 ms bus jam ×2/);
   assert.match(all, /Settings — 1 line — the restart for the pull from=block csid=15 module=hp sf=7 dbm=14 fixedms=5000,0/);
-  assert.match(all, /Not in the record: the satellite count, the fix type, GPS speed and heading, and the state of charge in percent\./);
+  assert.match(all, /Not in the record: the satellite count, the fix type, GPS speed and heading, and the cell voltage\./);
   const one = inv(new Set([0]));
   assert.match(one, /boot 0\./);
   assert.match(one, /GPS altitude gps 0 of 40 — none — —/, 'boot 0 never had the gps flag set');

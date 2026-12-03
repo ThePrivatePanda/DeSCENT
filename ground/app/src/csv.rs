@@ -27,7 +27,7 @@ const FIELDS: [(&str, &str, usize, usize); 21] = [
     ("temp", "temp_c", 17, 2),
     ("pressure", "pressure_hpa", 18, 1),
     ("humidity", "humidity", 19, 2),
-    ("battery", "cell_v", 22, 2),
+    ("battery", "cell_pct", 22, 1),
 ];
 // Which validity bit each of FIELDS needs, in the same order (packet.js groups)
 const GROUP_BIT: [usize; 21] = [4, 4, 4, 6, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 6, 6, 6, 5];
@@ -194,7 +194,7 @@ mod tests {
     fn the_columns_are_exportcsv_js_columns() {
         assert_eq!(
             columns(),
-            "time_ms,time_utc,source,boot,uptime_ms,csid,counter,validity,lat,lon,gps_alt_m,baro_alt_m,ax,ay,az,gx,gy,gz,mx,my,mz,qi,qj,qk,qr,temp_c,pressure_hpa,humidity,cell_v,rssi,snr,freq_err"
+            "time_ms,time_utc,source,boot,uptime_ms,csid,counter,validity,lat,lon,gps_alt_m,baro_alt_m,ax,ay,az,gx,gy,gz,mx,my,mz,qi,qj,qk,qr,temp_c,pressure_hpa,humidity,cell_pct,rssi,snr,freq_err"
         );
     }
 

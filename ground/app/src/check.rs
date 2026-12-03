@@ -831,7 +831,7 @@ const READINGS: [(&str, &str, &str, Option<usize>); 12] = [
     ("pressure", "pressure", "hPa", Some(6)),
     ("temp", "temperature", "°C", Some(6)),
     ("humidity", "humidity", "%RH", Some(6)),
-    ("battery", "cell voltage", "V", Some(5)),
+    ("battery", "state of charge", "%", Some(5)),
     ("counter", "packet counter, the last one sent", "", None),
 ];
 
@@ -2713,7 +2713,7 @@ I BOOT 0 c0: start test=flashdump\r\n";
 
     #[test]
     fn only_the_flags_count_and_a_value_is_never_judged() {
-        // a battery of 0 V and a counter that cannot be: every flag set, so nothing to say
+        // a battery of 127.5 % and a counter that cannot be: every flag set, so nothing to say
         let mut p = packet(65535, 17, ALL_SET | FRESH);
         p[51] = 255;
         p[8..12].copy_from_slice(&i32::MIN.to_le_bytes());

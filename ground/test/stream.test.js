@@ -6,7 +6,7 @@ const { fakeNet, numbered, loadJsonl, fixtures, HEAD } = require('./mock/fakestr
 
 const VALID = { accel: true, gyro: true, mag: true, quat: true, gps: true, soc: true, env: true, fresh: true };
 const values = (more) => Object.assign({ lat: 0, lon: 0, gpsAlt: 1, envAlt: 233.79, ax: 0, ay: 0, az: 9.8, gx: 0, gy: 0, gz: 0,
-  mx: 0, my: 0, mz: 0, qi: 0, qj: 0, qk: 0, qr: 1, temp: 21, pressure: 983.9, humidity: 43, counter: 0, csid: 9, battery: 3.98, validity: 0xff }, more);
+  mx: 0, my: 0, mz: 0, qi: 0, qj: 0, qk: 0, qr: 1, temp: 21, pressure: 983.9, humidity: 43, counter: 0, csid: 9, battery: 79.5, validity: 0xff }, more);
 const unit = (csid, more) => Object.assign({ kind: 'unit', csid, label: String(csid), live: true, firstT: 1000, lastT: 1000, packets: 1,
   missed: 0, resets: 0, repeats: 0, intervalMs: null, bestRssi: -73, bestSnr: 9, receptions: [{ rx: 'rx1', rssi: -73, snr: 9 }],
   lastValid: {}, saturatedCount: 0, state: 'OK', issues: [], latest: { crcOk: true, crcReceived: 0x1234, values: values({ csid }), valid: VALID, saturated: false } }, more);
@@ -71,7 +71,7 @@ test('packets build the graph series: one point per packet, one reception per re
   assert.deepStrictEqual(h.rssi, [-70, -73], 'best of the receivers');
   assert.deepStrictEqual(h.snr, [11, 9]);
   assert.deepStrictEqual(h.lat, [0, null], 'not valid is a gap, not a zero');
-  assert.deepStrictEqual(h.battery, [3.98, 3.98]);
+  assert.deepStrictEqual(h.battery, [79.5, 79.5]);
   for (const [k, col] of Object.entries(h)) assert.strictEqual(col.length, h.t.length, k);
   assert.deepStrictEqual(Object.keys(f.unit('9').rxHistory).sort(), ['rx1', 'rx2']);
   assert.deepStrictEqual(f.unit('9').rxHistory.rx1.rssi, [-90, -73]);
@@ -182,13 +182,13 @@ test('a replay stream does not carry graphs over a new snapshot', () => {
 
 test('settings from the app reach the fleet and the drawer, in a snapshot or after', () => {
   const { net, f, seen } = client();
-  const ws = net.last().open().send(numbered([{ kind: 'settings', lostAfterMs: 120000, lowBatteryV: 3.6 }, { kind: 'snapshot-end' }]));
+  const ws = net.last().open().send(numbered([{ kind: 'settings', lostAfterMs: 120000, lowBatteryPct: 25 }, { kind: 'snapshot-end' }]));
   assert.strictEqual(seen.settings.length, 1);
   assert.strictEqual(f.cfg.model.lostAfterMs, 120000);
-  assert.strictEqual(f.cfg.lowBatteryV, 3.6, 'under the old name for livecards.js');
+  assert.strictEqual(f.cfg.lowBatteryPct, 25, 'on the cfg livecards.js reads');
   ws.send({ kind: 'settings', accelSatMs2: 70, seq: 3 });
   assert.strictEqual(f.cfg.saturationMps2, 70);
-  assert.strictEqual(f.cfg.model.lowBatteryV, 3.6, 'a message with one key changes one key');
+  assert.strictEqual(f.cfg.model.lowBatteryPct, 25, 'a message with one key changes one key');
   assert.strictEqual(seen.settings.length, 2);
 });
 
@@ -238,7 +238,7 @@ function fetcher(answers) {
 }
 
 test('a page that opens late asks the app for the selected unit\'s graph, and the stream extends it', async () => {
-  const h = fetcher({ 9: { t: [1, 2, 3], counter: [1, 2, 3], rssi: [-80, -81, null], snr: [9, 9, 9], battery: [3.9, 3.9, 3.9] } });
+  const h = fetcher({ 9: { t: [1, 2, 3], counter: [1, 2, 3], rssi: [-80, -81, null], snr: [9, 9, 9], battery: [78, 78, 78] } });
   const { net, f, c } = client(h);
   assert.strictEqual(c.wantHistory('9'), null, 'not before the snapshot');
   const ws = net.last().open().send(numbered([unit(9), { kind: 'snapshot-end' }]));
@@ -302,13 +302,13 @@ test('a reset on the live socket clears what is shown at once, and the snapshot 
 });
 
 test('the history answer as the app sends it: the flat series with rxHistory beside it', async () => {
-  const h = fetcher({ 9: { t: [1, 2], counter: [1, 2], rssi: [-70, -71], snr: [9, 9], battery: [3.9, 3.8],
+  const h = fetcher({ 9: { t: [1, 2], counter: [1, 2], rssi: [-70, -71], snr: [9, 9], battery: [78, 76],
     rxHistory: { rx1: { t: [1, 2], rssi: [-80, -81], snr: [8, 8] } } } });
   const { net, f, c } = client(h);
   net.last().open().send(numbered([unit(9), { kind: 'snapshot-end' }]));
   assert.strictEqual(await c.wantHistory('9'), true);
   const u = f.unit('9');
-  assert.deepStrictEqual(u.history.battery, [3.9, 3.8]);
+  assert.deepStrictEqual(u.history.battery, [78, 76]);
   assert.ok(!('rxHistory' in u.history), 'rxHistory is not a graph series');
   assert.deepStrictEqual(u.rxHistory.rx1.rssi, [-80, -81]);
 });

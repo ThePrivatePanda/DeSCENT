@@ -9,7 +9,7 @@ const VALID = { accel: true, gyro: true, mag: true, quat: true, gps: true, soc: 
 const unit = (csid, more) => Object.assign({ kind: 'unit', csid, label: String(csid), live: true, firstT: Date.now() - 5000, lastT: Date.now() - 100,
   packets: 12, missed: 0, resets: 0, repeats: 0, intervalMs: 1000, bestRssi: -80, bestSnr: 9, receptions: [{ rx: 'rx1', rssi: -80, snr: 9 }],
   lastValid: {}, saturatedCount: 0, state: 'OK', issues: [],
-  latest: { crcOk: true, crcReceived: 0x1234, values: { csid, counter: 12, battery: 3.9, validity: 0xff, ax: 0, ay: 0, az: 9.8 }, valid: VALID, saturated: false } }, more);
+  latest: { crcOk: true, crcReceived: 0x1234, values: { csid, counter: 12, battery: 78, validity: 0xff, ax: 0, ay: 0, az: 9.8 }, valid: VALID, saturated: false } }, more);
 const text = (html) => String(html).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 
 test('the page loads without the old decoder and sends nothing on load', async () => {
@@ -222,10 +222,10 @@ test('the drawer: a status field posts to the app, a graph field stays in this b
   assert.strictEqual(JSON.parse(p.stored['dg-settings-v1']).maxPoints, 500);
   assert.ok(!('lostAfterMs' in JSON.parse(p.stored['dg-settings-v1'])));
   // another screen changes one; it arrives on the stream
-  p.net.last().open().send(numbered([{ kind: 'snapshot-end' }, { kind: 'settings', lowBatteryV: 3.7 }]));
+  p.net.last().open().send(numbered([{ kind: 'snapshot-end' }, { kind: 'settings', lowBatteryPct: 30 }]));
   await p.settle();
-  assert.strictEqual(p.app.model.values.lowBatteryV, 3.7);
-  assert.strictEqual(p.app.live.cfg.lowBatteryV, 3.7);
+  assert.strictEqual(p.app.model.values.lowBatteryPct, 30);
+  assert.strictEqual(p.app.live.cfg.lowBatteryPct, 30);
 });
 
 // 2026-11-16: the ChipSat's console on the ST-Link sat in the receivers strip as rx2

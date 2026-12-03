@@ -115,9 +115,9 @@ mod tests {
 
     #[test]
     fn a_number_field_reads_what_json_writes() {
-        let body = "{\"lostAfterMs\": 600000, \"lowBatteryV\":3.45,\"weakRssiDbm\":-1.2e2,\"x\":\"no\"}";
+        let body = "{\"lostAfterMs\": 600000, \"lowBatteryPct\":12.5,\"weakRssiDbm\":-1.2e2,\"x\":\"no\"}";
         assert_eq!(num_field(body, "lostAfterMs"), Some(600000.0));
-        assert_eq!(num_field(body, "lowBatteryV"), Some(3.45));
+        assert_eq!(num_field(body, "lowBatteryPct"), Some(12.5));
         assert_eq!(num_field(body, "weakRssiDbm"), Some(-120.0));
         assert!(num_field(body, "x").unwrap().is_nan());
         assert_eq!(num_field(body, "missing"), None);

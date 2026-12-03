@@ -49,7 +49,7 @@
   // stays true after a receiver is retuned; empty until a receiver has sent its header.
   const heardSf = (u) => [...new Set(u.receptions.map((r) => r.sf).filter(Boolean))].map((n) => 'SF' + n).join(', ');
 
-  // o: {runs, staleMs, sel, cfg: {lowBatteryV, weakRssiDbm}, heardBy}
+  // o: {runs, staleMs, sel, cfg: {lowBatteryPct, weakRssiDbm}, heardBy}
   function unitCardHtml(u, state, age, rxTotal, o) {
     const d = u.latest;
     const sf = heardSf(u);
@@ -57,7 +57,7 @@
     const frac = Math.min(1, age / o.staleMs);
     const width = age > o.staleMs ? 100 : Math.max(2, frac * 100);
     const batt = d.valid.soc ? d.values.battery : null;
-    const low = batt !== null && batt < cfg.lowBatteryV;
+    const low = batt !== null && batt < cfg.lowBatteryPct;
     const weak = Number.isFinite(u.bestRssi) && u.bestRssi < cfg.weakRssiDbm;
     return '<div class="ucard' + (o.sel ? ' card sel' : '') + '" tabindex="0" data-keep="card-' + u.csid + '">' +
       '<div class="u1"><span class="csid"><small>CSID</small>' + u.csid + '</span>' + stateMark(state) +
@@ -66,7 +66,7 @@
         (d.saturated ? mark('warn', 'saturated') : '') +
         '<span class="ago" title="Stale after ' + num(o.staleMs / 1000, 1) + ' s without a packet">' + ago(age) + ' ago</span></div>' +
       '<div class="stalebar"><b class="' + state.toLowerCase() + '" style="width:' + width.toFixed(0) + '%"></b></div>' +
-      '<div class="u3"><span' + (low ? ' class="low" title="Below ' + num(cfg.lowBatteryV, 2) + ' V, the low battery limit"' : '') + '><b>' + num(batt, 2) + '</b> V</span><i>·</i>' +
+      '<div class="u3"><span' + (low ? ' class="low" title="Below ' + num(cfg.lowBatteryPct, 1) + ' %, the low battery limit"' : '') + '><b>' + num(batt, 1) + '</b> %</span><i>·</i>' +
         '<span' + (weak ? ' class="low" title="Below ' + cfg.weakRssiDbm + ' dBm, the weak RF limit"' : '') + '><b>' + num(u.bestRssi, 1) + '</b> dBm</span><i>·</i>' +
         (sf ? '<span title="Last packet came in on this"><b>' + sf + '</b></span><i>·</i>' : '') +
         '<span><b>' + num(u.packets, 0) + '</b> pkts</span>' +
@@ -159,7 +159,7 @@
     const link = [
       row('Counter', num(d.values.counter, 0)),
       row('Spreading factor', heardSf(u) || '—'),
-      row('Cell voltage', v.soc ? num(d.values.battery, 2) : '—', 'V'),
+      row('State of charge', v.soc ? num(d.values.battery, 1) : '—', '%'),
       row('Interval', Number.isFinite(u.intervalMs) ? num(u.intervalMs / 1000, 2) : '—', 's'),
       row('CRC', crc, Number.isFinite(d.crcReceived) ? d.crcReceived.toString(16).toUpperCase().padStart(4, '0') : ''),
       row('Packets', num(u.packets, 0)), row('Missed', num(u.missed, 0)), row('Resets', num(u.resets, 0)),

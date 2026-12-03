@@ -12,7 +12,7 @@ const VALID = Object.fromEntries(S.VALIDITY_BITS.map((b) => [b.key, true]));
 const validOf = (mask) => Object.fromEntries(S.VALIDITY_BITS.map((b) => [b.key, ((mask >> b.bit) & 1) === 1]));
 const VALUES = { lat: 0, lon: 0, gpsAlt: -17, envAlt: 233.79, ax: -0.03, ay: 0, az: -0.03, gx: 0.1, gy: -0.1, gz: -0.1,
   mx: -8.4, my: -23.2, mz: -55.6, qi: 0.0497, qj: 0.0199, qk: -0.9805, qr: 0.2057, temp: 26.82, pressure: 983.9,
-  humidity: 43.35, counter: 4, csid: 9, battery: 3.59, validity: 0xff };
+  humidity: 43.35, counter: 4, csid: 9, battery: 54.5, validity: 0xff };
 // A unit row as the app sends it: fleet.js's unit, plus its state and issues
 function unit(more, latest) {
   const m = Object.assign({ csid: 9, packets: 1, missed: 0, resets: 0, repeats: 0, firstT: 0, lastT: 0, intervalMs: null,
@@ -31,11 +31,11 @@ function fleetFrom(msgs) {
   return c.fleet;
 }
 
-// CSID 9 as in the design frame: 425 packets, 3.98 V, heard by two receivers, interval 250 ms
+// CSID 9 as in the design frame: 425 packets, 79.5 %, heard by two receivers, interval 250 ms
 function nine() {
   return fleetFrom([rx('A', 425), rx('B', 1),
     unit({ packets: 425, firstT: 0, lastT: 424 * 250 + 100, intervalMs: 250, staleAfterMs: 5000, bestRssi: -73,
-      receptions: [{ rx: 'A', rssi: -73, snr: 10 }, { rx: 'B', rssi: -88.5, snr: 10 }] }, { battery: 3.98, validity: 0x6f, counter: 424 })]);
+      receptions: [{ rx: 'A', rssi: -73, snr: 10 }, { rx: 'B', rssi: -88.5, snr: 10 }] }, { battery: 79.5, validity: 0x6f, counter: 424 })]);
 }
 const text = (html) => html.replace(/<[^>]*>/g, ' ')
   .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
@@ -49,7 +49,7 @@ test('a unit card has the words of the frame and no missed count', () => {
   const t = u.lastT + 200;
   const html = V.unitCardHtml(u, f.state(u, t), t - u.lastT, 2, { runs: 3, staleMs: f.staleAfterMs(u), sel: true, cfg: f.cfg });
   const s = text(html);
-  for (const w of ['CSID 9', 'OK', '3 runs', '0.2 s ago', '3.98 V', '-73.0 dBm', '425 pkts', '2 of 2 rx']) assert.ok(s.includes(w), w + ' in ' + s);
+  for (const w of ['CSID 9', 'OK', '3 runs', '0.2 s ago', '79.5 %', '-73.0 dBm', '425 pkts', '2 of 2 rx']) assert.ok(s.includes(w), w + ' in ' + s);
   assert.doesNotMatch(s, /missed/i);
   assert.match(html, /data-runs="9"/, 'the runs pill opens the Runs tab');
   assert.match(html, /class="ucard card sel"/);
@@ -59,7 +59,7 @@ test('a unit card has the words of the frame and no missed count', () => {
 test('a unit says the spreading factor its last packet came in on', () => {
   const on = (...sf) => fleetFrom([rx('A', 1), rx('B', 1), unit({ staleAfterMs: 5000,
     receptions: sf.map((n, i) => ({ rx: 'AB'[i], rssi: -80, snr: 10, sf: n })) })]).units.get(9);
-  const card = (u) => text(V.unitCardHtml(u, 'OK', 100, 2, { runs: 1, staleMs: 5000, cfg: { lowBatteryV: 3.5, weakRssiDbm: -115 } }));
+  const card = (u) => text(V.unitCardHtml(u, 'OK', 100, 2, { runs: 1, staleMs: 5000, cfg: { lowBatteryPct: 20, weakRssiDbm: -115 } }));
   const detail = (u) => text(V.detailHtml(u, { state: 'OK', t: 100, run: 1, runs: 1, rx: [], cfg: {} }));
   assert.match(card(on(12)), /SF12/);
   assert.match(detail(on(12)), /Spreading factor SF12/);
@@ -69,6 +69,13 @@ test('a unit says the spreading factor its last packet came in on', () => {
   assert.doesNotMatch(card(on(null)), /SF/);
   assert.match(detail(on(null)), /Spreading factor —/);
   assert.match(detail(fleetFrom([unit({})]).units.get(9)), /Spreading factor —/);
+});
+
+test("a unit card marks a charge under the low battery limit, and shows an old log's volts byte as the number it reads", () => {
+  const card = (battery) => V.unitCardHtml(fleetFrom([unit({}, { battery })]).units.get(9), 'OK', 100, 1, { runs: 1, staleMs: 5000, cfg: { lowBatteryPct: 20, weakRssiDbm: -115 } });
+  assert.match(card(19.5), /class="low" title="Below 20\.0 %, the low battery limit"><b>19\.5<\/b> %/);
+  assert.doesNotMatch(card(20), /title="Below/);
+  assert.match(text(card(127.5)), /127\.5 %/);
 });
 
 test('a unit card and its runs pill keep keyboard focus across the 250 ms repaint', () => {
@@ -83,10 +90,10 @@ test('a unit card and its runs pill keep keyboard focus across the 250 ms repain
 test('the issues line counts lost, stale and low battery as the app said them, or says there are none', () => {
   const f = fleetFrom([rx('A', 9),
     unit({ csid: 7, state: 'LOST' }), unit({ csid: 3, state: 'STALE' }),
-    unit({ csid: 12, state: 'OK', issues: ['low battery'] }, { battery: 3.42 })]);
+    unit({ csid: 12, state: 'OK', issues: ['low battery'] }, { battery: 12 })]);
   const t = 762500;
   assert.equal(V.issuesText(f, t), '1 lost · 1 stale · 1 low battery');
-  const ok = fleetFrom([rx('A', 3), unit({ csid: 1 }, { battery: 4.0 })]);
+  const ok = fleetFrom([rx('A', 3), unit({ csid: 1 }, { battery: 80 })]);
   assert.equal(V.issuesText(ok, 2500), 'No issues');
 });
 
@@ -119,10 +126,10 @@ test('a unit with every validity bit clear: every group says not valid, values a
   assert.equal(count(html, /kicker bad">Not valid/g), 6, 'GPS, Environment, Accelerometer, Gyroscope, Magnetometer, Orientation');
   assert.doesNotMatch(html, /NaN|undefined/);
   const s = text(html);
-  for (const w of ['Latitude — °', 'Temperature — °C', 'X — m/s²', 'real —', 'Cell voltage — V']) assert.ok(s.includes(w), w + ' in ' + s);
+  for (const w of ['Latitude — °', 'Temperature — °C', 'X — m/s²', 'real —', 'State of charge — %']) assert.ok(s.includes(w), w + ' in ' + s);
   const card = V.unitCardHtml(u, 'OK', 100, 1, { runs: 1, staleMs: f.staleAfterMs(u), cfg: f.cfg });
   assert.equal(count(card, /NOT valid/g), 8);
-  assert.match(text(card), /— V/);
+  assert.match(text(card), /— %/);
 });
 
 test('the detail head says when, which run, and offers the join', () => {

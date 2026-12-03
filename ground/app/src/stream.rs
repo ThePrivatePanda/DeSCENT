@@ -29,14 +29,14 @@ pub struct ModelSettings {
     pub lost_after_ms: f64,      // silent this long = lost (ms)
     pub stale_intervals: f64,    // stale after this many missed intervals
     pub stale_min_ms: f64,       // and never sooner than this (ms)
-    pub low_battery_v: f64,      // a lithium cell under load (V)
+    pub low_battery_pct: f64,    // the gauge's state of charge (%)
     pub weak_rssi_dbm: f64,      // best RSSI under this is weak RF (dBm)
     pub accel_sat_ms2: f64,      // BNO085 range is ±8 g, about 78 m/s²
     pub dedupe_window_ms: f64,   // same bytes within this = one transmission (ms)
 }
 
 const SETTING_NAMES: [&str; 7] =
-    ["lostAfterMs", "staleIntervals", "staleMinMs", "lowBatteryV", "weakRssiDbm", "accelSatMs2", "dedupeWindowMs"];
+    ["lostAfterMs", "staleIntervals", "staleMinMs", "lowBatteryPct", "weakRssiDbm", "accelSatMs2", "dedupeWindowMs"];
 
 impl Default for ModelSettings {
     // fleet.js DEFAULTS
@@ -45,7 +45,7 @@ impl Default for ModelSettings {
             lost_after_ms: 600000.0,
             stale_intervals: 3.0,
             stale_min_ms: 5000.0,
-            low_battery_v: 3.5,
+            low_battery_pct: 20.0,
             weak_rssi_dbm: -115.0,
             accel_sat_ms2: 75.0,
             dedupe_window_ms: 1500.0,
@@ -59,7 +59,7 @@ impl ModelSettings {
             self.lost_after_ms,
             self.stale_intervals,
             self.stale_min_ms,
-            self.low_battery_v,
+            self.low_battery_pct,
             self.weak_rssi_dbm,
             self.accel_sat_ms2,
             self.dedupe_window_ms,
@@ -71,7 +71,7 @@ impl ModelSettings {
             lost_after_ms: v[0],
             stale_intervals: v[1],
             stale_min_ms: v[2],
-            low_battery_v: v[3],
+            low_battery_pct: v[3],
             weak_rssi_dbm: v[4],
             accel_sat_ms2: v[5],
             dedupe_window_ms: v[6],
@@ -111,7 +111,7 @@ impl ModelSettings {
             dedupe_ms: self.dedupe_window_ms,
             retain_min: 0.0,
             max_points,
-            low_battery_v: self.low_battery_v,
+            low_battery_pct: self.low_battery_pct,
             weak_rssi_dbm: self.weak_rssi_dbm,
             saturation_mps2: self.accel_sat_ms2,
             split_on_reset: true,
@@ -499,7 +499,7 @@ pub fn test_packet(csid: u8, counter: u16, bad: bool) -> String {
     values[16] = 1.0;    // qr
     values[20] = counter as f64;
     values[21] = csid as f64;
-    values[22] = 4.0;    // battery
+    values[22] = 80.0;   // battery
     values[23] = 127.0;  // validity
     let mut b = crate::decode::encode(&values, 0.0);
     let crc = crate::dump::crc16(&b[..53]) ^ bad as u16;
@@ -615,7 +615,7 @@ mod tests {
         assert!(ModelSettings::default().merged("{\"weakRssiDbm\":\"low\"}").is_err());
         assert_eq!(
             ModelSettings::default().json(),
-            "{\"lostAfterMs\":600000,\"staleIntervals\":3,\"staleMinMs\":5000,\"lowBatteryV\":3.5,\"weakRssiDbm\":-115,\"accelSatMs2\":75,\"dedupeWindowMs\":1500}"
+            "{\"lostAfterMs\":600000,\"staleIntervals\":3,\"staleMinMs\":5000,\"lowBatteryPct\":20,\"weakRssiDbm\":-115,\"accelSatMs2\":75,\"dedupeWindowMs\":1500}"
         );
         let c = s.config(LIVE_MAX_POINTS);
         assert_eq!((c.lost_min, c.stale_min_s, c.max_points), (2.0, 5.0, 20000.0));

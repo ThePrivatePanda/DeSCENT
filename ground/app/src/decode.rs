@@ -19,11 +19,10 @@ struct Field {
     key: &'static str,
     ty: Ty,
     scale: f64,
-    base: f64,   // packet.js adds (f.base || 0), so no base is a 0 here
 }
 
 const fn f(key: &'static str, ty: Ty, scale: f64) -> Field {
-    Field { key, ty, scale, base: 0.0 }
+    Field { key, ty, scale }
 }
 
 // Packet order, as FIELDS in packet.js
@@ -50,8 +49,9 @@ const FIELDS: [Field; 24] = [
     f("humidity", Ty::U16, 100.0),
     f("counter", Ty::U16, 1.0),
     f("csid", Ty::U8, 1.0),
-    // Cell voltage above 2.5 V in 10 mV steps since 2026-10-17 (percent x2 before)
-    Field { key: "battery", ty: Ty::U8, scale: 100.0, base: 2.5 },
+    // The gauge's state of charge in 0.5 % steps. From 2026-10-17 to 2026-12-03 the byte was the
+    // cell voltage, (V - 2.5) * 100, so a log from then reads 3.7 V as 60 %
+    f("battery", Ty::U8, 2.0),
     f("validity", Ty::U8, 1.0),
 ];
 
@@ -116,7 +116,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
             Ty::U16 => u16::from_le_bytes([bytes[o], bytes[o + 1]]) as f64,
             Ty::U8 => bytes[o] as f64,
         };
-        values[i] = raw / fl.scale + fl.base;
+        values[i] = raw / fl.scale;
     }
     let crc_received = u16::from_le_bytes([bytes[DATA_LENGTH], bytes[DATA_LENGTH + 1]]);
     let crc_calculated = crate::dump::crc16(&bytes[..DATA_LENGTH]);
@@ -159,7 +159,7 @@ pub fn encode(values: &[f64; 24], crc: f64) -> [u8; PACKET_LENGTH] {
             Ty::U16 => (0.0, 65535.0),
             Ty::U8 => (0.0, 255.0),
         };
-        let raw = to_uint32(js_round((values[i] - fl.base) * fl.scale).min(hi).max(lo));
+        let raw = to_uint32(js_round(values[i] * fl.scale).min(hi).max(lo));
         let o = off[i];
         out[o..o + size(fl.ty)].copy_from_slice(&raw.to_le_bytes()[..size(fl.ty)]);
     }
@@ -258,7 +258,7 @@ mod tests {
         let d = packet(CONSOLE);
         assert_eq!(
             to_json(&Ok(d.clone())),
-            r#"{"ok":true,"crcOk":true,"crcReceived":8969,"crcCalculated":8969,"values":{"lat":0,"lon":0,"gpsAlt":-17,"envAlt":233.31,"ax":-0.03,"ay":0,"az":-0.03,"gx":0.1,"gy":-0.1,"gz":-0.1,"mx":-8.4,"my":-23.2,"mz":-55.6,"qi":0.04913480025635548,"qj":0.019959105197302165,"qk":-0.9771721549119541,"qr":0.20575579088717308,"temp":26.82,"pressure":985.5,"humidity":43.67,"counter":4,"csid":9,"battery":3.59,"validity":111},"valid":{"accel":true,"gyro":true,"mag":true,"quat":true,"gps":false,"soc":true,"env":true,"fresh":false},"saturated":false}"#
+            r#"{"ok":true,"crcOk":true,"crcReceived":8969,"crcCalculated":8969,"values":{"lat":0,"lon":0,"gpsAlt":-17,"envAlt":233.31,"ax":-0.03,"ay":0,"az":-0.03,"gx":0.1,"gy":-0.1,"gz":-0.1,"mx":-8.4,"my":-23.2,"mz":-55.6,"qi":0.04913480025635548,"qj":0.019959105197302165,"qk":-0.9771721549119541,"qr":0.20575579088717308,"temp":26.82,"pressure":985.5,"humidity":43.67,"counter":4,"csid":9,"battery":54.5,"validity":111},"valid":{"accel":true,"gyro":true,"mag":true,"quat":true,"gps":false,"soc":true,"env":true,"fresh":false},"saturated":false}"#
         );
         assert_eq!(d.csid(), 9);
     }

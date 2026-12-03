@@ -2800,7 +2800,7 @@ mod tests {
         assert_eq!(s, 200);
         assert_eq!(
             body,
-            "{\"lostAfterMs\":120000,\"staleIntervals\":3,\"staleMinMs\":5000,\"lowBatteryV\":3.5,\"weakRssiDbm\":-100,\"accelSatMs2\":75,\"dedupeWindowMs\":1500}"
+            "{\"lostAfterMs\":120000,\"staleIntervals\":3,\"staleMinMs\":5000,\"lowBatteryPct\":20,\"weakRssiDbm\":-100,\"accelSatMs2\":75,\"dedupeWindowMs\":1500}"
         );
         let heard = next(&mut ws).unwrap();
         assert!(heard.contains("\"kind\":\"settings\"") && heard.contains("\"lostAfterMs\":120000"), "{}", heard);
