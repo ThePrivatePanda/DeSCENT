@@ -93,6 +93,8 @@
   --critical: #8c491a;
   /* E and W lines on a board's console: red and amber, as consoles print them */
   --console-e: #b3261e; --console-w: #8a5a00;
+  /* a chart segment across missed packets, dashed; far enough from the orange series */
+  --chart-missed: #d50000;
   --sans: "Figtree", system-ui, sans-serif;
   --mono: "Plex Mono", ui-monospace, Menlo, Consolas, monospace;
   --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a; --series-4: #eda100;
@@ -125,7 +127,7 @@
     --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b6b4b4' stroke-width='2.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     --bg: #1a1817; --panel: #2d2b2b; --sunk: #262322; --rule: #333030; --rule-strong: #444141;
     --ink: #f3f2f2; --ink-2: #c2c0c0; --ink-3: #b6b4b4; --critical: #f2a477;
-    --console-e: #ff8a80; --console-w: #f0b84a;
+    --console-e: #ff8a80; --console-w: #f0b84a; --chart-missed: #ff3b3b;
     --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500;
     --series-5: #d55181; --series-6: #008300; --series-7: #9085e9; --series-8: #e66767;
   }
@@ -143,7 +145,7 @@
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b6b4b4' stroke-width='2.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   --bg: #1a1817; --panel: #2d2b2b; --sunk: #262322; --rule: #333030; --rule-strong: #444141;
   --ink: #f3f2f2; --ink-2: #c2c0c0; --ink-3: #b6b4b4; --critical: #f2a477;
-  --console-e: #ff8a80; --console-w: #f0b84a;
+  --console-e: #ff8a80; --console-w: #f0b84a; --chart-missed: #ff3b3b;
   --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70; --series-4: #c98500;
   --series-5: #d55181; --series-6: #008300; --series-7: #9085e9; --series-8: #e66767;
 }
@@ -541,6 +543,7 @@ input.nameit::placeholder { color: var(--color-text-70); }
 .rows > div:last-child { border-bottom: 0; }
 .pane > :not(h3) + .rows, .pane > .rows + .job { border-top: 1px solid var(--color-neutral-200); }
 .rows .l { flex: 0 0 140px; color: var(--color-text-70); font-size: var(--t-label); }
+.rows input[data-benchline] { width: 28ch; font-family: var(--font-mono); }
 label.check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 .acts { display: flex; gap: 6px; flex-wrap: wrap; }
 .inpane { margin: 10px 22px; }
@@ -625,8 +628,8 @@ p.step, p.outcome { margin-block: 8px; }
 .benchlive .pane .line, .benchlive .pane .boot, .benchlive .pane .rows { padding: 6px 16px; }
 .benchlive .pane .line .l { color: var(--color-text-70); font-size: var(--t-label); margin-right: 6px; }
 .benchlive .part.gone { box-shadow: 0 0 0 2px var(--color-accent); }
-.benchlive .fv { font-family: var(--font-mono); font-size: 12.5px; white-space: nowrap; margin-right: 8px; }
-.benchlive .fv .k { color: var(--color-text-70); }
+.benchlive .bf { font-family: var(--font-mono); font-size: 12.5px; white-space: nowrap; margin-right: 8px; }
+.benchlive .bf .k { color: var(--color-text-70); }
 .benchlive .boot { border-bottom: 1px solid var(--color-neutral-200); }
 .benchlive .boot .when { font-family: var(--font-mono); font-size: 12.5px; color: var(--color-text-70); }
 .benchlive pre.raw { border-radius: 0; padding: 8px 16px; }

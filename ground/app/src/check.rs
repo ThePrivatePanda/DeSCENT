@@ -9,10 +9,10 @@
 //     system events: sensor recovery, the bus watchdog, phase changes, radio and flash trouble,
 //     each a pooled run with a count. Older firmware sent those to the console only, so a pull
 //     from it has none of them unless a console was caught.
-//   - no record says which phase it was written in, so ground and air are read off the spacing
-//     and called that. Going to air also writes the RAM ring, so the fast spacing starts about
-//     30 s before take-off. The phase events say when the phase changed, and the phase segments
-//     come from those alone, never from the spacing.
+//   - no record says which phase it was written in, and the spacing is not one either: a ground
+//     log gap of 0 logs as fast as the air. Going to air also writes the RAM ring, so the fast
+//     spacing starts about 30 s before take-off. The phase events say when the phase changed,
+//     and the phase segments come from those alone, never from the spacing.
 //   - the settings and RST lines in a dump.txt are the board restarting for the pull. They say
 //     what it was set to then, not what an older boot in the log ran with.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -616,13 +616,13 @@ fn meaning(e: &dump::SystemEvent) -> &'static str {
         (2, 6) => "This part jammed the bus again soon after the last time, so the board stopped talking to it for a while (the detail says how long). Each quarantine is twice as long as the last, up to a limit.",
         (2, 7) => "The quarantine ended and the board talks to the part again. One more jam soon puts it straight back in, for twice as long.",
         (3, 1) => "The board decided it was in the air: it writes what was in its RAM ring to the chip, then logs every record at full rate and sends at the air rate. The reason says what decided it.",
-        (3, 2) => "The board decided it was on the ground: the log and radio go to their ground rates and the IMU to its slow rate. After a flight this is landed, and the board starts looking for a GPS fix to hold.",
+        (3, 2) => "The board decided it was on the ground: the log and radio go to their ground rates and the IMU to its slow rate. After a flight this is landed: the board looks for a first good GPS fix, then a while longer for a few more, holds the best of them and parks. With reason pad nothing flew: the board had been on the ground since boot-air ended and lay still by the same rules as a landing, so it counts as landed and does the same. The phase itself does not change then, it was the ground already. The detail is the landing rule that decided.",
         (3, 3) => "In the air the barometer read a steady fall. While it keeps reading that, the board stays in the air even if the IMU goes quiet.",
         (3, 4) => "Every boot starts in boot-air, logging and transmitting at the air's rates, in case the reset came in the middle of a fall. This ended it: the log and radio go to their ground rates. Firmware before 2026-11-16 kept the radio on its ground rate all through boot-air.",
-        (3, 5) => "On the ground the IMU read movement, or asleep after landing the board found itself tilted, so the board stepped the IMU up to its fast rate so the start of a fall is not missed. The phase is still the ground.",
+        (3, 5) => "On the ground the IMU read movement, or asleep after landing the board found itself tilted or its IMU said it was moved, so the board stepped the IMU up to its fast rate so the start of a fall is not missed. The phase is still the ground.",
         (3, 6) => "The IMU stayed still long enough after being stepped up, so the board put it back to its slow ground rate. It never went to the air.",
-        (3, 7) => "Landed and holding a good GPS fix: everything sleeps, and once a ground transmit gap the board wakes, looks a few seconds for a fresh fix, sends one packet with the held or the fresh fix (the GPS flag set) and writes its record. Firmware before 2026-11-16 kept the IMU on and sent at the ground rate without looking again. The detail is the held fix's accuracy.",
-        (3, 8) => "Woke from asleep: everything is on again and the GPS looks for a new fix. The reason says what woke it: tilted keeps it landed, a climb takes it to the air (older firmware gave moving, and imudead for a climb).",
+        (3, 7) => "Landed and parked: everything sleeps, and once a parked wake interval, give or take a little so boards that landed together don't keep colliding, the board wakes, reads the IMU, barometer and fuel gauge, sends one packet and writes its record. Every so many wakes, as set, it first looks a while for a fresh fix, which replaces the held one. Between wakes it reads the barometer now and then: a change keeps it up reading it, and a climb or a steady descent takes it to the air. With goodfix the packets carry the held fix with the GPS flag clear, set only on the packet of a search that found a fresh one, and the detail is its accuracy. With nofix they carry latitude and longitude 0 with the GPS flag clear, until a search finds a fix. Firmware before 2026-11-30 woke once a ground transmit gap and looked a few seconds for a fix every time; before 2026-11-16 it kept the IMU on and sent at the ground rate without looking again.",
+        (3, 8) => "Woke from parked: everything is on again. The reason says what woke it: tilted, turned from where it lay, keeps it on the ground and awake and looking for a fix again; moved, the IMU felt it picked up, keeps it awake on the ground and parks it again on the fix it held once it is still, unless the movement takes it to the air; a climb or a steady descent takes it to the air (older firmware gave moving, and imudead for a climb).",
         (4, 1) => "A packet was not sent: the radio refused to start it, or started and then reported a failure. The board sets the radio up again before the next packet.",
         (4, 2) => "The radio did not say the packet was sent within its time on air and a margin. The board sets the radio up again before the next packet.",
         (4, 3) => "The board set the radio up again, after a failed packet or when starting one failed. If the setup failed, that packet is skipped and the next one tries again.",
@@ -665,13 +665,17 @@ fn reason_meaning(e: &dump::SystemEvent) -> Option<String> {
         (3, "motionheld") => "older firmware: moving without a break for its held time, altitude live and no climb",
         (3, "quiethigh") => "older firmware: quiet and flat for a long time, above half the climb",
         (3, "moving") => "an IMU reading at the slow rate showed movement",
-        (3, "goodfix") => "enough good GPS fixes in a row",
+        (3, "goodfix") => "parked holding the best of the good GPS fixes it found, the set number of them or fewer when the time after the first ran out (older firmware: enough good fixes in a row)",
         (3, "quietimu") => "the IMU read no movement for the longer landed time, whatever the altitude said",
         (3, "tumbling") => "the IMU read fast spinning held for a moment, the way a falling board spins",
         (3, "freefall") => "the IMU felt near zero g for a moment, the way a board does just after release",
         (3, "climb") => "the altitude rose the set amount above where the board rested, on readings taken clear of a transmission",
         (3, "motionhint") => "many IMU readings in the last few seconds showed movement: a drone running, the board handled or carried",
         (3, "tilted") => "at a wake while asleep, gravity was more than the set angle from where the board lay when it fell asleep: it was turned or picked up",
+        (3, "descent") => "the live altitude, the barometer or GPS, fell steadily at the set rate for the set time, whatever the IMU read",
+        (3, "pad") => "on the ground since boot-air ended without flying, and still by a landing's rules, so it counts as landed",
+        (3, "nofix") => "no good GPS fix in the set time after landing, so it parked holding no position",
+        (3, "moved") => "asleep, the IMU's stability detector felt the board leave rest and woke it at once",
         (4, "startrefused") => "the radio refused to start sending",
         (4, "finishfailed") => "the radio started but reported a failure at the end",
         (4, "setupok") => "the setup worked",
@@ -699,7 +703,8 @@ fn detail_words(e: &dump::SystemEvent) -> String {
         (2, 4) => format!("the transfer took {}", seconds(d as u64)),
         (2, 5) => plural(d as usize, "clock pulse"),
         (2, 6) => format!("quarantine {}", seconds(d as u64)),
-        (3, 7) => format!("hAcc {} mm", d),
+        (3, 2) if e.reason == 18 => format!("by {}", dump::reason_word(3, 2, d as u8).unwrap_or_else(|| d.to_string())),
+        (3, 7) if e.reason == 10 => format!("hAcc {} mm", d),
         (3, 8) if e.reason == 16 => format!("{} deg", d),
         (4, 2) => format!("waited {}", seconds(d as u64)),
         (4, _) => format!("radio code {}", d as i32),
@@ -774,18 +779,22 @@ fn phase_segments(runs: &[dump::SystemEvent], end_ms: u64) -> Vec<Segment> {
     for e in changes {
         let phase = match e.what {
             1 => "air",
-            2 if flown => "landed, looking for a fix",
+            // pad: lay still on the ground after boot-air without a flight, which counts as landed
+            2 if flown || e.reason == 18 => "landed, looking for a fix",
             2 | 4 => "ground",
             3 => "air, falling",
+            7 if e.reason == 19 => "landed, asleep, no fix",
             7 => "landed, asleep",
-            8 if e.reason == 5 || e.reason == 14 => "air",
+            8 if matches!(e.reason, 5 | 14 | 17) => "air",
+            // moved: awake until still again, then parked on the fix it held, no new search
+            8 if e.reason == 20 => "landed, awake",
             8 => "landed, looking for a fix",
             _ => "a phase this build does not know",
         };
         flown |= phase.starts_with("air");
         let at = e.first_ms as u64;
         out.last_mut().unwrap().to_ms = at;
-        out.push(Segment { from_ms: at, to_ms: at, phase, by: Some(e.clone()), held_fix: e.what == 7 });
+        out.push(Segment { from_ms: at, to_ms: at, phase, by: Some(e.clone()), held_fix: e.what == 7 && e.reason != 19 });
     }
     let last = out.last_mut().unwrap();
     last.to_ms = end_ms.max(last.from_ms);
@@ -3151,6 +3160,25 @@ I BOOT 0 c0: start test=flashdump\r\n";
     }
 
     #[test]
+    fn fast_records_on_the_ground_are_not_called_air() {
+        // a ground log gap of 0 logs every IMU reading (board 15, boot 67 on 2026-11-01)
+        let text = [
+            rec(0, 0, 1000, ALL_SET),
+            system(1, 0, 2500, PHASE, 4, 1, 2, 1, 2000, 2000),
+            rec(2, 0, 3000, ALL_SET),
+            rec(3, 0, 3050, ALL_SET),
+            rec(4, 0, 3100, ALL_SET),
+            found(5),
+        ]
+        .concat();
+        let p = pull(&text);
+        assert_eq!(p.boots[0].record_spacing, Rates { air: None, ground: Some(50), unphased: None });
+        let text = printed(&p);
+        assert!(text.contains("record spacing, which is not a phase: 100 ms fast"), "{}", text);
+        assert!(!text.contains("air rate"), "{}", text);
+    }
+
+    #[test]
     fn a_tilted_wake_keeps_it_landed_and_says_the_angle() {
         let text = [
             rec(0, 0, 1000, ALL_SET),
@@ -3165,7 +3193,26 @@ I BOOT 0 c0: start test=flashdump\r\n";
         let phases: Vec<&str> = p.boots[0].phases.iter().map(|s| s.phase).collect();
         assert_eq!(phases, vec!["boot-air", "air", "landed, looking for a fix", "landed, asleep", "landed, looking for a fix"]);
         let text = printed(&p);
-        assert!(text.contains("event up=185000 to 185000 ms phase awake on imu, tilted (at a wake while asleep, gravity was more than the set angle from where the board lay when it fell asleep: it was turned or picked up), 30 deg: Woke from asleep"), "{}", text);
+        assert!(text.contains("event up=185000 to 185000 ms phase awake on imu, tilted (at a wake while asleep, gravity was more than the set angle from where the board lay when it fell asleep: it was turned or picked up), 30 deg: Woke from parked"), "{}", text);
+    }
+
+    #[test]
+    fn a_moved_wake_is_awake_until_it_parks_again() {
+        let text = [
+            rec(0, 0, 1000, ALL_SET),
+            system(1, 0, 40_000, PHASE, 1, 1, 1, 1, 30_000, 30_000),
+            system(2, 0, 95_000, PHASE, 2, 1, 2, 1, 90_000, 90_000),
+            system_detail(3, 0, 130_000, [PHASE, 7, 4, 10], 1, 125_000, 125_000, 2400),
+            system(4, 0, 200_000, PHASE, 8, 1, 20, 1, 185_000, 185_000),
+            system_detail(5, 0, 220_000, [PHASE, 7, 4, 10], 1, 215_000, 215_000, 2400),
+            found(6),
+        ]
+        .concat();
+        let p = pull(&text);
+        let phases: Vec<&str> = p.boots[0].phases.iter().map(|s| s.phase).collect();
+        assert_eq!(phases, vec!["boot-air", "air", "landed, looking for a fix", "landed, asleep", "landed, awake", "landed, asleep"]);
+        let text = printed(&p);
+        assert!(text.contains("event up=185000 to 185000 ms phase awake on imu, moved (asleep, the IMU's stability detector felt the board leave rest and woke it at once): Woke from parked"), "{}", text);
     }
 
     #[test]
@@ -3209,11 +3256,50 @@ I BOOT 0 c0: start test=flashdump\r\n";
         assert_eq!((gps_alt.lo, gps_alt.hi, gps_alt.set, gps_alt.held), (Some((100.0, 1000)), Some((300.0, 55_000)), 3, 1));
         let text = printed(&p);
         assert!(text.contains("phases, from the phase events: boot-air from up=0 ms, ground from up=37004 ms (bootairend, quiet), "), "{}", text);
-        assert!(text.contains("event up=125000 to 125000 ms phase asleep on gps, goodfix (enough good GPS fixes in a row), hAcc 2400 mm: Landed and holding a good GPS fix: "), "{}", text);
+        assert!(text.contains("event up=125000 to 125000 ms phase asleep on gps, goodfix (parked holding the best of the good GPS fixes it found, the set number of them or fewer when the time after the first ran out (older firmware: enough good fixes in a row)), hAcc 2400 mm: Landed and parked: "), "{}", text);
         assert!(text.contains("GPS altitude: 100 m at up=1000 ms to 300 m at up=55000 ms, of 3 readings with the gps flag set, 1 on a held fix left out\n"), "{}", text);
         let json = p.json();
-        assert!(json.contains("{\"fromMs\":125000,\"toMs\":150000,\"phase\":\"landed, asleep\",\"by\":\"asleep\",\"reason\":\"goodfix\",\"reasonMeaning\":\"enough good GPS fixes in a row\",\"count\":1,\"heldFix\":true}"), "{}", json);
+        assert!(json.contains("{\"fromMs\":125000,\"toMs\":150000,\"phase\":\"landed, asleep\",\"by\":\"asleep\",\"reason\":\"goodfix\",\"reasonMeaning\":\"parked holding the best of the good GPS fixes it found, the set number of them or fewer when the time after the first ran out (older firmware: enough good fixes in a row)\",\"count\":1,\"heldFix\":true}"), "{}", json);
         assert!(json.contains("\"phase\":\"boot-air\",\"by\":null,\"reason\":null,\"reasonMeaning\":null,"), "{}", json);
+    }
+
+    #[test]
+    fn a_board_still_on_the_pad_is_landed_and_a_park_with_no_fix_holds_nothing() {
+        // Never flew: boot-air ends, then pad (by quietimu), parked with no fix, a search finds one
+        // later, then a steady descent wakes it into the air.
+        let text = [
+            reading_rec(0, 0, 1000, ALL_SET & !GPS, 0, 0, 0),
+            system(1, 0, 40_000, PHASE, 4, 1, 2, 1, 37_004, 37_004),
+            system_detail(2, 0, 100_000, [PHASE, 2, 1, 18], 1, 97_004, 97_004, 11),
+            system(3, 0, 700_000, PHASE, 7, 4, 19, 1, 697_004, 697_004),
+            reading_rec(4, 0, 760_000, ALL_SET & !GPS, 0, 0, 0),
+            system_detail(5, 0, 900_000, [PHASE, 7, 4, 10], 1, 880_000, 880_000, 3100),
+            system(6, 0, 990_000, PHASE, 8, 2, 17, 1, 985_000, 985_000),
+            found(7),
+        ]
+        .concat();
+        let p = pull(&text);
+        let phases: Vec<(&str, bool)> = p.boots[0].phases.iter().map(|s| (s.phase, s.held_fix)).collect();
+        assert_eq!(
+            phases,
+            vec![
+                ("boot-air", false),
+                ("ground", false),
+                ("landed, looking for a fix", false),
+                ("landed, asleep, no fix", false),
+                ("landed, asleep", true),
+                ("air", false),
+            ]
+        );
+        let gps_alt = p.boots[0].ranges.iter().find(|r| r.key == "gpsAlt").unwrap();
+        assert_eq!((gps_alt.set, gps_alt.held), (0, 0), "the no-fix park's zeros are no held fix");
+        let text = printed(&p);
+        assert!(text.contains("event up=97004 to 97004 ms phase toground on imu, pad (on the ground since boot-air ended without flying, and still by a landing's rules, so it counts as landed), by quietimu: The board decided it was on the ground"), "{}", text);
+        assert!(text.contains("With reason pad nothing flew"), "{}", text);
+        assert!(text.contains("event up=697004 to 697004 ms phase asleep on gps, nofix (no good GPS fix in the set time after landing, so it parked holding no position): Landed and parked: "), "{}", text);
+        assert!(!text.contains("hAcc 0 mm"), "{}", text);
+        assert!(text.contains("phase awake on env, descent ("), "{}", text);
+        assert!(p.json().contains("\"phase\":\"landed, asleep, no fix\",\"by\":\"asleep\",\"reason\":\"nofix\","), "{}", p.json());
     }
 
     #[test]

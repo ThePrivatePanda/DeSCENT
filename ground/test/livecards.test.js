@@ -170,3 +170,24 @@ test('the module loads into a page and registers as DGLive', () => {
   // fakepage does not hand its window back, so this only shows it runs there
   assert.doesNotThrow(() => page(['stream.js', 'livecards.js'], {}, {}));
 });
+
+test('a held fix: the last fresh fix stays the position and the held one is shown as old with its age', () => {
+  const f = fleetFrom([rx('A', 2), unit({ csid: 13, packets: 2, lastT: 600000, fixT: 30000, lastValid: { lat: 42.5, lon: -76.5, gpsAlt: 250 } },
+    { lat: 42.25, lon: -76.25, gpsAlt: 240, validity: 0xef })]);
+  const u = f.units.get(13);
+  const html = V.detailHtml(u, { state: 'OK', t: 630000, run: 1, runs: 1, rx: [], cfg: f.cfg });
+  const s = text(html);
+  assert.match(html, /<h3>GPS<span class="kicker off"[^>]*>Old<\/span>/);
+  assert.equal(count(html, /kicker bad">Not valid/g), 0);
+  for (const w of ['Latitude 42.500000 °', 'Longitude -76.500000 °', 'Held in this packet 42.250000, -76.250000', 'Last fresh fix 10m 0s ago']) assert.ok(s.includes(w), w + ' in ' + s);
+  assert.match(text(V.detailHtml(u, { state: 'OK', t: 630000, run: 1, runs: 1, rx: [], cfg: f.cfg, replay: true })), /Last fresh fix 9m 30s before this packet/);
+  const none = fleetFrom([rx('A', 1), unit({ csid: 14 }, { lat: 42.25, lon: -76.25, validity: 0xef })]).units.get(14);
+  assert.match(text(V.detailHtml(none, { state: 'OK', t: 100, run: 1, runs: 1, rx: [], cfg: f.cfg })), /Last fresh fix none heard/);
+});
+
+test('a board parked with no fix sends 0, 0 with the GPS flag clear, which is no held position', () => {
+  const f = fleetFrom([rx('A', 1), unit({ csid: 15 }, { lat: 0, lon: 0, gpsAlt: 0, validity: 0xef })]);
+  const html = V.detailHtml(f.units.get(15), { state: 'OK', t: 100, run: 1, runs: 1, rx: [], cfg: f.cfg });
+  assert.doesNotMatch(html, /Held in this packet|Last fresh fix|>Old</);
+  assert.match(html, /<h3>GPS<span class="kicker bad">Not valid<\/span>/);
+});

@@ -33,6 +33,7 @@ async function bench(o) {
     chipRead: async () => o.read, chipPeek: async () => (o.read ? o.read.uid : null),
     chipFlash: async (q) => { if (o.refuse) throw new Error(o.refuse); o.flashed = q; },
     benchRadio: async (port) => { o.radioed = port; },
+    benchSend: async (port, line) => { if (o.refuse) throw new Error(o.refuse); o.benchSent = [port, line]; },
     setBoard: async (port, read) => { o.listened = [port, read]; },
     pull: async () => {}, pullStop: async () => {},
   };
@@ -147,9 +148,48 @@ test('radio on/off goes to the console port of the bench board', async () => {
   assert.strictEqual(p.o.radioed, CONSOLE.port);
 });
 
+test('a command typed in the card goes to the bench console port, by Send or Enter, and the box empties', async () => {
+  const p = await bench();
+  p.say(CONSOLE.key, START());
+  await p.tick();
+  assert.match(p.head(), /data-benchline="\/dev\/ttyUSB0" maxlength="40"[^>]*value=""(?! disabled)>/);
+  assert.match(p.head(), /data-send="\/dev\/ttyUSB0">Send/);
+  assert.match(p.head(), /data-radio="\/dev\/ttyUSB0"[^>]*>Radio on\/off/, 'the radio button stays');
+
+  await p.fire('screen-chipsats', 'input', { 'data-benchline': CONSOLE.port }, { value: ' sleep gps ', tagName: 'INPUT' });
+  await p.fire('screen-chipsats', 'click', { 'data-send': CONSOLE.port });
+  assert.deepStrictEqual(p.o.benchSent, [CONSOLE.port, 'sleep gps']);
+  assert.match(p.toasts.at(-1), /Sent sleep gps to the bench/);
+  assert.match(p.head(), /data-benchline="[^"]*"[^>]*value=""/);
+
+  // the fake page hands the handler a copy of the box, so only the drawn value can be looked at
+  const box = { value: 'check', tagName: 'INPUT' };
+  await p.fire('screen-chipsats', 'input', { 'data-benchline': CONSOLE.port }, box);
+  await p.fire('screen-chipsats', 'keydown', { 'data-benchline': CONSOLE.port }, box, { key: 'a' });
+  assert.deepStrictEqual(p.o.benchSent, [CONSOLE.port, 'sleep gps'], 'only Enter sends');
+  await p.fire('screen-chipsats', 'keydown', { 'data-benchline': CONSOLE.port }, box, { key: 'Enter' });
+  assert.deepStrictEqual(p.o.benchSent, [CONSOLE.port, 'check']);
+  assert.match(p.head(), /data-benchline="[^"]*"[^>]*value=""/);
+
+  p.o.benchSent = null;
+  await p.fire('screen-chipsats', 'click', { 'data-send': CONSOLE.port });
+  assert.strictEqual(p.o.benchSent, null, 'an empty box sends nothing');
+});
+
+test('a refused command stays in the box and says why', async () => {
+  const p = await bench({ refuse: 'a bench command is 1 to 40 printable characters, help lists them' });
+  p.say(CONSOLE.key, START());
+  await p.tick();
+  await p.fire('screen-chipsats', 'input', { 'data-benchline': CONSOLE.port }, { value: 'tx on', tagName: 'INPUT' });
+  await p.fire('screen-chipsats', 'click', { 'data-send': CONSOLE.port });
+  assert.match(p.toasts.at(-1), /1 to 40 printable/);
+  assert.match(p.head(), /data-benchline="[^"]*"[^>]*value="tx on"/);
+});
+
 test('a console port nobody reads yet is offered to be read', async () => {
   const p = await bench({ boards: [Object.assign({}, CONSOLE, { state: 'waiting' }), TBEAM] });
   assert.match(p.sheet(), /data-listen="\/dev\/ttyUSB0"/);
+  assert.match(p.head(), /data-benchline="\/dev\/ttyUSB0"[^>]* disabled>/, 'no command box until the port is read');
   await p.fire('screen-chipsats', 'click', { 'data-listen': CONSOLE.port });
   assert.strictEqual(JSON.stringify(p.o.listened), JSON.stringify([CONSOLE.port, true]));
 });
@@ -226,7 +266,7 @@ test('a flight board\'s sheet shows its console as it arrived, from its port, an
 test('a console port that goes says so, keeps its lines, and carries on when it comes back', async () => {
   const p = await bench({ chips: [FLIGHT9], probes: [PROBE], read: readOf('flight'), boards: [Object.assign({}, CONSOLE, { state: 'waiting' }), TBEAM] });
   await p.fire('screen-chipsats', 'click', { 'data-listen': CONSOLE.port });
-  assert.strictEqual(p.storage['dg-console-' + UID9], CONSOLE.port);
+  assert.ok(!('dg-console-' + UID9 in p.storage));
   p.say(CONSOLE.key, ['I BOOT 12 c0: start log=4']);
   await p.tick();
   const gone = p.o.boards.shift();

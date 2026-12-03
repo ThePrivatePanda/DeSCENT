@@ -1306,7 +1306,7 @@ mod tests {
         let dir = scratch("tree");
         let image = flight_with_block(1).to_vec();
         let rate = |fixed_ms: u32| settings::Rate { fixed_ms, follow: false, percent: [75, 50, 35, 20], interval_ms: [10_000, 30_000, 60_000, 120_000, 180_000] };
-        let asked = settings::Asked { csid: 9, sf: 7, dbm: 14, transmit: [rate(60_000), rate(1000)], log: [rate(10_000), rate(50)] };
+        let asked = settings::Asked { csid: 9, sf: 7, dbm: 14, transmit: [rate(60_000), rate(1000)], log: [rate(10_000), rate(50)], park_ms: 0, park_wakes: 0 };
         let make: Make = Box::new(move |say: &dyn Fn(&str)| {
             say("building the flight LE from the flight software in /tree");
             Ok((image, String::from("flight LE built here 14:02 from abc1234 + config.h changed")))
@@ -1352,7 +1352,7 @@ mod tests {
         let crc = crate::dump::crc16(&old[BLOCK_AT..BLOCK_AT + 158]);
         old[BLOCK_AT + 158..BLOCK_AT + 160].copy_from_slice(&crc.to_le_bytes());
         let rate = |fixed_ms: u32| settings::Rate { fixed_ms, follow: false, percent: [75, 50, 35, 20], interval_ms: [10_000, 30_000, 60_000, 120_000, 180_000] };
-        let asked = settings::Asked { csid: 9, sf: 7, dbm: 14, transmit: [rate(60_000), rate(1000)], log: [rate(10_000), rate(50)] };
+        let asked = settings::Asked { csid: 9, sf: 7, dbm: 14, transmit: [rate(60_000), rate(1000)], log: [rate(10_000), rate(50)], park_ms: 0, park_wakes: 0 };
         let make: Make = Box::new(move |_: &dyn Fn(&str)| Ok((old, String::from("flight LE built here"))));
         let state = shared();
         let dir = scratch("old-tree");
@@ -1624,7 +1624,7 @@ mod tests {
         *desk.on_board.lock().unwrap() = image.clone();
         let answer = read(&shared(), &known(), &desk, &only_dump());
         assert!(
-            answer.contains("\"settings\":{\"layoutVersion\":1,\"csid\":7,\"module\":\"hp\",\"sf\":9,\"dbm\":14,\"setBy\":\"tool\",\"txIntervalMs\":0,\"transmit\":null,\"log\":null,\"olderSlots\":[],\"reservedClear\":true},\"settingsError\":null,"),
+            answer.contains("\"settings\":{\"layoutVersion\":1,\"csid\":7,\"module\":\"hp\",\"sf\":9,\"dbm\":14,\"setBy\":\"tool\",\"txIntervalMs\":0,\"transmit\":null,\"log\":null,\"parkMs\":null,\"parkWakes\":null,\"olderSlots\":[],\"reservedClear\":true},\"settingsError\":null,"),
             "{}",
             answer
         );

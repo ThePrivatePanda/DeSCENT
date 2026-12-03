@@ -83,7 +83,7 @@ test('every var() in the css and every --name the js reads is defined on :root',
 
 test('the names the js reads through getComputedStyle are plain values', () => {
   const style = fs.readFileSync(path.join(WEB, 'css', 'style.css'), 'utf8');
-  const names = ['--rule', '--rule-strong', '--ink', '--ink-2', '--ink-3', '--sunk', '--panel', '--accent', '--critical', '--sans', '--mono']
+  const names = ['--rule', '--rule-strong', '--ink', '--ink-2', '--ink-3', '--sunk', '--panel', '--accent', '--critical', '--console-e', '--chart-missed', '--sans', '--mono']
     .concat([1, 2, 3, 4, 5, 6, 7, 8].map((i) => '--series-' + i));
   for (const n of names) {
     const all = [...style.matchAll(new RegExp('(?:^|[\\s;{])' + n + '\\s*:\\s*([^;]+);', 'g'))].map((m) => m[1].trim());

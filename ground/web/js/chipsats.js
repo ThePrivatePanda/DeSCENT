@@ -30,6 +30,7 @@
     looks: 0,
     reading: false, readError: '',
     sel: null,
+    consoles: {},       // uid -> console port chosen for it on this page
     loaded: false,      // the app has answered once, so an unknown selection really is gone
     keepFsw: false,     // nothing is saved unless asked
     // off, a fresh image is written anyway
@@ -43,6 +44,7 @@
     sent: null,         // the draft the last flash was asked with, remembered for its board once it ends well
     misses: 0,          // id checks in a row that nothing answered, while a board was shown as on the probe
     homeNote: '',       // why the probe's own view is up: what the last id checks saw
+    benchLine: '',      // typed in the sensor bench's command box, not sent yet
     timer: null,
   };
 
@@ -427,6 +429,10 @@
       d['p' + n + 'l'] = log ? seconds(log.fixedMs) : '';
       for (let k = 0; k < B.BANDS; k++) d['p' + n + 'lms' + k] = log ? seconds(log.intervalMs[k]) : '';
     });
+    // The parked wake interval in seconds and the wakes per GPS search. 0 read stays 0, and a
+    // blank (a block from before them) is written as 0, the firmware's own
+    d.park = was && was.parkMs != null ? seconds(was.parkMs) : '';
+    d.parkn = was && was.parkWakes != null ? String(was.parkWakes) : '';
     return d;
   }
 
@@ -480,6 +486,9 @@
       out['soc' + i] = percent.join(',');
       out['socms' + i] = (r.follow ? r.intervalMs : r.intervalMs.map((ms) => (Number.isNaN(ms) ? r.fixedMs : ms))).join(',');
     }
+    const park = B.draftPark(d);
+    out.parkms = String(park.ms);
+    out.parkgps = String(park.wakes);
     return out;
   }
 
@@ -611,8 +620,9 @@ async function buildAndFlash() {
           (settings ? '<td class="board">' + (ground ? onIt : board('log', row.log) + board('transmit', row.transmit)) + '</td>' : '') + '</tr>';
       }).join('');
       const said = t.rows[3 + n];
+      const parked = ground ? parkTable(settings, d, numBox, wrapChanged, differs) : '';
       const columns = ground ? '<th scope="col">Ground rate</th>' : '<th scope="col">Log every</th><th scope="col">Transmit every</th>';
-      return '<div class="phase' + (differs[ph.key] ? ' changed' : '') + '">' +
+      return '<div class="phase' + (differs[ph.key] || (ground && (differs.park || differs.parkn)) ? ' changed' : '') + '">' +
         '<div class="phase-name"><span class="dot' + (n ? ' on' : '') + '"></span>' + ph.label + '</div>' +
         '<div class="phase-what">' + WHAT[n] + '</div>' +
         '<label class="check"><input type="checkbox" data-build="p' + n + 'f"' + (follow ? ' checked' : '') + '> Set by battery level' + (ground ? '' : ' (changes both columns)') + '</label>' +
@@ -621,13 +631,14 @@ async function buildAndFlash() {
         (ground ? '<p class="hint">The gap after a packet, and between records kept on the chip. 0 is back to back and every reading (20 Hz).</p>'
           : '<p class="hint">Log: the gap between records, 0 is every reading (20 Hz). Transmit: the gap after a packet, 0 is back to back.</p>') +
         (said.apart ? '<p class="hint">' + esc(said.apart) + '</p>' : '') +
-        (said.older.length ? onBoard(said.older.join('; '), true) : '') + '</div>';
+        (said.older.length ? onBoard(said.older.join('; '), true) : '') + parked + '</div>';
     });
     const phaseCard = '<div class="pane step">' + head(2, 'Phases', 'by motion and altitude') +
       '<div class="phases">' + subs.join('') + '</div>' +
       '<p class="plain">The board picks the phase from its IMU and altitude. Air at the slightest hint: a tumble or a free fall, the IMU moving most of 2 s, or a 15 m climb (30 m on GPS if the barometer is dead). Ground again at any height once still 30 s with the altitude flat, or still a minute whatever the altitude says (3 min with no altitude all flight). Release is not detected, so air covers the climb and the fall. After a reset it logs and transmits at the air\'s rates until it has been still 30 s, 5 min at most.</p>' +
       '<p class="plain">On the ground the readings mostly stay in the board\'s RAM, and only one per ground rate reaches flash. So the air\'s battery bands apply only while the board logs as air: the rest of the time the RAM fills at the air\'s Gauge unread gap, and a take-off still writes the 30 s before it.</p>' +
-      '<p class="plain">Landed with a fix held it sleeps and wakes once a ground rate: it looks for a fresh fix for up to 10 s (60 s every tenth time), sends one packet with the held or the fresh fix, and logs it. Turned more than 15 degrees or carried 15 m up, it stays awake.</p></div>';
+      '<p class="plain">Landed, after a flight or still 30 s on the ground with no flight since boot-air, it looks up to 5 min for a first good GPS fix, then up to 5 min more for 2 more, holds the best and sleeps. With no fix in the 5 min it sleeps holding no position, and its packets carry 0, 0 with the GPS flag clear.</p>' +
+      '<p class="plain">Asleep it wakes once a parked wake interval, give or take 2 s, reads the IMU, barometer and gauge and sends one packet. Every Nth wake it first looks up to 2 min for a fresh fix. Between wakes it reads the barometer every 4 s: a change of more than 3 m keeps it awake reading it for 10 s, and a 15 m climb or a steady descent takes it to the air. Turned more than 15 degrees it stays awake.</p></div>';
 
     // What the write changes, compared with the block read off the board
     const changes = !settings ? [] : [
@@ -635,7 +646,7 @@ async function buildAndFlash() {
       ['Board id', t.rows[0].onBoard, String(d.csid), differs.csid],
       ['Spreading factor', t.rows[1].onBoard, 'SF' + d.sf, differs.sf],
       ['Transmit power', t.rows[2].onBoard, B.dbmWords(Number(d.dbm)), differs.dbm],
-    ].concat(optionChanges(r, d, how)).filter((c) => c[3]).concat(...B.PHASES.map((ph, n) => B.phaseChanges(settings, d, n)));
+    ].concat(optionChanges(r, d, how)).filter((c) => c[3]).concat(...B.PHASES.map((ph, n) => B.phaseChanges(settings, d, n)), B.parkChanges(settings, d));
     const n = changes.length;
     const diff = !settings ? '' : '<p class="kicker">' + (n ? n + (n === 1 ? ' change' : ' changes') : 'No changes') + ' from the board</p>' +
       changes.map((c) => '<div class="chrow"><span>' + c[0] + '</span><span><span class="was">' + esc(c[1]) + '</span> → <b>' + esc(c[2]) + '</b></span></div>').join('');
@@ -649,6 +660,24 @@ async function buildAndFlash() {
       '<label class="check"><input type="checkbox" data-backup="1"' + (state.backup ? ' checked' : '') + '> Save what is on the board first</label>' +
       go + (state.buildError ? '<p class="outcome bad">' + esc(state.buildError) + '</p>' : '') + readBack(r) + '</div>';
     return '<div class="cs-steps">' + idCard + phaseCard + writeCard + '</div>';
+  }
+
+  // The parked wake interval and the GPS search, under the ground rate. A blank or 0 box is the
+  // firmware's own, said beside it the way a 0 gap is
+  function parkTable(settings, d, numBox, wrapChanged, differs) {
+    const zero = (v, words) => (String(v).trim() === '' || Number(v) === 0 ? '<span class="zero">' + words + '</span>' : '');
+    const board = (v, words, changed) => '<td class="board"><div><span class="val' + (changed ? ' was' : '') + '">' +
+      esc(v == null ? 'none in this firmware' : words(v)) + '</span></div></td>';
+    const row = (label, key, unit, placeholder, changed, said, v, words) => '<tr><th scope="row">' + label + '</th><td>' +
+      wrapChanged(numBox(key, d[key], label, placeholder, 5), changed) + ' <span class="u">' + unit + '</span>' + zero(d[key], said) + '</td>' +
+      (settings ? board(v, words, changed) : '') + '</tr>';
+    const wakeS = B.PARK_DEFAULT_MS / 1000;
+    return '<div class="ratewrap"><table class="rates"><thead><tr><th scope="col">Parked</th><th scope="col">Every</th>' +
+        (settings ? '<th scope="col">On the board</th>' : '') + '</tr></thead><tbody>' +
+        row('Wake', 'park', 's', String(wakeS), differs.park, 'firmware default, ' + wakeS + ' s', settings && settings.parkMs, B.parkWakeWords) +
+        row('GPS search', 'parkn', 'wakes', String(B.PARK_DEFAULT_WAKES), differs.parkn, 'firmware default, every ' + B.PARK_DEFAULT_WAKES, settings && settings.parkWakes, B.parkGpsWords) +
+      '</tbody></table></div>' +
+      '<p class="hint">Landed and asleep: the gap between wakes, 5 s to 1 h, and how many wakes to each GPS search, 1 to 1000. Blank or 0 is the firmware\'s own.</p>';
   }
 
   // The log level and the frequency, beside the radio settings. Without a tree the carried image
@@ -976,7 +1005,8 @@ async function buildAndFlash() {
       kvHtml(end.rows.concat(end.cardRows)) + end.more + alertHtml(end.alerts) + end.acts + '</div>';
   }
 
-  // The console port for this board, as last chosen for it, while that port is still here.
+  // The console port for this board, as chosen for it since the page loaded, while that port
+  // is still here. A choice is never stored: programmers, USB ports and hubs keep changing.
   // The drone's flight controller shows up as a serial port too (ArduPilot, USB 1209:5741), and
   // three pulls were pointed at it on one day. It is never a console: not offered, not kept.
   // Nor is a port the app has heard say it is a T-Beam.
@@ -989,7 +1019,7 @@ async function buildAndFlash() {
   // the log format (benchpane.js hears every port), else any free one.
   function consoleFor(r) {
     const usable = (hub.boards || []).filter((b) => !isFlightController(b) && !isTBeam(b));
-    const kept = store.get('dg-console-' + (r.uid || ANY));
+    const kept = state.consoles[r.uid || ANY];
     if (kept && usable.some((b) => b.port === kept)) return kept;
     const csid = r.uid ? csidOf(r) : null;
     const named = csid === null ? null : usable.find((b) => b.csid !== null && b.csid !== undefined && Number(b.csid) === csid);
@@ -1040,6 +1070,20 @@ async function buildAndFlash() {
       (probe ? ' <button data-read="' + esc(probe.serial) + '"' + (busy() ? ' disabled' : '') + '>Read the board</button>' : '') + '</p>';
   }
 
+  // One line to the sensor bench's console, which echoes it. A box that has the focus is emptied
+  // by hand as well, or the repaint would put the typing back
+  async function sendBench(port, text, box) {
+    const line = text.trim();
+    if (!line) return;
+    try {
+      await hub.benchSend(port, line);
+      state.benchLine = '';
+      if (box) box.value = '';
+      toast('Sent ' + line + ' to the bench');
+    } catch (err) { toast(err.message || String(err)); }
+    render();
+  }
+
   // The sensor bench card. Its parts, starts and console are benchpane.js's, painted into
   // #cs-bench on their own timer so the rest of the sheet is not redrawn twice a second.
   function benchCard(r) {
@@ -1055,7 +1099,10 @@ async function buildAndFlash() {
         '<div><span class="l">Console port</span>' + consoleChooser(r, port) +
           (port && !reading && !(b && b.error) ? '<button data-listen="' + esc(port) + '">Read this port</button>' : '') + (reading ? mark('good', 'being read') : '') + '</div>' +
         '<div><span class="l">On the console</span><button data-radio="' + esc(port) + '"' + (reading ? '' : ' disabled') + '>Radio on/off</button>' +
-          '<button data-clear="1">Clear this record</button>' + (reading ? '' : '<span class="note">Radio on/off needs the port read.</span>') + '</div>' +
+          '<button data-clear="1">Clear this record</button>' + (reading ? '' : '<span class="note">Radio on/off and commands need the port read.</span>') + '</div>' +
+        '<div><span class="l">Command</span><input type="text" data-keep="bench:line" data-benchline="' + esc(port) + '" maxlength="40" spellcheck="false"' +
+          ' placeholder="help" aria-label="A command for the bench console" value="' + esc(state.benchLine) + '"' + (reading ? '' : ' disabled') + '>' +
+          '<button data-send="' + esc(port) + '"' + (reading ? '' : ' disabled') + '>Send</button><span class="note">help lists them</span></div>' +
         '<div><span class="l">Flight software</span><button data-buildembed="1"' + buildOff + '>Write flight software</button>' +
           '<span class="note">' + esc(stop || summary + '. Change it in Identity and radio below.') + '</span></div>' +
       '</div>' + heldNote(b) +
@@ -1067,7 +1114,7 @@ async function buildAndFlash() {
   // say it has gone and pick its lines up again when it comes back under the same name.
   // A kept port that has since said it is a T-Beam is not this board's.
   function watchedPort(r) {
-    const kept = store.get('dg-console-' + r.uid);
+    const kept = state.consoles[r.uid];
     const now = kept && (hub.boards || []).find((b) => b.port === kept);
     return kept && !(now && isTBeam(now)) ? kept : consoleFor(r);
   }
@@ -1357,8 +1404,9 @@ async function pull(anyConsole, baud) {
     const r = rows().find((x) => x.id === state.sel);
 
     if (at('data-read')) { read(at('data-read')); return; }
+    if (at('data-send')) { sendBench(at('data-send'), state.benchLine, null); return; }
     // benchpane.js reads the port; kept as this board's, so the card can say when it goes
-    if (at('data-listen') && r && r.uid) { store.set('dg-console-' + r.uid, at('data-listen')); return; }
+    if (at('data-listen') && r && r.uid) { state.consoles[r.uid] = at('data-listen'); return; }
     // All n opens in place
     if (at('data-allpulls')) {
       const key = 'pulls:' + (r ? r.uid : '');
@@ -1452,7 +1500,16 @@ async function pull(anyConsole, baud) {
     render();
   }, true);
 
+  root.addEventListener('keydown', (e) => {
+    const port = e.key === 'Enter' && e.target.getAttribute && e.target.getAttribute('data-benchline');
+    if (port) sendBench(port, e.target.value, e.target);
+  });
+
   root.addEventListener('input', (e) => {
+    if (e.target.getAttribute && e.target.getAttribute('data-benchline')) {
+      state.benchLine = e.target.value;
+      return;
+    }
     const built = e.target.getAttribute && e.target.getAttribute('data-build');
     if (built && e.target.tagName === 'INPUT' && state.build) {
       state.build[built] = e.target.value;
@@ -1495,7 +1552,7 @@ async function pull(anyConsole, baud) {
       }
       t.blur();
     } else if (t.getAttribute('data-console')) {
-      store.set('dg-console-' + t.getAttribute('data-console'), t.value);
+      state.consoles[t.getAttribute('data-console')] = t.value;
       toast('Console port ' + t.options[t.selectedIndex].text.split(',')[0]);
       t.blur();
     } else if (t.getAttribute('data-baud')) {

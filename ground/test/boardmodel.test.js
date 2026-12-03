@@ -287,7 +287,7 @@ test('the radio table with no settings block is all dashes under the plain line'
 const RATE = (fixedMs, more) => Object.assign({ fixedMs, follow: false, percent: [75, 50, 35, 20], intervalMs: [10000, 30000, 60000, 120000, 180000] }, more || {});
 const FLAT = (ms, more) => RATE(ms, Object.assign({ intervalMs: [ms, ms, ms, ms, ms] }, more || {}));
 // the ground's two slots one ground rate, as the page writes them since 2026-11-16
-const BLOCK = { layoutVersion: 4, csid: 255, module: 'le', sf: 7, dbm: 14, setBy: 'build', txIntervalMs: 10000, transmit: [RATE(60000), RATE(10000)], log: [FLAT(60000), FLAT(50)], olderSlots: [], reservedClear: true };
+const BLOCK = { layoutVersion: 4, csid: 255, module: 'le', sf: 7, dbm: 14, setBy: 'build', txIntervalMs: 10000, transmit: [RATE(60000), RATE(10000)], log: [FLAT(60000), FLAT(50)], parkMs: 0, parkWakes: 0, olderSlots: [], reservedClear: true };
 // and one written before, its ground log apart from its transmit
 const APART = Object.assign({}, BLOCK, { log: [FLAT(10000), FLAT(50)] });
 
@@ -364,8 +364,15 @@ const DRAFT = { csid: '255', sf: 7, dbm: 14, p1l: '0.05' };
 test('a row is marked as replaced only when the build would change what the board holds', () => {
   const s = BLOCK;
   const same = DRAFT;
-  const none = { module: false, csid: false, sf: false, dbm: false, ground: false, air: false };
+  const none = { module: false, csid: false, sf: false, dbm: false, ground: false, air: false, park: false, parkn: false };
   assert.deepStrictEqual(B.buildDiffers(s, 'le', same), none);
+  // The parked values: blank is the 0 the board holds, a number differs, and a block from before
+  // them is replaced.
+  assert.deepStrictEqual(B.buildDiffers(s, 'le', Object.assign({}, same, { park: '', parkn: ' ' })), none);
+  assert.deepStrictEqual(B.buildDiffers(s, 'le', Object.assign({}, same, { park: '600', parkn: '6' })), Object.assign({}, none, { park: true, parkn: true }));
+  assert.deepStrictEqual(B.buildDiffers(Object.assign({}, s, { parkMs: null, parkWakes: null }), 'le', same), Object.assign({}, none, { park: true, parkn: true }));
+  assert.deepStrictEqual(B.draftPark({ park: '90', parkn: '5' }), { ms: 90000, wakes: 5 });
+  assert.deepStrictEqual(B.draftPark({ park: '6x', parkn: '' }), { ms: NaN, wakes: 0 });
   assert.deepStrictEqual(B.buildDiffers(s, 'hp', Object.assign({}, same, { csid: '9' })),
     Object.assign({}, none, { module: true, csid: true }));
   assert.deepStrictEqual(B.buildDiffers(s, 'le', Object.assign({}, same, { sf: 12, dbm: 15, p1s: '0.5' })),

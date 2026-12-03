@@ -572,6 +572,18 @@ fn flight_controller(ctx: &Ctx, port: &str) -> Option<String> {
     is.then(|| format!("{} is the drone's flight controller (ArduPilot), not a ChipSat console: pick the board's own serial port", port))
 }
 
+// To the port by the key it was opened under, not the board's USB key that boards() carries
+fn bench_write(ctx: &Ctx, port: &str, text: &str) -> String {
+    let mut hub = ctx.hub.lock().unwrap();
+    match hub.ports().into_iter().find(|p| p.port == port).map(|p| p.key) {
+        None => failed(&format!("{:?} is not plugged in or not being read", port)),
+        Some(key) => match hub.send(&key, text) {
+            Ok(()) => String::from("{\"ok\":true}"),
+            Err(e) => failed(&format!("{}: is the port being read? {}", port, e)),
+        },
+    }
+}
+
 fn failed(e: &str) -> String {
     format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(e))
 }
@@ -598,9 +610,10 @@ const MAX_UPLOAD: u64 = 512 * 1024;
 // image with some of them changed and the rest as built is nobody's intent. Per slot, in the
 // block's order (ground transmit, air transmit, ground log, air log): fixed0..3 in ms, follow0..3
 // as 0 or 1, soc0..3 as four thresholds and socms0..3 as five intervals, comma separated.
-// layout says which block the page means.
+// parkms is the parked wake interval and parkgps the parked wakes per GPS search, 0 for what
+// the firmware was built with. layout says which block the page means.
 fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request>, String> {
-    let mut keys: Vec<String> = ["layout", "csid", "sf", "dbm"].iter().map(|k| k.to_string()).collect();
+    let mut keys: Vec<String> = ["layout", "csid", "sf", "dbm", "parkms", "parkgps"].iter().map(|k| k.to_string()).collect();
     for key in ["fixed", "follow", "soc", "socms"] {
         keys.extend((0..crate::settings::SLOTS).map(|p| format!("{}{}", key, p)));
     }
@@ -609,10 +622,11 @@ fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request
     }
     // The slot numbers changed meaning at layout 4: 2 and 3 were transmit gaps. A page loaded
     // before that would have them written as log rates, so it is refused by what it is
+    let stale = String::from(
+        "the page in this tab is older than the app and asks for a different settings block: reload the page (Ctrl+Shift+R) and try again",
+    );
     if asked(q, "layout").and_then(|v| v.trim().parse::<u8>().ok()) != Some(crate::settings::LAYOUT) {
-        return Err(String::from(
-            "the page in this tab is older than the app and asks for a different settings block: reload the page (Ctrl+Shift+R) and try again",
-        ));
+        return Err(stale);
     }
     let text = |key: &str, words: &str| asked(q, key).map(str::to_string).ok_or_else(|| format!("no {} given", words));
     let number = |key: &str, words: &str| -> Result<i64, String> {
@@ -642,19 +656,31 @@ fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request
             interval_ms: list(&format!("socms{}", p), &format!("{} battery intervals", name))?,
         });
     }
-    Ok(Some(crate::radio::Request { csid, sf, dbm, rates }))
+    // Layout 4 got the parked values without a new number, so a page from before them says 4
+    // and leaves them out. Written as zeros they would quietly be the firmware's defaults.
+    if asked(q, "parkms").is_none() || asked(q, "parkgps").is_none() {
+        return Err(stale);
+    }
+    let (park_ms, park_wakes) = (number("parkms", "parked wake interval")?, number("parkgps", "parked wakes per GPS search")?);
+    Ok(Some(crate::radio::Request { csid, sf, dbm, rates, park_ms, park_wakes }))
 }
 
 // "set for board 9, SF12 at 15 dBm; ground transmit every 60 s, log every 10 s; air transmit
-// every 1 s, log by battery: ..."
+// every 1 s, log by battery: ...". The parked values only when one is set: 0 is what the image
+// was built with, as it was before they could be set.
 fn settings_words(asked: &crate::settings::Asked) -> String {
     use crate::settings::{LOG_ZERO_WORDS, TRANSMIT_ZERO_WORDS};
-    let phases: Vec<String> = crate::settings::PHASE_WORDS
+    let mut parts: Vec<String> = crate::settings::PHASE_WORDS
         .iter()
         .enumerate()
         .map(|(p, name)| format!("{} transmit {}, log {}", name, asked.transmit[p].words(TRANSMIT_ZERO_WORDS), asked.log[p].words(LOG_ZERO_WORDS)))
         .collect();
-    format!("set for board {}, SF{} at {} dBm; {}", asked.csid, asked.sf, asked.dbm, phases.join("; "))
+    if asked.park_ms != 0 || asked.park_wakes != 0 {
+        let wake = if asked.park_ms == 0 { String::from("as built") } else { format!("every {} s", asked.park_ms as f64 / 1000.0) };
+        let gps = if asked.park_wakes == 0 { String::from("as built") } else { format!("every {} wakes", asked.park_wakes) };
+        parts.push(format!("parked, a wake {}, a GPS search {}", wake, gps));
+    }
+    format!("set for board {}, SF{} at {} dBm; {}", asked.csid, asked.sf, asked.dbm, parts.join("; "))
 }
 
 // A carried flight image with a board's settings written into its block, and the words
@@ -1608,16 +1634,22 @@ fn handle(mut request: Request, ctx: Arc<Ctx>) {
     if path == "/api/bench/radio" {
         let Some(request) = post_only(request) else { return };
         let port = query(&url).and_then(|q| asked(&q, "port").map(String::from)).unwrap_or_default();
-        let text = {
-            let mut hub = ctx.hub.lock().unwrap();
-            let key = hub.boards().into_iter().find(|b| b.port == port).map(|b| b.key);
-            match key {
-                None => failed(&format!("{:?} is not plugged in", port)),
-                Some(key) => match hub.send(&key, "R") {
-                    Ok(()) => String::from("{\"ok\":true}"),
-                    Err(e) => failed(&format!("{}: is the port being read? {}", port, e)),
-                },
-            }
+        return answer(request, bench_write(&ctx, &port, "R"));
+    }
+
+    // One command line to the sensor bench, the newline added here. 40 printable characters at
+    // most, the longest line the sketch takes
+    if path == "/api/bench/send" {
+        let Some(request) = post_only(request) else { return };
+        let pairs = query(&url).unwrap_or_default();
+        let port = asked(&pairs, "port").unwrap_or_default();
+        let line = asked(&pairs, "line").unwrap_or_default().trim();
+        let text = if line.is_empty() || line.len() > 40 || !line.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+            failed("a bench command is 1 to 40 printable characters, help lists them")
+        } else if let Some(e) = flight_controller(&ctx, port) {
+            failed(&e)
+        } else {
+            bench_write(&ctx, port, &format!("{}\n", line))
         };
         return answer(request, text);
     }
@@ -1925,15 +1957,27 @@ mod tests {
         let per = [("fixed0", "60000"), ("follow0", "0"), ("soc0", "75,50,35,20"), ("socms0", "10000,30000,60000,120000,180000"),
             ("fixed1", "0"), ("follow1", "1"), ("soc1", "90, 60,30,5"), ("socms1", "1,2,3,4,5"),
             ("fixed2", "10000"), ("follow2", "0"), ("soc2", "75,50,35,20"), ("socms2", "10000,10000,10000,10000,10000"),
-            ("fixed3", "50"), ("follow3", "0"), ("soc3", "75,50,35,20"), ("socms3", "50,50,50,50,50")];
+            ("fixed3", "50"), ("follow3", "0"), ("soc3", "75,50,35,20"), ("socms3", "50,50,50,50,50"),
+            ("parkms", "120000"), ("parkgps", "0")];
         all.extend_from_slice(&per);
         let got = settings_asked(&pairs(&all)).unwrap().unwrap();
         assert_eq!((got.csid, got.sf, got.dbm, got.rates.len()), (9, 12, 15, 4));
+        assert_eq!((got.park_ms, got.park_wakes), (120_000, 0));
         assert_eq!(got.rates[1], crate::radio::RateRequest { fixed_ms: 0, follow: true, percent: vec![90, 60, 30, 5], interval_ms: vec![1, 2, 3, 4, 5] });
         assert_eq!(got.rates[0].fixed_ms, 60000);
         assert_eq!(got.rates[3].interval_ms, vec![50; 5]);
-        let e = settings_asked(&pairs(&all[..all.len() - 1])).unwrap_err();
+        let e = settings_asked(&pairs(&all[..all.len() - 3])).unwrap_err();
         assert!(e.contains("no air log battery intervals"), "{}", e);
+        // A page from before the parked values still says layout 4: it is told to reload, not
+        // given the firmware's defaults behind its back.
+        for cut in [1, 2] {
+            let e = settings_asked(&pairs(&all[..all.len() - cut])).unwrap_err();
+            assert!(e.contains("older than the app") && e.contains("reload"), "{}", e);
+        }
+        let mut bad = all.clone();
+        let last = bad.len() - 1;
+        bad[last] = ("parkgps", "1.5");
+        assert!(settings_asked(&pairs(&bad)).unwrap_err().contains("parked wakes per GPS search has to be a whole number"));
         // A tab from before layout 4 would have its transmit slots written as log rates. With
         // no layout or an older one it is told to reload.
         for stale in [&all[1..], &all[1..5]] {
@@ -1973,7 +2017,7 @@ mod tests {
         let flat = |ms: i64| crate::radio::RateRequest { interval_ms: vec![ms; 5], ..rr(ms) };
         for image in flight.usable() {
             let power = if image.module == "hp" { 22 } else { 15 };
-            let wanted = crate::radio::Request { csid: 9, sf: 12, dbm: power, rates: vec![rr(60_000), rr(500), flat(1000), flat(50)] };
+            let wanted = crate::radio::Request { csid: 9, sf: 12, dbm: power, rates: vec![rr(60_000), rr(500), flat(1000), flat(50)], park_ms: 0, park_wakes: 0 };
             let (bytes, words) = set_for(image.bytes, image.module, &radio, &wanted).unwrap();
             assert_eq!(words, format!("set for board 9, SF12 at {} dBm; ground transmit every 60 s, log every 1 s; air transmit every 0.5 s, log every 0.05 s", power));
             assert_eq!(bytes.len(), image.bytes.len());
@@ -2000,6 +2044,16 @@ mod tests {
             let e = set_for(image.bytes, image.module, &radio, &crate::radio::Request { dbm: other_modules, ..wanted.clone() }).unwrap_err();
             assert!(e.contains(&image.module.to_uppercase()) && e.contains("dBm"), "{}", e);
             assert!(set_for(image.bytes, image.module, &radio, &crate::radio::Request { csid: 0, ..wanted.clone() }).is_err());
+            // The parked values go into the block, are said when set, and the firmware's ranges hold.
+            let parked = crate::radio::Request { park_ms: 120_000, park_wakes: 5, ..wanted.clone() };
+            let (bytes, words) = set_for(image.bytes, image.module, &radio, &parked).unwrap();
+            assert!(words.ends_with("; parked, a wake every 120 s, a GPS search every 5 wakes"), "{}", words);
+            let Ok((crate::settings::Found::Block(s), _)) = crate::settings::find_at(&bytes) else { panic!("{}", image.file) };
+            assert_eq!((s.park_ms, s.park_wakes), (Some(120_000), Some(5)));
+            let words = set_for(image.bytes, image.module, &radio, &crate::radio::Request { park_ms: 0, ..parked.clone() }).unwrap().1;
+            assert!(words.ends_with("; parked, a wake as built, a GPS search every 5 wakes"), "{}", words);
+            let e = set_for(image.bytes, image.module, &radio, &crate::radio::Request { park_ms: 1_000, ..wanted.clone() }).unwrap_err();
+            assert!(e.contains("parked wake interval of 1000 ms"), "{}", e);
             let mut fast = wanted.clone();
             fast.rates[3].interval_ms[4] = 5;
             let e = set_for(image.bytes, image.module, &radio, &fast).unwrap_err();
@@ -2470,6 +2524,99 @@ mod tests {
         let post = TestRequest::new().with_method(Method::Post).with_path("/api/log/rotate");
         handle(post.into(), ctx.clone());
         assert!(ctx.log.lock().unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // what the app wrote to a console port
+    struct Wire(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Wire {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_bench_radio_button_writes_r_to_the_port_the_page_names() {
+        let data = scratch("bench-radio");
+        let ctx = quiet_ctx(&data);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        {
+            let mut hub = ctx.hub.lock().unwrap();
+            // listed under its USB key as poll() lists it, and opened under the port's key
+            hub.pretend_plugged(crate::serial::Board {
+                port: "/dev/ttyACM1".into(),
+                usb: "0483:3754".into(),
+                label: "STLINK-V3".into(),
+                serial: "002F0028".into(),
+                key: "0483:3754:002F0028".into(),
+                state: "receiver".into(),
+                name: String::new(),
+                role: "console",
+                error: String::new(),
+            });
+            hub.pretend_open_writing("rx2", "/dev/ttyACM1", Some(Box::new(Wire(sent.clone()))));
+        }
+        let port = serving(ctx.clone());
+        let (_, body) = call_text(port, "POST", "/api/bench/radio?port=%2Fdev%2FttyACM1", "");
+        assert_eq!(body, "{\"ok\":true}");
+        assert_eq!(*sent.lock().unwrap(), b"R");
+        let (_, body) = call_text(port, "POST", "/api/bench/radio?port=%2Fdev%2FttyACM0", "");
+        assert!(body.contains("not being read"), "{}", body);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_bench_send_box_writes_one_short_printable_line() {
+        let data = scratch("bench-send");
+        let ctx = quiet_ctx(&data);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        {
+            let mut hub = ctx.hub.lock().unwrap();
+            hub.pretend_plugged(crate::serial::Board {
+                port: "/dev/ttyACM1".into(),
+                usb: "0483:3754".into(),
+                label: "STLINK-V3".into(),
+                serial: "002F0028".into(),
+                key: "0483:3754:002F0028".into(),
+                state: "receiver".into(),
+                name: String::new(),
+                role: "console",
+                error: String::new(),
+            });
+            hub.pretend_open_writing("rx2", "/dev/ttyACM1", Some(Box::new(Wire(sent.clone()))));
+            hub.pretend_plugged(crate::serial::Board {
+                port: "/dev/ttyACM2".into(),
+                usb: "1209:5741".into(),
+                label: "ArduPilot".into(),
+                serial: "1".into(),
+                key: "1209:5741:1".into(),
+                state: "receiver".into(),
+                name: String::new(),
+                role: "console",
+                error: String::new(),
+            });
+        }
+        let port = serving(ctx.clone());
+        let (_, body) = call_text(port, "POST", "/api/bench/send?port=%2Fdev%2FttyACM1&line=+sf+12+", "");
+        assert_eq!(body, "{\"ok\":true}");
+        assert_eq!(*sent.lock().unwrap(), b"sf 12\n");
+
+        let long = format!("/api/bench/send?port=%2Fdev%2FttyACM1&line={}", "a".repeat(41));
+        for path in [long.as_str(), "/api/bench/send?port=%2Fdev%2FttyACM1&line=tx%0Aon", "/api/bench/send?port=%2Fdev%2FttyACM1&line="] {
+            let (_, body) = call_text(port, "POST", path, "");
+            assert!(body.contains("1 to 40 printable"), "{}: {}", path, body);
+        }
+        let (_, body) = call_text(port, "POST", "/api/bench/send?port=%2Fdev%2FttyACM2&line=help", "");
+        assert!(body.contains("flight controller"), "{}", body);
+        let (_, body) = call_text(port, "POST", "/api/bench/send?port=%2Fdev%2FttyACM0&line=help", "");
+        assert!(body.contains("not being read"), "{}", body);
+        let (status, _) = call(port, "GET", "/api/bench/send?port=%2Fdev%2FttyACM1&line=help", b"");
+        assert_eq!(status, 405);
+        assert_eq!(*sent.lock().unwrap(), b"sf 12\n", "nothing refused reached the port");
         let _ = std::fs::remove_dir_all(&data);
     }
 

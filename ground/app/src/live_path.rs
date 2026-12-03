@@ -20,7 +20,7 @@ use crate::logfile::Log;
 use crate::replay::Replay;
 use crate::serial::PortInfo;
 use crate::stream::{Model, ModelSettings, Stream, LIVE_MAX_POINTS};
-use crate::ws::Socket;
+use crate::ws::{Broadcast, Socket};
 
 // What a serial read hands over at most (serial.rs reads into 4096 bytes)
 const READ: usize = 4096;
@@ -53,7 +53,8 @@ fn wire() -> (Wire, Socket) {
 
 // Every message on the wire since last time, read as a page would, with seq taken off.
 // seq has to go up by one from where the last read left it.
-fn drain(w: &Wire, seq: &mut u64) -> Vec<String> {
+fn drain(out: &Broadcast, w: &Wire, seq: &mut u64) -> Vec<String> {
+    out.settle();
     let bytes = std::mem::take(&mut *w.0.lock().unwrap());
     let mut ws = WebSocket::from_raw_socket(io::Cursor::new(bytes), Role::Client, None);
     let mut out = Vec::new();
@@ -133,7 +134,7 @@ fn run_live(sent: &[Sent], data: &Path, disturb: bool) -> Live {
     let (w, socket) = wire();
     let mut seq = 0;
     live.connect(socket, 0.0);
-    drain(&w, &mut seq);
+    drain(&live.out, &w, &mut seq);
 
     let mut framers: HashMap<String, Framer> = HashMap::new();
     let mut started: HashMap<usize, usize> = HashMap::new();   // line -> bytes already in its framer
@@ -177,10 +178,10 @@ fn run_live(sent: &[Sent], data: &Path, disturb: bool) -> Live {
             // and the port comes back with a new thread and a new framer
             assert!(reads(f, b"PKT,55,00FF00").is_empty());
             framers.insert(s.rx.clone(), Framer::new());
-            msgs.extend(drain(&w, &mut seq).into_iter().map(unlegacy));
+            msgs.extend(drain(&live.out, &w, &mut seq).into_iter().map(unlegacy));
             live.set_ports(&[port(&s.rx, "error")], s.t as f64);
             live.set_ports(&[port(&s.rx, "open")], s.t as f64);
-            drain(&w, &mut seq);
+            drain(&live.out, &w, &mut seq);
             c.closed += 1;
         }
 
@@ -198,19 +199,19 @@ fn run_live(sent: &[Sent], data: &Path, disturb: bool) -> Live {
     let end = sent.last().map(|s| s.t as f64).unwrap_or(0.0);
     if disturb {
         // Live rows carry the port state; with no ports they read as a replay's do
-        msgs.extend(drain(&w, &mut seq).into_iter().map(unlegacy));
+        msgs.extend(drain(&live.out, &w, &mut seq).into_iter().map(unlegacy));
         live.set_ports(&[], end);
-        drain(&w, &mut seq);
+        drain(&live.out, &w, &mut seq);
     }
     live.tick(end);
-    msgs.extend(drain(&w, &mut seq).into_iter().map(unlegacy));
+    msgs.extend(drain(&live.out, &w, &mut seq).into_iter().map(unlegacy));
     if let Some(l) = log.lock().unwrap().as_mut() {
         l.flush();
     }
 
     let (w2, socket2) = wire();
     live.connect(socket2, end);
-    let snapshot = drain(&w2, &mut 0).into_iter().map(unlegacy).collect();
+    let snapshot = drain(&live.out, &w2, &mut 0).into_iter().map(unlegacy).collect();
     Live { msgs, snapshot, log: log_path, counts: c }
 }
 
@@ -229,14 +230,14 @@ fn run_replay(log: &Path) -> Replayed {
     let (w, socket) = wire();
     let mut seq = 0;
     r.connect(socket);
-    let snapshot = drain(&w, &mut seq);
+    let snapshot = drain(&r.stream.out, &w, &mut seq);
     r.seek(0);
-    let reset = drain(&w, &mut seq);
+    let reset = drain(&r.stream.out, &w, &mut seq);
     assert_eq!(str_field(&reset[0], "kind").as_deref(), Some("reset"));
     r.set_speed(1e15).unwrap();
     r.set_playing(true);
     r.step();
-    let msgs = drain(&w, &mut seq);
+    let msgs = drain(&r.stream.out, &w, &mut seq);
     let state = r.state_json();
     assert!(state.contains(&format!("\"position\":{},\"lines\":{},", r.lines.len(), r.lines.len())), "{}", state);
     Replayed { msgs, snapshot, lines: r.lines.len() }

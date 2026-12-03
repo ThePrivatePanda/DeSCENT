@@ -155,12 +155,18 @@ fn main() {
     });
 
     // Stale and lost come from silence, so the rows are looked at again each second, as
-    // often as the 1.3 page redrew its ages
+    // often as the 1.3 page redrew its ages. The log goes to disk on the same beat.
     std::thread::spawn({
         let live = live.clone();
+        let log = log.clone();
         move || loop {
             std::thread::sleep(Duration::from_secs(1));
             live.tick(logfile::now_ms() as f64);
+            if let Ok(mut l) = log.lock() {
+                if let Some(l) = l.as_mut() {
+                    l.sync();
+                }
+            }
         }
     });
 
@@ -212,8 +218,8 @@ fn main() {
     println!("logs and pulled flight logs go in {}", data.display());
     // with no TZ or /etc/localtime this is silently UTC and day folders can be a day off
     println!("named by local time, {} (UTC{})", chrono::Local::now().format("%Y-%m-%d %H:%M"), chrono::Local::now().format("%:z"));
-    // Ctrl-C ends the process outright, so the log is flushed every five seconds
-    // rather than on the way out. The most a kill can cost is that tail.
+    // Ctrl-C ends the process outright, so each line is written as it comes and synced
+    // within a second rather than on the way out.
     println!("Ctrl-C to stop. Closing the browser tab does not stop it.");
     if opts.open_browser {
         let _ = webbrowser::open(&url);
@@ -221,7 +227,6 @@ fn main() {
         println!("Not opening a browser. Open that address yourself when you want it.");
     }
 
-    let mut since_flush = std::time::Instant::now();
     for ev in rx {
         match ev {
             serial::Event::Line { key, t_ms, text } => take_line(&log, &live, &key, t_ms, &text),
@@ -230,14 +235,6 @@ fn main() {
                 let ports = hub.lock().unwrap().ports();
                 live.set_ports(&ports, logfile::now_ms() as f64);
             }
-        }
-        if since_flush.elapsed() > Duration::from_secs(5) {
-            if let Ok(mut l) = log.lock() {
-                if let Some(l) = l.as_mut() {
-                    l.flush();
-                }
-            }
-            since_flush = std::time::Instant::now();
         }
     }
     // Only reached if every receiver's sender has gone. Out the same way /api/quit

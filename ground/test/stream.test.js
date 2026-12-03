@@ -368,3 +368,13 @@ test('the app\'s recorded streams load and end their snapshot', () => {
     }
   }
 });
+
+test('a held fix is the packet\'s position with the GPS flag clear, dated by the last fix with it set', () => {
+  const held = (v, fixT) => S.heldFix(S.unitFrom(unit(9, { fixT, latest: { crcOk: true, values: values(Object.assign({ csid: 9 }, v)),
+    valid: Object.assign({}, VALID, { gps: !!(v.validity & 16) }), saturated: false } })));
+  assert.deepStrictEqual(held({ lat: 42.25, lon: -76.25, gpsAlt: 240, validity: 0xef }, 30000), { lat: 42.25, lon: -76.25, alt: 240, fixT: 30000 });
+  assert.strictEqual(held({ lat: 42.25, lon: -76.25, validity: 0xef }, undefined).fixT, null, 'no fresh fix heard in this run');
+  assert.strictEqual(held({ lat: 42.25, lon: -76.25, validity: 0xff }, 30000), null, 'a fresh fix is the position, not a held one');
+  assert.strictEqual(held({ lat: 0, lon: 0, validity: 0xef }, 30000), null, '0, 0 is no position, as flight.js has it');
+  assert.strictEqual(held({ lat: null, lon: null, validity: 0xef }, 30000), null);
+});

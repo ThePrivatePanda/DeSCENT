@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct Log {
     file: BufWriter<File>,
     path: PathBuf,
+    unsynced: bool,
 }
 
 // 2026-10-17/logs/1402-ground.log, local time. A second log in the same minute gets -2
@@ -33,7 +34,7 @@ impl Log {
                 let started = humantime::format_rfc3339_millis(SystemTime::now());
                 let _ = writeln!(file, "# descent-ground log v1 started {}", started);
                 let _ = file.flush();
-                (Some(Log { file, path }), None)
+                (Some(Log { file, path, unsynced: false }), None)
             }
             Err(e) => (None, Some(format!("no log file ({}): {}", path.display(), e))),
         }
@@ -43,12 +44,26 @@ impl Log {
         &self.path
     }
 
+    // Handed to the OS line by line, so a crash of the app costs nothing; sync() puts
+    // it on the disk itself
     pub fn write_line(&mut self, t_ms: u128, rx: &str, text: &str) {
         let _ = writeln!(self.file, "{}\t{}\t{}", t_ms, rx, one_field(text));
+        let _ = self.file.flush();
+        self.unsynced = true;
     }
 
     pub fn flush(&mut self) {
         let _ = self.file.flush();
+    }
+
+    // Called once a second, so a power cut costs at most that second. Without it the
+    // lines sit in the OS cache, which on Windows can be a while.
+    pub fn sync(&mut self) {
+        if self.unsynced {
+            let _ = self.file.flush();
+            let _ = self.file.get_ref().sync_data();
+            self.unsynced = false;
+        }
     }
 }
 
@@ -96,6 +111,21 @@ mod tests {
         assert!(lines.next().unwrap().starts_with("# descent-ground log v1 started "));
         assert_eq!(lines.next().unwrap(), "1790000000000\trx1\tPKT,55,00FF,-50.0,13.75,-12");
         assert_eq!(lines.next().unwrap(), "1790000000400\trx2\ta b c");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_is_in_the_file_before_any_flush_or_close() {
+        let dir = std::env::temp_dir().join(format!("dg-log-now-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log, _) = Log::create(&dir);
+        let mut log = log.unwrap();
+        log.write_line(1790000000000, "rx1", "PKT,9,0001,-80.0,7.25,-3");
+        let text = std::fs::read_to_string(log.path()).unwrap();
+        assert!(text.ends_with("1790000000000\trx1\tPKT,9,0001,-80.0,7.25,-3\n"), "{:?}", text);
+        log.sync();
+        drop(log);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

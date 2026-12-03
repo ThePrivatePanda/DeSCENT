@@ -77,11 +77,23 @@
     u.boot = m.boot === undefined ? null : m.boot;
     u.receptions = Array.isArray(m.receptions) ? m.receptions : [];
     u.lastValid = m.lastValid || {};
+    u.fixT = typeof m.fixT === 'number' ? m.fixT : null;
     u.issues = Array.isArray(m.issues) ? m.issues : [];
     u.state = m.state || 'OK';
     // A row that carries the packet flat rather than under latest
     if (!u.latest && m.values) u.latest = { crcOk: m.crcOk !== false, values: m.values, valid: m.valid || {}, saturated: !!m.saturated };
     return u;
+  }
+
+  // The position a parked board holds, sent with the GPS flag clear when a wake got no fresh fix
+  // (fsw FlightController). Exactly 0, 0 is no position at all, as flight.js isFix has it.
+  // fixT is when the last packet with the flag set came, null if none in this run was heard.
+  function heldFix(u) {
+    const d = u.latest;
+    if (!d || d.valid.gps) return null;
+    const { lat, lon, gpsAlt } = d.values;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) return null;
+    return { lat, lon, alt: Number.isFinite(gpsAlt) ? gpsAlt : null, fixT: u.fixT };
   }
 
   // A receiver message as the fleet.js receiver app.js, livecards.js and boardmodel.js read.
@@ -345,6 +357,7 @@
         for (const k of ['packets', 'missed', 'repeats', 'resets', 'saturatedCount']) u[k] += o[k];
         if (o.firstT !== null && (u.firstT === null || o.firstT < u.firstT)) u.firstT = o.firstT;
         u.lastValid = Object.assign({}, o.lastValid, u.lastValid);
+        if (o.fixT !== null && (u.fixT === null || o.fixT > u.fixT)) u.fixT = o.fixT;
       }
       const r = this.run(id);
       u.history = r.history;
@@ -501,13 +514,14 @@
         .sort((x, y) => x.gen - y.gen)[0] || this.units.get(a.csid);
       if (!later) return null;
       const into = later.runId;
-      const o = this.overlay.get(into) || { packets: 0, missed: 0, repeats: 0, resets: 0, saturatedCount: 0, firstT: null, lastValid: {} };
+      const o = this.overlay.get(into) || { packets: 0, missed: 0, repeats: 0, resets: 0, saturatedCount: 0, firstT: null, lastValid: {}, fixT: null };
       o.packets += a.packets; o.missed += a.missed; o.repeats += a.repeats;
       // the board did restart, whatever the operator calls it
       o.resets += a.resets + 1;
       o.saturatedCount += a.saturatedCount;
       if (a.firstT !== null && (o.firstT === null || a.firstT < o.firstT)) o.firstT = a.firstT;
       o.lastValid = Object.assign({}, a.lastValid, o.lastValid);
+      if (a.fixT !== null && (o.fixT === null || a.fixT > o.fixT)) o.fixT = a.fixT;
       this.overlay.set(into, o);
       const from = this.runs.get(a.runId);
       const to = this.run(into);
@@ -708,5 +722,5 @@
     return (loc.protocol === 'https:' ? 'wss://' : 'ws://') + loc.host + path;
   }
 
-  return { VALIDITY_BITS, FIELDS, SERIES, MODEL_DEFAULTS, StreamFleet, StreamClient, unitFrom, receiverFrom, wsUrl, LINES_KEPT };
+  return { VALIDITY_BITS, FIELDS, SERIES, MODEL_DEFAULTS, StreamFleet, StreamClient, unitFrom, receiverFrom, heldFix, wsUrl, LINES_KEPT };
 });

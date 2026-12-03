@@ -296,6 +296,54 @@
     };
   }
 
+  // What 0 means for the two parked values: the firmware's compiled defaults (config.h
+  // kParkedWakeMsDefault, kParkedFixEveryDefault). Only ever shown; the page writes the 0.
+  const PARK_DEFAULT_MS = 600000;
+  const PARK_DEFAULT_WAKES = 6;
+
+  // The parked wake interval in ms and the wakes per GPS search the draft asks for. Unlike the
+  // rates these have a default (the user, 2026-11-30): a blank box is 0, the firmware's own.
+  // Half typed is NaN.
+  function draftPark(d) {
+    const blank = (v) => v === undefined || String(v).trim() === '';
+    return { ms: blank(d.park) ? 0 : toMs(d.park), wakes: blank(d.parkn) ? 0 : typed(d.parkn) };
+  }
+
+  // The ranges the firmware's usable() takes (Settings.h). A block outside them is refused whole
+  // and the board runs what it was built with, so they are held here as well as in the app.
+  function parkStop(d) {
+    const { ms, wakes } = draftPark(d);
+    if (Number.isNaN(ms) || (ms !== 0 && (ms < 5000 || ms > 3600000))) {
+      return 'The parked wake interval has to be 5 to 3600 s, or 0 for the firmware\'s ' + intervalWords(PARK_DEFAULT_MS) + '.';
+    }
+    if (!Number.isInteger(wakes) || wakes < 0 || wakes > 1000) {
+      return 'The GPS search has to be every 1 to 1000 wakes, a whole number, or 0 for the firmware\'s ' + PARK_DEFAULT_WAKES + '.';
+    }
+    return '';
+  }
+
+  function parkWakeWords(ms) {
+    return Number(ms) === 0 ? intervalWords(PARK_DEFAULT_MS) + ' (firmware default)' : intervalWords(Number(ms));
+  }
+  function parkGpsWords(n) {
+    const k = Number(n) === 0 ? PARK_DEFAULT_WAKES : Number(n);
+    return (k === 1 ? 'every wake' : 'every ' + k + ' wakes') + (Number(n) === 0 ? ' (firmware default)' : '');
+  }
+
+  // The Write step's rows for the parked values, [what, was, now]. A block from before them has
+  // none, and the write gives it them.
+  function parkChanges(settings, draft) {
+    const want = draftPark(draft);
+    const out = [];
+    [['Parked wake interval', settings.parkMs, want.ms, parkWakeWords], ['GPS search', settings.parkWakes, want.wakes, parkGpsWords]]
+      .forEach(([what, was, now, words]) => {
+        const say = Number.isNaN(now) ? '—' : words(now);
+        if (was == null) out.push([what, 'none in this firmware', say]);
+        else if (Number(was) !== now) out.push([what, words(was), say]);
+      });
+    return out;
+  }
+
   // Why the draft cannot be written yet: a box that is empty or half typed, or the id 255 that
   // every board is built with. The draft has no defaults (2026-10-31, the user's call, after a
   // one-press write put 255, SF7 and 14 dBm on a real board): a board read without a block
@@ -323,6 +371,8 @@
       return 'Fill in ' + list + ' first.';
     }
     if (typed(d.csid) === CSID_UNSET) return 'Set a board id first.';
+    const park = parkStop(d);
+    if (park) return park;
     return '';
   }
 
@@ -479,13 +529,16 @@
   // to be replaced, so nothing differs.
   function buildDiffers(settings, remembered, draft) {
     const s = settings;
-    const none = { module: false, csid: false, sf: false, dbm: false, ground: false, air: false };
+    const none = { module: false, csid: false, sf: false, dbm: false, ground: false, air: false, park: false, parkn: false };
     if (!s || !draft) return none;
+    const park = draftPark(draft);
     const out = {
       module: !!remembered && !!s.module && remembered !== s.module,
       csid: typed(draft.csid) !== Number(s.csid),
       sf: typed(draft.sf) !== Number(s.sf),
       dbm: typed(draft.dbm) !== Number(s.dbm),
+      park: s.parkMs == null || Number(s.parkMs) !== park.ms,
+      parkn: s.parkWakes == null || Number(s.parkWakes) !== park.wakes,
     };
     PHASES.forEach((ph, n) => { out[ph.key] = phaseChanges(s, draft, n).length > 0; });
     return out;
@@ -671,7 +724,7 @@
 
   return {
     MODULE, uidWords, sameBoard, chipName, firmwareWords, stillOnProbe, probesChanged, probeToRead, probeToAutoRead, swapSeen, readButton, readToast, dropChoice, chipList, stepList, powerOptions, sfOptions, dbmWords,
-    flashWay, settingsTable, buildDiffers, phaseChanges, phaseRows, draftRate, draftStop, sameRate, INERT_PERCENT, bandLabel, rateWords, logWords, logZero, LAYOUT, PHASES, GROUND, BANDS, FIXED, listeningOn, receiverName, namedBy, isNewer, receiverFirmware, receiverWords, isOtherBoardRefusal, headerSf,
+    flashWay, settingsTable, buildDiffers, phaseChanges, phaseRows, draftRate, draftStop, draftPark, parkChanges, parkWakeWords, parkGpsWords, PARK_DEFAULT_MS, PARK_DEFAULT_WAKES, sameRate, INERT_PERCENT, bandLabel, rateWords, logWords, logZero, LAYOUT, PHASES, GROUND, BANDS, FIXED, listeningOn, receiverName, namedBy, isNewer, receiverFirmware, receiverWords, isOtherBoardRefusal, headerSf,
     isSdr, programState, headerSfs, sfSpan, sfList, gainWords, gainSaid, sfLines, ERR_WORDS, FATAL,
   };
 });

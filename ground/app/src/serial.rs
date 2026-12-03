@@ -1050,12 +1050,17 @@ impl Hub {
     }
 
     #[cfg(test)]
+    pub fn pretend_plugged(&mut self, b: Board) {
+        self.boards.push(b);
+    }
+
+    #[cfg(test)]
     pub fn pretend_open(&mut self, key: &str, port: &str) {
         self.pretend_open_writing(key, port, None);
     }
 
     #[cfg(test)]
-    fn pretend_open_writing(&mut self, key: &str, port: &str, writer: Option<Box<dyn Write + Send>>) {
+    pub fn pretend_open_writing(&mut self, key: &str, port: &str, writer: Option<Box<dyn Write + Send>>) {
         self.pretend_open_usb(key, port, "10c4:ea60", &format!("10c4:ea60:{}", port), writer);
     }
 

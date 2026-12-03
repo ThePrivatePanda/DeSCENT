@@ -78,6 +78,7 @@ const COUNTER: usize = 20;
 const BATTERY: usize = 22;
 const VALIDITY: usize = 23;
 const ACCEL: [usize; 3] = [4, 5, 6];
+const GPS: usize = 4;
 const SOC: usize = 5;
 
 // packet.js VALIDITY_BITS names for bits 0-6; bit 7 (fresh) is never an issue
@@ -169,6 +170,7 @@ pub struct Unit {
     pub history: History,
     pub rx_history: Vec<(String, RxSeries)>,   // in the order the receivers were first heard
     pub last_valid: Vec<(&'static str, f64)>,  // field -> last value seen while its bit was set
+    pub fix_t: Option<f64>,          // the last packet with the GPS flag set, so a held fix has an age
     pub saturated_count: u64,
     pub gen: Option<u32>,            // set when retired
 }
@@ -198,6 +200,7 @@ fn new_unit(csid: u8) -> Unit {
         history: History { t: Vec::new(), series: vec![Vec::new(); SERIES_LEN] },
         rx_history: Vec::new(),
         last_valid: Vec::new(),
+        fix_t: None,
         saturated_count: 0,
         gen: None,
     }
@@ -617,6 +620,9 @@ impl Fleet {
                 }
             }
         }
+        if d.valid[GPS] {
+            u.fix_t = Some(t);
+        }
         push_history(&cfg, u, &d, t);
         u.latest = Some(d);
         add_reception(u, rx, rssi, snr, sf, t);
@@ -710,6 +716,7 @@ impl Fleet {
                 into.last_valid.push((*k, *v));
             }
         }
+        into.fix_t = into.fix_t.or(a.fix_t);
         let out = into.label.clone();
         self.retired.remove(ai);
         if self.earlier_runs(csid).is_empty() {
@@ -1101,7 +1108,7 @@ impl Row<'_> {
             concat!(
                 "\"csid\":{},{}\"sourceRx\":{},\"fromChip\":{},\"label\":\"{}\",\"live\":{},\"firstT\":{},\"lastT\":{},",
                 "\"packets\":{},\"missed\":{},\"resets\":{},\"repeats\":{},\"lastCounter\":{},\"gaps\":{},\"intervalMs\":{},",
-                "\"latest\":{},\"latestSource\":{},\"receptions\":[{}],\"bestRssi\":{},\"bestSnr\":{},\"lastValid\":{{{}}},",
+                "\"latest\":{},\"latestSource\":{},\"receptions\":[{}],\"bestRssi\":{},\"bestSnr\":{},\"lastValid\":{{{}}},\"fixT\":{},",
                 "\"saturatedCount\":{}{},\"state\":\"{}\",\"age\":{},\"issues\":[{}],\"rxPercent\":{},\"staleAfterMs\":{},\"runs\":{}"
             ),
             u.csid,
@@ -1125,6 +1132,7 @@ impl Row<'_> {
             js_num(u.best_rssi),
             js_num(u.best_snr),
             last_valid.join(","),
+            opt_num(u.fix_t),
             u.saturated_count,
             gen,
             self.state.name(),
@@ -1552,6 +1560,45 @@ mod tests {
         let rx: Vec<&str> = u.rx_history.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(rx, ["rx2", "rx1"]);
         assert!(f.earlier_runs(5).is_empty());
+    }
+
+    // A board parked on the ground sends the fix it holds with the GPS flag clear when a
+    // wake found no fresh one
+    #[test]
+    fn a_held_fix_leaves_the_last_fresh_one_and_its_time_alone() {
+        let at = |lat: f64, lon: f64, validity: u8, counter: u16| {
+            let mut v = [0.0; 24];
+            v[BATTERY] = 3.0;
+            v[21] = 9.0;
+            v[COUNTER] = counter as f64;
+            v[VALIDITY] = validity as f64;
+            v[0] = lat;
+            v[1] = lon;
+            let mut b = crate::decode::encode(&v, 0.0);
+            let crc = crate::dump::crc16(&b[..53]);
+            b[53..].copy_from_slice(&crc.to_le_bytes());
+            format!("PKT,55,{},-90,5,0", crate::decode::bytes_to_hex(&b))
+        };
+        let mut f = Fleet::new(Config::default());
+        feed(&mut f, "rx1", &at(42.5, -76.5, 0xff, 1), 1000.0);
+        feed(&mut f, "rx1", &at(42.25, -76.25, 0xef, 2), 61000.0);
+        let u = f.all_units().next().unwrap();
+        assert_eq!(u.fix_t, Some(1000.0));
+        assert_eq!(u.last_valid.iter().find(|(k, _)| *k == "lat").unwrap().1, 42.5);
+        let d = u.latest.as_ref().unwrap();
+        assert!(!d.valid[GPS]);
+        assert_eq!(d.values[0], 42.25);
+        assert!(f.row(u, 61000.0).to_json().contains("\"fixT\":1000,"), "{}", f.row(u, 61000.0).to_json());
+        let lat = f.history_flat("9").unwrap();
+        assert!(lat.contains("\"lat\":[42.5,null]"), "{}", lat);
+
+        // Parked with no fix: exactly 0, 0 and the flag clear is no fix and no position.
+        let mut f = Fleet::new(Config::default());
+        feed(&mut f, "rx1", &at(0.0, 0.0, 0xef, 1), 1000.0);
+        let u = f.all_units().next().unwrap();
+        assert_eq!(u.fix_t, None);
+        assert!(!u.last_valid.iter().any(|(k, _)| *k == "lat"));
+        assert!(f.row(u, 1000.0).to_json().contains("\"fixT\":null,"), "{}", f.row(u, 1000.0).to_json());
     }
 
     #[test]

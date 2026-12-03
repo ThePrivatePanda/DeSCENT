@@ -12,10 +12,10 @@ const CS12 = { uid: UID12, name: 'CS12', module: 'le', lastSeen: 2, firmware: 'f
 const RATE = (fixedMs, more) => Object.assign({ fixedMs, follow: false, percent: [75, 50, 35, 20], intervalMs: [10000, 30000, 60000, 120000, 180000] }, more || {});
 const FLAT = (ms, more) => RATE(ms, Object.assign({ intervalMs: [ms, ms, ms, ms, ms] }, more || {}));
 // the ground's two slots one ground rate, as the page writes them since 2026-11-16
-const block = (o) => Object.assign({ layoutVersion: 4, csid: 9, module: 'le', sf: 7, dbm: 14, setBy: 'build', txIntervalMs: 10000, transmit: [RATE(60000), RATE(10000)], log: [FLAT(60000), FLAT(50)], olderSlots: [], reservedClear: true }, o);
+const block = (o) => Object.assign({ layoutVersion: 4, csid: 9, module: 'le', sf: 7, dbm: 14, setBy: 'build', txIntervalMs: 10000, transmit: [RATE(60000), RATE(10000)], log: [FLAT(60000), FLAT(50)], parkMs: 0, parkWakes: 0, olderSlots: [], reservedClear: true }, o);
 // the fixture block's rates as the app is asked for them (slots: ground tx, air tx, ground log, air
 // log): the ground rate, its table too, in both ground slots
-const BLOCK_RATES = { layout: 4 };
+const BLOCK_RATES = { layout: 4, parkms: '0', parkgps: '0' };
 [60000, 10000, 60000, 50].forEach((fixed, i) => {
   BLOCK_RATES['fixed' + i] = String(fixed); BLOCK_RATES['follow' + i] = '0';
   BLOCK_RATES['soc' + i] = '75,50,35,20';
@@ -193,7 +193,9 @@ test('each phase has one table: the ground one ground rate, the air a log and a 
   assert.equal((h.match(/0 is every reading \(20 Hz\)/g) || []).length, 1, 'the air says its log words');
   assert.match(h, /On the ground the readings mostly stay in the board's RAM, and only one per ground rate reaches flash\./);
   assert.match(h, /the air's battery bands apply only while the board logs as air/);
-  assert.match(h, /Landed with a fix held it sleeps and wakes once a ground rate/);
+  assert.match(h, /Landed, after a flight or still 30 s on the ground with no flight since boot-air, it looks up to 5 min for a first good GPS fix/);
+  assert.match(h, /Asleep it wakes once a parked wake interval, give or take 2 s/);
+  assert.doesNotMatch(h, /wakes once a ground rate/);
   assert.match(h, /After a reset it logs and transmits at the air's rates until it has been still 30 s, 5 min at most\./);
   assert.equal((h.match(/Set by battery level \(changes both columns\)/g) || []).length, 1, 'the air switch covers two columns');
   assert.equal((h.match(/Set by battery level<\/label>/g) || []).length, 1, 'the ground switch one');
@@ -234,6 +236,72 @@ test('each phase has one table: the ground one ground rate, the air a log and a 
   assert.equal(f.fixed3, '0');
   assert.equal(f.logblind, undefined);
   assert.equal(f.log0, undefined);
+});
+
+test('the parked wake and GPS search sit under the ground rate, 0 or blank is the firmware default, and nonsense is refused', async () => {
+  const chips = [Object.assign({}, CS9, { firmware: 'flight', firmwareModule: 'le' })];
+  // What the board holds is what an untouched write sends back.
+  let p = await chipsats({ read: readOf(UID9, FLIGHT.firmware, block({ parkMs: 120000, parkWakes: 7 })), chips });
+  let h = p.sheet();
+  assert.match(h, /data-build="park" value="120" placeholder="600"/);
+  assert.match(h, /data-build="parkn" value="7" placeholder="6"/);
+  assert.doesNotMatch(h, /<span class="zero">firmware default/);
+  assert.match(p.words(), /Parked Every On the board Wake s 120 s GPS search wakes every 7 wakes/);
+  assert.match(p.words(), /No changes from the board/);
+  assert.ok(h.indexOf('data-build="p0s"') < h.indexOf('data-build="park"') && h.indexOf('data-build="park"') < h.indexOf('data-build="p1s"'), 'in the ground phase');
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.deepStrictEqual([p.o.flashed.parkms, p.o.flashed.parkgps], ['120000', '7']);
+
+  // 0 read stays 0, and says what it means; so does a box cleared.
+  p = await chipsats({ read: FLIGHT, chips });
+  h = p.sheet();
+  assert.match(h, /data-build="park" value="0"/);
+  assert.match(h, /<span class="zero">firmware default, 600 s<\/span>/);
+  assert.match(h, /<span class="zero">firmware default, every 6<\/span>/);
+  await p.fire('screen-chipsats', 'input', { 'data-build': 'park' }, { tagName: 'INPUT', value: '' });
+  assert.match(p.sheet(), /<span class="zero">firmware default, 600 s<\/span>/);
+  assert.match(p.words(), /No changes from the board/, 'blank is the 0 already there');
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.deepStrictEqual([p.o.flashed.parkms, p.o.flashed.parkgps], ['0', '0']);
+
+  // A change is a row in Write, the board's value struck beside the box.
+  p.o.flashed = undefined;
+  await p.fire('screen-chipsats', 'input', { 'data-build': 'park' }, { tagName: 'INPUT', value: '90' });
+  await p.fire('screen-chipsats', 'input', { 'data-build': 'parkn' }, { tagName: 'INPUT', value: '1' });
+  assert.match(p.words(), /2 changes from the board Parked wake interval 600 s \(firmware default\) → 90 s GPS search every 6 wakes \(firmware default\) → every wake/);
+  assert.deepStrictEqual(struck(p.sheet()), [['600 s (firmware default)', 2], ['every 6 wakes (firmware default)', 2]]);
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.deepStrictEqual([p.o.flashed.parkms, p.o.flashed.parkgps], ['90000', '1']);
+
+  // Outside the firmware's ranges, or half typed: the button is off and says why, nothing is sent.
+  for (const [key, value, says] of [
+    ['park', '4', /The parked wake interval has to be 5 to 3600 s, or 0 for the firmware's 600 s\./],
+    ['park', '3601', /parked wake interval has to be 5 to 3600 s/],
+    ['park', '-5', /parked wake interval has to be 5 to 3600 s/],
+    ['park', '6x', /parked wake interval has to be 5 to 3600 s/],
+    ['parkn', '1001', /The GPS search has to be every 1 to 1000 wakes, a whole number, or 0 for the firmware's 6\./],
+    ['parkn', '2.5', /GPS search has to be every 1 to 1000 wakes/],
+    ['parkn', '-1', /GPS search has to be every 1 to 1000 wakes/],
+  ]) {
+    p = await chipsats({ read: FLIGHT, chips });
+    await p.fire('screen-chipsats', 'input', { 'data-build': key }, { tagName: 'INPUT', value });
+    assert.match(p.sheet(), /data-buildembed="1"[^>]*disabled/, key + ' ' + value);
+    assert.match(p.words(), says, key + ' ' + value);
+    await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+    assert.equal(p.o.flashed, undefined, key + ' ' + value);
+  }
+  for (const [key, value] of [['park', '5'], ['park', '3600'], ['park', '5.5'], ['parkn', '1000']]) {
+    p = await chipsats({ read: FLIGHT, chips });
+    await p.fire('screen-chipsats', 'input', { 'data-build': key }, { tagName: 'INPUT', value });
+    assert.match(p.sheet(), /data-buildembed="1"(?![^>]*disabled)[^>]*>/, key + ' ' + value);
+  }
+
+  // A block from before them has none, and the write gives it the defaults.
+  p = await chipsats({ read: readOf(UID9, FLIGHT.firmware, block({ layoutVersion: 3, parkMs: null, parkWakes: null })), chips });
+  assert.match(p.sheet(), /data-build="park" value=""/);
+  assert.match(p.words(), /Parked wake interval none in this firmware → 600 s \(firmware default\)/);
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.deepStrictEqual([p.o.flashed.parkms, p.o.flashed.parkgps], ['0', '0']);
 });
 
 test('ticking the switch does not change logging until a box is edited, whatever the log box says', async () => {
@@ -354,11 +422,6 @@ test('a T-Beam is never offered as a console, and the board picks the console th
   quiet[2] = Object.assign({}, quiet[2], { serial: PROBE.serial });
   const q = await chipsats({ read: FLIGHT, boards: quiet, chips: [Object.assign({}, CS9, { firmware: 'flight', firmwareModule: 'le' })] });
   assert.match(q.sheet(), /<option value="\/dev\/ttyACM2" selected>/);
-
-  // a choice kept from another day on a port that is now a T-Beam is not this board's
-  const kept = await chipsats({ read: FLIGHT, boards, storage: { ['dg-console-' + UID9]: '/dev/ttyUSB0' },
-    chips: [Object.assign({}, CS9, { firmware: 'flight', firmwareModule: 'le' })] });
-  assert.match(kept.sheet(), /<option value="\/dev\/ttyACM3" selected>/);
 });
 
 test('a console another program holds says so', async () => {
@@ -1146,8 +1209,7 @@ test('a pull of an empty chip ends as a pulled log that says the chip is empty, 
 });
 
 const FLIGHT9 = Object.assign({}, CS9, { firmware: 'flight', firmwareModule: 'le' });
-const CONSOLE = { port: '/dev/ttyUSB0', key: 'usb-console-1', usb: '10c4:ea60', state: 'receiver', name: '' };
-const ON_CONSOLE = () => Object.assign(KEPT(), { ['dg-console-' + UID9]: CONSOLE.port });
+const CONSOLE = { port: '/dev/ttyACM0', key: 'usb-console-1', usb: '0483:3754', state: 'receiver', name: '' };
 const TBEAM = (key, id, more) => Object.assign({ key, port: '/dev/tty' + key, usb: '303a:1001', status: 'open', role: 'receiver', rxId: id, rxKind: null }, more);
 
 test('the log level and the carrier frequency start at what a build gets and go to the build', async () => {
@@ -1188,7 +1250,7 @@ test('a frequency outside 902.0 to 928.0 MHz or off the 0.1 MHz steps is refused
 });
 
 test('after a write the start line on the console is held against what was asked, and a difference is said', async () => {
-  const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9], console: true, boards: [CONSOLE], storage: ON_CONSOLE() });
+  const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9], console: true, boards: [CONSOLE], storage: KEPT() });
   await p.fire('screen-chipsats', 'change', { 'data-build': 'log' }, { tagName: 'SELECT', value: '3' });
   await p.fire('screen-chipsats', 'input', { 'data-build': 'mhz' }, { tagName: 'INPUT', value: '903.5' });
   await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
@@ -1234,4 +1296,41 @@ test('a board on another frequency than the T-Beams says so, and one press asks 
   await p.every(1000);
   assert.doesNotMatch(p.words(), /hears nothing/);
   assert.match(p.words(), /The T-Beams listen on 903\.5 MHz\./);
+});
+
+const STLINK = (port, serial, csid) => ({ port, key: serial, usb: '0483:3754', label: 'ST-Link', serial, state: 'receiver', name: '', role: 'console', csid: csid || null });
+const consolePicked = (p) => p.sheet().match(/<option value="(\/dev\/[^"]*)" selected>/)[1];
+
+// ST-Links, USB ports and hubs change all the time, so a port saved by an older page means nothing
+test('a saved console port is ignored: the console that named the board, then its probe, the talking one, the first', async () => {
+  const boards = [STLINK('/dev/ttyACM0', '000A00'), STLINK('/dev/ttyACM1', '000B00'), STLINK('/dev/ttyACM2', '000C00'),
+    STLINK('/dev/ttyACM3', PROBE.serial), STLINK('/dev/ttyACM4', '000E00', 9)];
+  const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9], console: true, boards, storage: { ['dg-console-' + UID9]: '/dev/ttyACM1' } });
+  p.say('000C00', ['I CYC 1000 c1: beat n=1']);
+  await p.every(1000);
+  assert.equal(consolePicked(p), '/dev/ttyACM4');
+  boards.pop();
+  await p.every(1000);
+  assert.equal(consolePicked(p), '/dev/ttyACM3');
+  boards.pop();
+  await p.every(1000);
+  assert.equal(consolePicked(p), '/dev/ttyACM2');
+  boards.pop();
+  await p.every(1000);
+  assert.equal(consolePicked(p), '/dev/ttyACM0');
+});
+
+test('a console chosen by hand holds while the page is open, and is not stored', async () => {
+  const boards = [STLINK('/dev/ttyACM0', '000A00'), STLINK('/dev/ttyACM1', '000B00', 9)];
+  const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9], boards });
+  await p.fire('screen-chipsats', 'change', { 'data-console': UID9 }, { tagName: 'SELECT', value: '/dev/ttyACM0', selectedIndex: 0, options: [{ text: '/dev/ttyACM0' }] });
+  await p.every(1000);
+  assert.equal(consolePicked(p), '/dev/ttyACM0');
+  assert.ok(!('dg-console-' + UID9 in p.storage));
+  const reloaded = await chipsats({ read: FLIGHT, chips: [FLIGHT9], boards, storage: p.storage });
+  assert.equal(consolePicked(reloaded), '/dev/ttyACM1');
+  // a chosen port that has since said it is a T-Beam is not this board's
+  boards[0] = Object.assign({}, boards[0], { role: 'receiver' });
+  await p.every(1000);
+  assert.equal(consolePicked(p), '/dev/ttyACM1');
 });

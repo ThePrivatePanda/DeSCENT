@@ -39,6 +39,8 @@ pub struct Request {
     pub sf: i64,
     pub dbm: i64,
     pub rates: Vec<RateRequest>,   // ground transmit, air transmit, ground log, air log
+    pub park_ms: i64,
+    pub park_wakes: i64,
 }
 
 // The numbers inside the first [ ] after a field of that name.
@@ -233,12 +235,17 @@ impl Radio {
         for (slot, rr) in r.rates.iter().enumerate() {
             rates.push(slot_trouble(slot, rr)?);
         }
+        if let Some(t) = crate::settings::park_trouble(r.park_ms, r.park_wakes) {
+            return Err(t);
+        }
         Ok(Asked {
             csid: r.csid as u8,
             sf: r.sf as u8,
             dbm: r.dbm as i8,
             transmit: [rates[0].clone(), rates[1].clone()],
             log: [rates[2].clone(), rates[3].clone()],
+            park_ms: r.park_ms as u32,
+            park_wakes: r.park_wakes as u16,
         })
     }
 }
@@ -303,10 +310,10 @@ mod tests {
     }
 
     fn asking(csid: i64, sf: i64, dbm: i64, tx_interval_ms: i64) -> Request {
-        Request { csid, sf, dbm, rates: vec![rr(60_000), rr(tx_interval_ms), flat(1000), flat(50)] }
+        Request { csid, sf, dbm, rates: vec![rr(60_000), rr(tx_interval_ms), flat(1000), flat(50)], park_ms: 0, park_wakes: 0 }
     }
     fn asked(csid: u8, sf: u8, dbm: i8, transmit: [Rate; PHASES]) -> Asked {
-        Asked { csid, sf, dbm, transmit, log: log_default() }
+        Asked { csid, sf, dbm, transmit, log: log_default(), park_ms: 0, park_wakes: 0 }
     }
 
     #[test]
@@ -429,6 +436,27 @@ mod tests {
         let mut three = asking(12, 9, 14, 1000);
         three.rates.pop();
         assert!(t.check(&three, "le").unwrap_err().contains("4 slots"));
+    }
+
+    #[test]
+    fn the_parked_values_are_0_or_inside_the_firmwares_ranges() {
+        let t = table();
+        for (ms, wakes) in [(0, 0), (5_000, 1), (3_600_000, 1000), (120_000, 0), (0, 25)] {
+            let a = t.check(&Request { park_ms: ms, park_wakes: wakes, ..asking(12, 9, 14, 1000) }, "le").unwrap();
+            assert_eq!((a.park_ms as i64, a.park_wakes as i64), (ms, wakes));
+        }
+        for (ms, wakes, says) in [
+            (4_999, 0, "parked wake interval of 4999 ms"),
+            (3_600_001, 10, "parked wake interval of 3600001 ms"),
+            (-5_000, 10, "parked wake interval of -5000 ms"),
+            (4_294_967_296, 10, "parked wake interval of 4294967296 ms"),
+            (60_000, 1001, "every 1001 parked wakes"),
+            (60_000, -1, "every -1 parked wakes"),
+            (60_000, 65_536, "every 65536 parked wakes"),
+        ] {
+            let e = t.check(&Request { park_ms: ms, park_wakes: wakes, ..asking(12, 9, 14, 1000) }, "le").unwrap_err();
+            assert!(e.contains(says), "{}", e);
+        }
     }
 
     #[test]

@@ -1024,6 +1024,7 @@
           card: !current ? null : {
             lastT: run.lastT / 1000, silent: f.state(run, t) !== 'OK',
             battery: run.latest && run.latest.valid.soc ? run.latest.values.battery : null,
+            fixT: run.fixT === null ? null : run.fixT / 1000, held: DG.stream.heldFix(run),
             rx: run.receptions.map((r) => ({ name: rxName(r.rx), rssi: r.rssi, snr: r.snr })),
           },
         });

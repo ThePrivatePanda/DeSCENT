@@ -121,9 +121,21 @@
       (lv !== undefined ? num(lv, dec) : '—') + '</span>', unit);
   }
 
-  function group(title, rows, off) {
-    return '<section class="group' + (off ? ' off' : '') + '"><h3>' + title + (off ? '<span class="kicker bad">Not valid</span>' : '') + '</h3>' +
+  // kicker, when given, says it instead of Not valid
+  function group(title, rows, off, kicker) {
+    return '<section class="group' + (off ? ' off' : '') + '"><h3>' + title + (kicker || (off ? '<span class="kicker bad">Not valid</span>' : '')) + '</h3>' +
       rows.join('') + '</section>';
+  }
+
+  // GPS with its flag clear and a held position in the packet: the last fresh fix stays the
+  // board's position, and the held one is shown beside it as old
+  function gpsGroup(u, cfg, base, replay) {
+    const rows = [field(u, cfg, 'Latitude', 'lat', 6, '°'), field(u, cfg, 'Longitude', 'lon', 6, '°'), field(u, cfg, 'Altitude MSL', 'gpsAlt', 1, 'm')];
+    const held = P.heldFix(u);
+    if (!held) return group('GPS', rows, !u.latest.valid.gps);
+    rows.push(row('Held in this packet', '<span title="Sent with the GPS flag clear">' + num(held.lat, 6) + ', ' + num(held.lon, 6) + '</span>'));
+    rows.push(row('Last fresh fix', held.fixT === null ? 'none heard' : ago(base - held.fixT) + (replay ? ' before this packet' : ' ago')));
+    return group('GPS', rows, true, '<span class="kicker off" title="No fresh fix in this packet: the board sent the position it holds">Old</span>');
   }
 
   // o: {state, t, run, runs, rx: [{name, rssi, snr}], cfg: {saturationMps2}, replay}
@@ -156,7 +168,7 @@
     const axes = (pre, dec, unit) => ['x', 'y', 'z'].map((a) => field(u, cfg, a.toUpperCase(), pre + a, dec, unit));
     const cols = [
       [group('Link', link)],
-      [group('GPS', [field(u, cfg, 'Latitude', 'lat', 6, '°'), field(u, cfg, 'Longitude', 'lon', 6, '°'), field(u, cfg, 'Altitude MSL', 'gpsAlt', 1, 'm')], !v.gps),
+      [gpsGroup(u, cfg, o.replay ? u.lastT : o.t, o.replay),
         group('Environment', [field(u, cfg, 'Temperature', 'temp', 2, '°C'), field(u, cfg, 'Pressure', 'pressure', 1, 'hPa'),
           field(u, cfg, 'Humidity', 'humidity', 1, '%'), field(u, cfg, 'Pressure altitude', 'envAlt', 1, 'm')], !v.env)],
       [group('Accelerometer', axes('a', 2, 'm/s²'), !v.accel), group('Gyroscope', axes('g', 1, 'deg/s'), !v.gyro)],

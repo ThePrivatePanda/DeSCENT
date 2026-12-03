@@ -26,8 +26,16 @@
 //           whether or not the slot follows the battery. The page writes one flag and one set of
 //           thresholds per phase to both slots, and one ground rate to both ground slots; the
 //           firmware treats the slots independently.
-//   138..158 reserved, zero
+//   138..142 parked wake interval in ms: a landed board sleeps this long between packets.
+//           0 is the firmware's compiled default (10 min), else 5 s to 1 h
+//   142..144 parked wakes per GPS search: every Nth wake looks for a fix first. 0 is the
+//           compiled default (6), else 1 to 1000
+//   144..158 reserved, zero
 //   158..160 CRC16 over 0..158, low byte first, the same way dump.rs reads a slot's
+//
+// The two parked values came later (2026-11-30) without a new layout: images from before hold
+// zeros there, which is the defaults, and a fresh build still writes zeros, so an app from
+// before them can still patch it.
 //
 // Older layouts are read forever and never written: firmware takes only its own exact layout,
 // so a block rewritten as another one would boot on compiled defaults while the read-back
@@ -60,7 +68,9 @@ pub const SLOTS: usize = 2 * PHASES;
 pub const BANDS: usize = 5;
 const RATES_AT: usize = 22;
 const RATE_BYTES: usize = 29;
-const RESERVED_AT: usize = RATES_AT + RATE_BYTES * SLOTS;
+const PARK_MS_AT: usize = RATES_AT + RATE_BYTES * SLOTS;
+const PARK_WAKES_AT: usize = PARK_MS_AT + 4;
+const RESERVED_AT: usize = PARK_WAKES_AT + 2;
 // Layouts 2 and 3 had four transmit slots; layout 3's log gaps sat after them.
 const OLD_SLOTS: usize = 4;
 const OLD_LOGS_AT: usize = 138;
@@ -113,6 +123,9 @@ pub struct Settings {
     // None on a block from before layout 3: that firmware logs at 20 Hz in the air and 1 Hz
     // on the ground.
     pub log: Option<[Rate; PHASES]>,
+    // None before layout 4: that firmware never parks. 0 is the firmware's compiled default.
+    pub park_ms: Option<u32>,
+    pub park_wakes: Option<u16>,
     pub older: Vec<OlderSlot>,
     // False means something this layout calls reserved is in use, and a writer that
     // patched the block would be overwriting it without knowing what it is.
@@ -141,6 +154,8 @@ pub struct Asked {
     pub dbm: i8,
     pub transmit: [Rate; PHASES],
     pub log: [Rate; PHASES],
+    pub park_ms: u32,
+    pub park_wakes: u16,
 }
 
 // A band as the page's row says it: above 75 %, to 50 %, to 35 %, to 20 %, below 20 %.
@@ -199,6 +214,8 @@ pub fn differences(wanted: &Settings, on_board: &Settings) -> Vec<String> {
         (wanted.sf != on_board.sf, "spreading factor"),
         (wanted.dbm != on_board.dbm, "transmit power"),
         (wanted.tx_interval_ms != on_board.tx_interval_ms && wanted.transmit.is_none(), "transmit gaps"),
+        (wanted.park_ms != on_board.park_ms, "parked wake interval"),
+        (wanted.park_wakes != on_board.park_wakes, "parked wakes per GPS search"),
     ];
     let mut out: Vec<String> = checks.iter().filter(|(off, _)| *off).map(|(_, word)| word.to_string()).collect();
     table_differences("transmit", &wanted.transmit, &on_board.transmit, &mut out);
@@ -262,6 +279,8 @@ fn decode_v1(b: &[u8]) -> Result<Found, String> {
         tx_interval_ms: u32::from_le_bytes([b[22], b[23], b[24], b[25]]),
         transmit: None,
         log: None,
+        park_ms: None,
+        park_wakes: None,
         older: Vec::new(),
         reserved_clear: b[26..V1_CRC_AT].iter().all(|v| *v == 0),
     }))
@@ -329,6 +348,18 @@ pub fn log_rate_trouble(phase: usize, r: &Rate) -> Option<String> {
     None
 }
 
+// The ranges the firmware's usable() takes for the two parked values. 0 in either is what it
+// was built with. Wider than the fields on purpose: the page's numbers come here unchecked.
+pub fn park_trouble(ms: i64, wakes: i64) -> Option<String> {
+    if ms != 0 && !(5_000..=3_600_000).contains(&ms) {
+        return Some(format!("a parked wake interval of {} ms, which has to be 0 or 5 s to 1 h", ms));
+    }
+    if !(0..=1000).contains(&wakes) {
+        return Some(format!("a GPS search every {} parked wakes, which has to be 0 or 1 to 1000", wakes));
+    }
+    None
+}
+
 // Layout 4.
 fn decode_v4(b: &[u8]) -> Result<Found, String> {
     let (csid, module, sf, dbm, set_by) = decode_head(b, LAYOUT)?;
@@ -340,6 +371,11 @@ fn decode_v4(b: &[u8]) -> Result<Found, String> {
             return Err(odd(LAYOUT, "for", t));
         }
     }
+    let park_ms = u32_at(b, PARK_MS_AT);
+    let park_wakes = u16::from_le_bytes([b[PARK_WAKES_AT], b[PARK_WAKES_AT + 1]]);
+    if let Some(t) = park_trouble(park_ms as i64, park_wakes as i64) {
+        return Err(format!("the settings block on the board has {}, so the board is running the values it was built with", t));
+    }
     Ok(Found::Block(Settings {
         layout: LAYOUT,
         csid,
@@ -350,6 +386,8 @@ fn decode_v4(b: &[u8]) -> Result<Found, String> {
         tx_interval_ms: transmit[1].fixed_ms,
         transmit: Some(transmit),
         log: Some(log),
+        park_ms: Some(park_ms),
+        park_wakes: Some(park_wakes),
         older: Vec::new(),
         reserved_clear: b[RESERVED_AT..CRC_AT].iter().all(|v| *v == 0),
     }))
@@ -400,6 +438,8 @@ fn decode_v2(b: &[u8], layout: u8) -> Result<Found, String> {
         tx_interval_ms: if layout == 3 { rates[1].fixed_ms } else { rates[2].fixed_ms },
         log: logs.map(|l| [flat_log(l[0], &rates[0]), flat_log(l[1], &rates[1])]),
         transmit: Some([rates[0].clone(), rates[1].clone()]),
+        park_ms: None,
+        park_wakes: None,
         older,
         reserved_clear,
     }))
@@ -480,6 +520,9 @@ pub fn patch(image: &[u8], at: usize, asked: &Asked) -> Result<Vec<u8>, String> 
             return Err(format!("not written: {}", t));
         }
     }
+    if let Some(t) = park_trouble(asked.park_ms as i64, asked.park_wakes as i64) {
+        return Err(format!("not written: {}", t));
+    }
     let mut out = image.to_vec();
     let b = &mut out[at..at + SIZE];
     b[16] = LAYOUT;
@@ -496,6 +539,8 @@ pub fn patch(image: &[u8], at: usize, asked: &Asked) -> Result<Vec<u8>, String> 
             r[9 + 4 * i..13 + 4 * i].copy_from_slice(&ms.to_le_bytes());
         }
     }
+    b[PARK_MS_AT..PARK_WAKES_AT].copy_from_slice(&asked.park_ms.to_le_bytes());
+    b[PARK_WAKES_AT..RESERVED_AT].copy_from_slice(&asked.park_wakes.to_le_bytes());
     b[RESERVED_AT..CRC_AT].fill(0);
     let crc = crc16(&b[..CRC_AT]);
     b[CRC_AT..].copy_from_slice(&crc.to_le_bytes());
@@ -553,7 +598,7 @@ impl Found {
         match self {
             Found::Nothing | Found::Layout(_) | Found::Damaged => String::from("null"),
             Found::Block(s) => format!(
-                "{{\"layoutVersion\":{},\"csid\":{},\"module\":\"{}\",\"sf\":{},\"dbm\":{},\"setBy\":\"{}\",\"txIntervalMs\":{},\"transmit\":{},\"log\":{},\"olderSlots\":[{}],\"reservedClear\":{}}}",
+                "{{\"layoutVersion\":{},\"csid\":{},\"module\":\"{}\",\"sf\":{},\"dbm\":{},\"setBy\":\"{}\",\"txIntervalMs\":{},\"transmit\":{},\"log\":{},\"parkMs\":{},\"parkWakes\":{},\"olderSlots\":[{}],\"reservedClear\":{}}}",
                 s.layout,
                 s.csid,
                 s.module,
@@ -563,6 +608,8 @@ impl Found {
                 s.tx_interval_ms,
                 rates_json(&s.transmit),
                 rates_json(&s.log),
+                s.park_ms.map(|v| v.to_string()).unwrap_or_else(|| String::from("null")),
+                s.park_wakes.map(|v| v.to_string()).unwrap_or_else(|| String::from("null")),
                 s.older
                     .iter()
                     .map(|o| format!(
@@ -696,8 +743,16 @@ mod tests {
 
     // The same bytes test_settings.cpp checks against the firmware's parse().
     fn golden() -> Vec<u8> {
-        include_str!("../../../fsw/V2_6_X_Tests/test/data/settings_layout4.inc")
-            .lines()
+        inc_bytes(include_str!("../../../fsw/V2_6_X_Tests/test/data/settings_layout4.inc"))
+    }
+
+    // The same block with the parked values set: 90 s, a GPS search every 5th wake.
+    fn golden_parked() -> Vec<u8> {
+        inc_bytes(include_str!("../../../fsw/V2_6_X_Tests/test/data/settings_layout4_parked.inc"))
+    }
+
+    fn inc_bytes(text: &str) -> Vec<u8> {
+        text.lines()
             .filter(|l| !l.starts_with("//"))
             .flat_map(|l| l.split(','))
             .map(str::trim)
@@ -719,6 +774,8 @@ mod tests {
                 Rate { fixed_ms: 10_000, follow: true, percent: [80, 60, 40, 20], interval_ms: [12_000, 22_000, 32_000, 42_000, 0] },
                 Rate { fixed_ms: 50, follow: false, percent: [70, 55, 30, 10], interval_ms: [50, 100, 0, 20, 5_000] },
             ],
+            park_ms: 0,
+            park_wakes: 0,
         }
     }
 
@@ -733,6 +790,7 @@ mod tests {
                 assert_eq!(s.transmit.as_ref(), Some(&wanted.transmit));
                 assert_eq!(s.log.as_ref(), Some(&wanted.log));
                 assert_eq!((s.tx_interval_ms, s.reserved_clear), (1_000, true));
+                assert_eq!((s.park_ms, s.park_wakes), (Some(0), Some(0)));
                 assert!(s.older.is_empty());
             }
             other => panic!("{:?}", other),
@@ -741,6 +799,15 @@ mod tests {
         let built = image(&[(1001, block4(255, 2, 7, 14, 1, &transmit(1000), &log()))]);
         let (at, _) = writable(&built).unwrap();
         assert_eq!(patch(&built, at, &wanted).unwrap()[at..at + SIZE], g[..]);
+
+        // The parked one: the same fields, and the two parked values, both ways.
+        let parked = golden_parked();
+        assert_eq!(parked.len(), SIZE);
+        let Found::Block(s) = find(&image(&[(1001, parked.clone())])).unwrap() else { panic!() };
+        assert_eq!((s.park_ms, s.park_wakes, s.reserved_clear), (Some(90_000), Some(5), true));
+        assert_eq!((s.csid, s.transmit.as_ref(), s.log.as_ref()), (7, Some(&wanted.transmit), Some(&wanted.log)));
+        let wanted = Asked { park_ms: 90_000, park_wakes: 5, ..wanted };
+        assert_eq!(patch(&built, at, &wanted).unwrap()[at..at + SIZE], parked[..]);
     }
 
     #[test]
@@ -763,13 +830,15 @@ mod tests {
                 tx_interval_ms: 30_000,
                 transmit: Some(tx.clone()),
                 log: Some(logs.clone()),
+                park_ms: Some(0),
+                park_wakes: Some(0),
                 older: Vec::new(),
                 reserved_clear: true,
             })
         );
         let j = found.json();
         assert!(j.starts_with("{\"layoutVersion\":4,\"csid\":7,\"module\":\"hp\",\"sf\":9,\"dbm\":-4,\"setBy\":\"tool\",\"txIntervalMs\":30000,\"transmit\":[{\"fixedMs\":300000,\"follow\":true,\"percent\":[90,60,30,5],\"intervalMs\":[5000,20000,60000,90000,200000]},{\"fixedMs\":30000,"), "{}", j);
-        assert!(j.ends_with("\"log\":[{\"fixedMs\":10000,\"follow\":false,\"percent\":[75,50,35,20],\"intervalMs\":[10000,10000,10000,10000,10000]},{\"fixedMs\":50,\"follow\":true,\"percent\":[70,40,20,10],\"intervalMs\":[50,100,200,500,1000]}],\"olderSlots\":[],\"reservedClear\":true}"), "{}", j);
+        assert!(j.ends_with("\"log\":[{\"fixedMs\":10000,\"follow\":false,\"percent\":[75,50,35,20],\"intervalMs\":[10000,10000,10000,10000,10000]},{\"fixedMs\":50,\"follow\":true,\"percent\":[70,40,20,10],\"intervalMs\":[50,100,200,500,1000]}],\"parkMs\":0,\"parkWakes\":0,\"olderSlots\":[],\"reservedClear\":true}"), "{}", j);
         assert_eq!(by_battery.words(TRANSMIT_ZERO_WORDS), "by battery: 5 s above 90 %, 20 s to 60 %, 60 s to 30 %, 90 s to 5 %, then 200 s (300 s when the gauge cannot be read)");
         assert_eq!(rate(1_000, false).words(TRANSMIT_ZERO_WORDS), "every 1 s");
         assert_eq!(rate(0, false).words(TRANSMIT_ZERO_WORDS), "back to back");
@@ -830,7 +899,7 @@ mod tests {
         assert_eq!((s.layout, s.csid, s.module, s.sf, s.dbm, s.set_by, s.tx_interval_ms, s.reserved_clear), (1, 12, "le", 9, 14, "tool", 500, true));
         assert_eq!((s.transmit.clone(), s.log.clone()), (None, None));
         assert!(found.json().starts_with("{\"layoutVersion\":1,"));
-        assert!(found.json().contains("\"txIntervalMs\":500,\"transmit\":null,\"log\":null,\"olderSlots\":[],"));
+        assert!(found.json().contains("\"txIntervalMs\":500,\"transmit\":null,\"log\":null,\"parkMs\":null,\"parkWakes\":null,\"olderSlots\":[],"));
         // Its CRC is at 30, and what follows it is whatever the image held: not read.
         let mut flipped_tail = image(&[(1001, b.clone())]);
         flipped_tail[1001 + 40] ^= 0xFF;
@@ -997,7 +1066,8 @@ mod tests {
             other => panic!("{:?}", other),
         }
         assert!(find(&image(&[(1001, sealed(b))])).unwrap().json().ends_with("\"reservedClear\":false}"));
-        // The bytes layout 3 kept log gaps in are reserved again in layout 4.
+        // Of the bytes layout 3 kept log gaps in, layout 4 has the parked values in the first six
+        // and keeps the rest reserved.
         for at in [RESERVED_AT, CRC_AT - 1] {
             let mut b = block4(7, 2, 9, -4, 2, &transmit(1000), &log());
             b[at] = 1;
@@ -1005,6 +1075,71 @@ mod tests {
             assert!(matches!(find(&image).unwrap(), Found::Block(s) if !s.reserved_clear), "{}", at);
             assert!(writable(&image).unwrap_err().contains("reserved"), "{}", at);
         }
+    }
+
+    // A block4 with the parked values set, as a tool would write them.
+    fn parked(mut b: Vec<u8>, ms: u32, wakes: u16) -> Vec<u8> {
+        b[PARK_MS_AT..PARK_MS_AT + 4].copy_from_slice(&ms.to_le_bytes());
+        b[PARK_WAKES_AT..PARK_WAKES_AT + 2].copy_from_slice(&wakes.to_le_bytes());
+        sealed(b)
+    }
+
+    #[test]
+    fn the_parked_values_are_read_written_and_held_to_the_firmwares_ranges() {
+        let plain = block4(9, 2, 7, 14, 1, &transmit(1000), &log());
+        // An image from before the parked values has zeros there: the firmware's defaults, and
+        // still a block that can be patched.
+        let before = image(&[(1001, plain.clone())]);
+        let (at, s) = writable(&before).unwrap();
+        assert_eq!((s.park_ms, s.park_wakes), (Some(0), Some(0)));
+        assert!(Found::Block(s).json().contains("\"parkMs\":0,\"parkWakes\":0,"));
+
+        // Little endian at 138 and 142, and the bytes after them still reserved and clear.
+        let b = parked(plain.clone(), 120_000, 7);
+        assert_eq!(b[138..144], [0xC0, 0xD4, 0x01, 0x00, 0x07, 0x00]);
+        let Found::Block(s) = find(&image(&[(1001, b)])).unwrap() else { panic!() };
+        assert_eq!((s.park_ms, s.park_wakes, s.reserved_clear), (Some(120_000), Some(7), true));
+        assert!(Found::Block(s).json().contains("\"parkMs\":120000,\"parkWakes\":7,"));
+
+        // A patch writes them and reads back what it wrote, the edges and 0 included.
+        for (ms, wakes) in [(5_000, 1), (3_600_000, 1000), (60_000, 10), (0, 0), (0, 3), (90_000, 0)] {
+            let after = patch(&before, at, &Asked { park_ms: ms, park_wakes: wakes, ..asked() }).unwrap();
+            assert_eq!(after[at..at + SIZE], parked(block4(12, 2, 9, 20, 2, &transmit(1000), &log()), ms, wakes)[..], "{} {}", ms, wakes);
+            let Found::Block(s) = find(&after).unwrap() else { panic!() };
+            assert_eq!((s.park_ms, s.park_wakes), (Some(ms), Some(wakes)));
+            // and a patch of that patch with zeros puts the zeros back
+            let again = patch(&after, at, &asked()).unwrap();
+            assert_eq!(again[at..at + SIZE], block4(12, 2, 9, 20, 2, &transmit(1000), &log())[..]);
+        }
+
+        // What the firmware refuses is not written, and off a board it is an error, not a value.
+        for (ms, wakes, says) in [
+            (4_999, 0, "parked wake interval of 4999 ms, which has to be 0 or 5 s to 1 h"),
+            (3_600_001, 0, "parked wake interval of 3600001 ms"),
+            (1, 10, "parked wake interval of 1 ms"),
+            (60_000, 1001, "a GPS search every 1001 parked wakes, which has to be 0 or 1 to 1000"),
+            (0, u16::MAX, "every 65535 parked wakes"),
+        ] {
+            let e = patch(&before, at, &Asked { park_ms: ms, park_wakes: wakes, ..asked() }).unwrap_err();
+            assert!(e.starts_with("not written: ") && e.contains(says), "{}", e);
+            let e = find(&image(&[(1001, parked(plain.clone(), ms, wakes))])).unwrap_err();
+            assert!(e.contains(says) && e.contains("values it was built with"), "{}", e);
+        }
+        assert!(park_trouble(-1, 0).is_some() && park_trouble(0, -1).is_some() && park_trouble(5_000_000_000, 0).is_some());
+
+        // A read-back names each one.
+        let Found::Block(wanted) = find(&image(&[(1001, parked(plain.clone(), 120_000, 7))])).unwrap() else { panic!() };
+        let mut other = wanted.clone();
+        other.park_ms = Some(0);
+        assert_eq!(differences(&wanted, &other), vec!["parked wake interval"]);
+        other = wanted.clone();
+        other.park_wakes = Some(10);
+        assert_eq!(differences(&wanted, &other), vec!["parked wakes per GPS search"]);
+
+        // Older layouts have none, and say so as null.
+        let Found::Block(s) = find(&image(&[(1001, block(3, 7, 2, 9, -4, 2, 1000))])).unwrap() else { panic!() };
+        assert_eq!((s.park_ms, s.park_wakes), (None, None));
+        assert!(Found::Block(s).json().contains("\"parkMs\":null,\"parkWakes\":null,"));
     }
 
     #[test]
@@ -1023,7 +1158,7 @@ mod tests {
     }
 
     fn asked() -> Asked {
-        Asked { csid: 12, sf: 9, dbm: 20, transmit: transmit(1000), log: log() }
+        Asked { csid: 12, sf: 9, dbm: 20, transmit: transmit(1000), log: log(), park_ms: 0, park_wakes: 0 }
     }
 
     #[test]
@@ -1052,6 +1187,8 @@ mod tests {
                     tx_interval_ms: 1000,
                     transmit: Some(transmit(1000)),
                     log: Some(log()),
+                    park_ms: Some(0),
+                    park_wakes: Some(0),
                     older: Vec::new(),
                     reserved_clear: true,
                 }),
@@ -1070,10 +1207,10 @@ mod tests {
             Rate { fixed_ms: 20, follow: true, percent: [80, 40, 20, 10], interval_ms: [0, 20, 21, u32::MAX, 3_600_000] },
             flat(u32::MAX),
         ];
-        let odd = patch(&before, at, &Asked { csid: 1, sf: 12, dbm: -9, transmit: odd_tx.clone(), log: odd_log.clone() }).unwrap();
+        let odd = patch(&before, at, &Asked { csid: 1, sf: 12, dbm: -9, transmit: odd_tx.clone(), log: odd_log.clone(), park_ms: 0, park_wakes: 0 }).unwrap();
         assert_eq!(odd[1001..1001 + SIZE], block4(1, 2, 12, -9, 2, &odd_tx, &odd_log)[..]);
         // Patching what a tool already set works the same way.
-        let again = patch(&after, at, &Asked { csid: 13, sf: 7, dbm: 14, transmit: transmit(0), log: log() }).unwrap();
+        let again = patch(&after, at, &Asked { csid: 13, sf: 7, dbm: 14, transmit: transmit(0), log: log(), park_ms: 0, park_wakes: 0 }).unwrap();
         assert_eq!(again[1001..1001 + SIZE], block4(13, 2, 7, 14, 2, &transmit(0), &log())[..]);
         // A table the firmware would refuse is not written, whichever slot it is in.
         let mut bad = asked();

@@ -270,8 +270,9 @@
         const keys = [['module', o.module], ['csid', o.csid], ['sf', o.sf], ['dbm', o.dbm], ['log', o.log], ['mhz', o.mhz]];
         // One rate per slot, ground transmit, air transmit, ground log, air log: fixed0..3 in
         // ms, follow0..3 as 0 or 1, soc0..3 the thresholds and socms0..3 the intervals, comma
-        // separated. layout says which block they are for.
-        keys.push(['layout', o.layout]);
+        // separated. parkms is the parked wake interval and parkgps the wakes per GPS search, 0
+        // for the firmware's own. layout says which block they are for.
+        keys.push(['layout', o.layout], ['parkms', o.parkms], ['parkgps', o.parkgps]);
         for (let p = 0; p < 4; p++) {
           for (const k of ['fixed', 'follow', 'soc', 'socms']) keys.push([k + p, o[k + p]]);
         }
@@ -288,6 +289,13 @@
     // sends R, the bench toggles its radio
     async benchRadio(port) {
       const j = await answered(await fetch('/api/bench/radio?' + new URLSearchParams({ port }), { method: 'POST' }));
+      if (!j.ok) throw new Error(j.error || 'the board was not told');
+      return j;
+    }
+
+    // one command line to the bench, the app adds the newline
+    async benchSend(port, line) {
+      const j = await answered(await fetch('/api/bench/send?' + new URLSearchParams({ port, line }), { method: 'POST' }));
       if (!j.ok) throw new Error(j.error || 'the board was not told');
       return j;
     }

@@ -143,24 +143,37 @@
           h.t.forEach((t, i) => { if (idx.has(t) && Number.isFinite(h[panel.rx][i])) col[idx.get(t)] = h[panel.rx][i]; });
           return col;
         });
-        return { data: [times].concat(cols), labels: keys.map((k) => this.rxLabel(k)) };
+        return { data: [times].concat(cols), missed: [], labels: keys.map((k) => this.rxLabel(k)) };
       }
       const h = unit.history;
       let start = 0;
       while (start < h.t.length && h.t[start] < t0) start++;
-      // Break the line where packets are missing (gap > 3 intervals) so a
-      // straight segment never pretends there was data.
-      const gapS = Number.isFinite(unit.intervalMs) ? 3 * unit.intervalMs / 1000 : Infinity;
+      // The line always joins, and a segment across missing packets is drawn red: `missed`
+      // holds the index each such segment ends at. A counter one on from the last missed
+      // nothing, however long it took.
+      // Otherwise a gap is missing packets when it is over 3 times the gaps around it (the
+      // median of up to 3 on whichever side is slower). The unit's interval lagged a board
+      // going to a slower rate by up to 8 packets, and redrew old gaps when it caught up.
+      // A pulled log needs the time test: its counter is the last one sent, not one per record.
+      const gap = (i) => h.t[i] - h.t[i - 1];
+      const near = (from, to) => {
+        const g = [];
+        for (let k = Math.max(from, 1); k <= Math.min(to, h.t.length - 1); k++) g.push(gap(k));
+        return g.length ? g.sort((a, b) => a - b)[(g.length - 1) >> 1] : 0;
+      };
+      const missing = (i) => {
+        if (h.counter[i] === (h.counter[i - 1] + 1) % 65536) return false;
+        const around = Math.max(near(i - 3, i - 1), near(i + 1, i + 3));
+        return around > 0 && gap(i) > 3 * around;
+      };
       const data = [[]].concat(panel.series.map(() => []));
+      const missed = [];
       for (let i = start; i < h.t.length; i++) {
-        if (i > start && h.t[i] - h.t[i - 1] > gapS) {
-          data[0].push((h.t[i] + h.t[i - 1]) / 2);
-          for (let s = 0; s < panel.series.length; s++) data[s + 1].push(null);
-        }
+        if (i > start && missing(i)) missed.push(i - start);
         data[0].push(h.t[i]);
         panel.series.forEach((s, j) => data[j + 1].push(h[s.key][i]));
       }
-      return { data, labels: panel.series.map((s, j) => ({ label: s.label, index: j })) };
+      return { data, missed, labels: panel.series.map((s, j) => ({ label: s.label, index: j })) };
     }
 
     build(panels, opt) {
@@ -209,11 +222,33 @@
           }, line(single && !panel.rx, l.index, opt.lineWidth)))),
         });
         opts.hooks = {};
-        const plot = { box, panel, readout, single };
+        const plot = { box, panel, readout, single, missed: pd.missed };
         if (single) opts.hooks.setCursor = [(u) => this.readout(plot, u.cursor.idx)];
+        const red = css('--chart-missed');
+        opts.hooks.draw = [(u) => {
+          // The segments across missed packets, again in red and dashed over the series' own line
+          const ctx = u.ctx; const { left, top, width, height } = u.bbox;
+          const x = u.data[0];
+          ctx.save();
+          ctx.beginPath(); ctx.rect(left, top, width, height); ctx.clip();
+          ctx.strokeStyle = red; ctx.lineCap = 'butt'; ctx.setLineDash([6 * uPlot.pxRatio, 4 * uPlot.pxRatio]);
+          u.series.forEach((s, j) => {
+            if (!j || !s.show) return;
+            const y = u.data[j];
+            ctx.lineWidth = s.width * uPlot.pxRatio;
+            ctx.beginPath();
+            for (const i of plot.missed) {
+              if (y[i - 1] == null || y[i] == null) continue;
+              ctx.moveTo(u.valToPos(x[i - 1], 'x', true), u.valToPos(y[i - 1], s.scale, true));
+              ctx.lineTo(u.valToPos(x[i], 'x', true), u.valToPos(y[i], s.scale, true));
+            }
+            ctx.stroke();
+          });
+          ctx.restore();
+        }];
         const lim = panel.band && opt[panel.band];
         if (lim) {
-          opts.hooks.draw = [(u) => {
+          opts.hooks.draw.push((u) => {
             // Shade beyond the saturation limit: the accelerometer is probably clipping there.
             const ctx = u.ctx; const { left, top, width, height } = u.bbox;
             ctx.save(); ctx.fillStyle = 'rgba(250,178,25,0.10)';
@@ -223,7 +258,7 @@
               if (y > top && y < top + height) ctx.fillRect(left, Math.min(y, edge), width, Math.abs(edge - y));
             }
             ctx.restore();
-          }];
+          });
         }
         plot.u = new uPlot(opts, pd.data, box);
         this.plots.push(plot);
@@ -269,6 +304,7 @@
       for (const { pd } of panels) {
         if (!pd || !pd.data[0].length) continue;
         const p = this.plots[i++];
+        p.missed = pd.missed;
         p.u.setData(pd.data);   // x and y rescale to the data
         if (p.u.cursor.idx == null) this.readout(p, null);
       }

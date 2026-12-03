@@ -63,7 +63,8 @@
     return bytes < 1e6 ? Math.round(bytes / 1000) + ' kB' : (bytes / 1e6).toFixed(1) + ' MB';
   }
 
-  // A Find card. c: {key, name, colour, why, td, spot, restart: {t, fixes} | null, station, lastT, now, battery, rx: [{name, rssi, snr}]}
+  // A Find card. c: {key, name, colour, why, td, spot, restart: {t, fixes} | null, station, lastT, now, battery, rx: [{name, rssi, snr}],
+  // fixT, held: {lat, lon} | null}; fixT is the last packet with the GPS flag set, held a position sent with it clear
   function findCardHtml(c) {
     const head = '<div class="fv-cardhead"><span class="fv-swatch" style="background:' + esc(c.colour) + '"></span><b>' + esc(c.name) + '</b>' +
       '<span class="mark ' + (c.why === 'down' ? 'good' : 'off') + '">' + (c.why === 'down' ? 'on the ground' : 'silent ' + ago(c.now - c.lastT)) + '</span></div>';
@@ -83,6 +84,10 @@
       }
     } else {
       row('Lying at', '<span class="note">no GPS fix with its flag set</span>');
+    }
+    if (c.held) {
+      row('Held fix', '<b class="fv-coords">' + coords(c.held.lat, c.held.lon) + '</b> <span class="note">in the last packet, GPS flag clear; last fresh fix ' +
+        (c.fixT ? ago(c.now - c.fixT) + ' ago' : 'not heard in this run') + '</span>');
     }
     if (c.restart) {
       row('Restarted', '<b>' + clock(c.restart.t) + '</b> <span class="note">after this, in a new run with ' +

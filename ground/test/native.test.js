@@ -25,7 +25,7 @@ test('a flash with settings puts every rate slot on the request', async () => {
   const was = globalThis.fetch;
   globalThis.fetch = async (url, init) => { calls.push({ url, init }); return { ok: true, status: 200, json: async () => ({ ok: true }) }; };
   try {
-    const o = { uid: 'u', backup: true, embedded: 'flight', csid: '9', sf: 7, dbm: 14, layout: 4 };
+    const o = { uid: 'u', backup: true, embedded: 'flight', csid: '9', sf: 7, dbm: 14, layout: 4, parkms: '90000', parkgps: '0' };
     for (let p = 0; p < 4; p++) { o['fixed' + p] = String(1000 + p); o['follow' + p] = '0'; o['soc' + p] = '75,50,35,20'; o['socms' + p] = '1,2,3,4,5'; }
     await N.NativeHub.prototype.chipFlash.call({}, o);
   } finally {
@@ -35,5 +35,6 @@ test('a flash with settings puts every rate slot on the request', async () => {
   assert.equal(q.get('layout'), '4');
   assert.deepStrictEqual([0, 1, 2, 3].map((p) => q.get('fixed' + p)), ['1000', '1001', '1002', '1003']);
   assert.equal(q.get('socms3'), '1,2,3,4,5');
+  assert.deepStrictEqual([q.get('parkms'), q.get('parkgps')], ['90000', '0'], 'a 0 is the firmware default and still sent');
   assert.equal(q.get('module'), null, 'no module on a carried image');
 });

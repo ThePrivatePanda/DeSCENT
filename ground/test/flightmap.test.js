@@ -111,3 +111,13 @@ test('a board that restarted with no fix is found by the landing before the rest
   assert.strictEqual(m.restart, null, 'the fixes are from the run transmitting now');
   assert.strictEqual(M.landing({ samples: landed.samples, firstT: 1000 }).restart, null);
 });
+
+test('a Find card shows a held fix as old, beside the place to walk to', () => {
+  const html = M.findCardHtml(Object.assign({}, CARD, { fixT: 1794159130, held: { lat: LAT + 0.001, lon: LON } }));
+  assert.match(html, /Held fix/);
+  assert.match(html, /42\.458705, -76\.384733/);
+  assert.match(html, /GPS flag clear; last fresh fix 10 min ago/);
+  assert.match(html, /href="geo:42\.457705,-76\.384733"/, 'the place to walk to is still the fresh fixes');
+  assert.match(M.findCardHtml(Object.assign({}, CARD, { fixT: null, held: { lat: LAT, lon: LON } })), /not heard in this run/);
+  assert.doesNotMatch(M.findCardHtml(Object.assign({}, CARD, { fixT: 1794159130, held: null })), /Held fix/);
+});

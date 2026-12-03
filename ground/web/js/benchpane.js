@@ -76,7 +76,7 @@
   // toLocaleTimeString builds a formatter each call, too slow for 2000 lines twice a second
   const hms = new Intl.DateTimeFormat([], { hour: 'numeric', minute: 'numeric', second: 'numeric', hour12: false });
   const clock = (t) => hms.format(t);
-  const fieldsOf = (f) => Object.keys(f || {}).map((k) => '<span class="fv"><span class="k">' + esc(k) + '</span>=' + esc(f[k]) + '</span>').join(' ');
+  const fieldsOf = (f) => Object.keys(f || {}).map((k) => '<span class="bf"><span class="k">' + esc(k) + '</span>=' + esc(f[k]) + '</span>').join(' ');
   // reset cause flags that were set
   const causeWords = (c) => (c ? Object.keys(c).filter((k) => k !== 'csr' && c[k] === '1').join(', ') || 'none set' : 'not printed');
 
