@@ -28,11 +28,69 @@ void FlightPhase::Track::closeBin()
   }
   if (!flat) {
     flat = true;
-    flatSinceMs = binIndex * kDescentBinMs;
+    flatSinceMs = binIndex * 1000;
     lowMinM = lowMaxM = binLowM;
     highMinM = highMaxM = binHighM;
   }
-  flatToMs = (binIndex + 1) * kDescentBinMs;
+  flatToMs = (binIndex + 1) * 1000;
+}
+
+// What a window measures is the second highest of the newest kSmoothOf readings, not the readings
+// themselves: one reading off either way, as board 17's jumped 34 m up or 40 m down once a second on
+// 2026-11-08, or every other one lifted by a transmit, moves it no further than its neighbour. It
+// lags a falling altitude by two readings, 400 ms on the barometer. Slots a gap skipped are emptied,
+// so a window only ever holds readings from its own time
+void FlightPhase::Track::keep(uint32_t nowMs)
+{
+  float highM = -INFINITY;
+  smoothM = -INFINITY;
+  for (uint8_t i = 1; i <= kSmoothOf; i++) {
+    const float m = histM[(next + kHistory - i) % kHistory];
+    if (m > highM) {
+      smoothM = highM;
+      highM = m;
+    } else if (m > smoothM) {
+      smoothM = m;
+    }
+  }
+  const uint32_t slot = nowMs / kDescentSlotMs;
+  if (keptSlot == UINT32_MAX || slot - keptSlot >= kSlots) {
+    for (float &m : keptM) {
+      m = NAN;
+    }
+  } else {
+    for (uint32_t s = keptSlot + 1; s <= slot; s++) {
+      keptM[s % kSlots] = NAN;
+    }
+  }
+  keptSlot = slot;
+  keptM[slot % kSlots] = fmaxf(keptM[slot % kSlots], smoothM);
+}
+
+// Height lost within windowMs: from the highest kept in it down to the newest, wherever in the window
+// the fall happened, so readings missing in between don't matter. lowSinceMs is when it came within
+// flatM of the newest: a fall that has stopped stays in the window up to windowMs, and must not hold
+// the quiet timers off that long
+float FlightPhase::Track::lostM(uint32_t nowMs, uint32_t windowMs, uint32_t *lowSinceMs) const
+{
+  const uint32_t now = nowMs / kDescentSlotMs;
+  const uint32_t span = windowMs / kDescentSlotMs;
+  if (!live(nowMs) || keptSlot == UINT32_MAX || now - keptSlot > span) {
+    return 0.0f;
+  }
+  float highM = smoothM;
+  bool low = true;
+  for (uint32_t back = 0; back <= span - (now - keptSlot) && back <= keptSlot; back++) {
+    const float m = keptM[(keptSlot - back) % kSlots];
+    if (low && m > smoothM + flatM) {
+      low = false;
+      if (lowSinceMs != nullptr) {
+        *lowSinceMs = back == 0 ? nowMs : (keptSlot - back + 1) * kDescentSlotMs;
+      }
+    }
+    highM = fmaxf(highM, m);
+  }
+  return highM - smoothM;
 }
 
 void FlightPhase::envSample(uint32_t nowMs, float altitudeM)
@@ -40,28 +98,26 @@ void FlightPhase::envSample(uint32_t nowMs, float altitudeM)
   if (!isfinite(altitudeM)) {
     return;
   }
-  const uint32_t index = nowMs / kDescentBinMs;
-  Bin &b = bins_[index % (kDescentBins + 1)];
-  if (b.index != index) {
-    b.index = index;
-    b.minM = altitudeM;
-    b.maxM = altitudeM;
-  } else {
-    b.minM = fminf(b.minM, altitudeM);
-    b.maxM = fmaxf(b.maxM, altitudeM);
-  }
   baro_.riseGainM = kRiseGainM;
   baro_.flatM = kFlatAltitudeM;
+  baro_.descentM = kDescentM;
+  baro_.descentWindowMs = kDescentWindowMs;
+  baro_.fallingM = kFallingM;
+  baro_.fallingWindowMs = kFallingWindowMs;
   sample(baro_, nowMs, altitudeM);
 }
 
-void FlightPhase::gpsSample(uint32_t nowMs, float altitudeM)
+void FlightPhase::gpsSample(uint32_t nowMs, float altitudeM, uint32_t vAccMm)
 {
-  if (!isfinite(altitudeM)) {
+  if (!isfinite(altitudeM) || vAccMm > kGpsAltitudeVaccMm) {
     return;
   }
   gps_.riseGainM = kRiseGainGpsM;
   gps_.flatM = kFlatAltitudeGpsM;
+  gps_.descentM = kDescentGpsM;
+  gps_.descentWindowMs = kDescentGpsWindowMs;
+  gps_.fallingM = kFallingGpsM;
+  gps_.fallingWindowMs = kFallingGpsWindowMs;
   sample(gps_, nowMs, altitudeM);
 }
 
@@ -73,9 +129,9 @@ void FlightPhase::sample(Track &t, uint32_t nowMs, float altitudeM)
     t.flat = false;   // back after a gap, so the flat starts again
     t.binIndex = UINT32_MAX;
     t.lowM = altitudeM;
-    t.descentFromMs = nowMs;
+    t.sinceGap = 0;
   }
-  const uint32_t bin = nowMs / kDescentBinMs;
+  const uint32_t bin = nowMs / 1000;
   if (bin != t.binIndex) {
     if (t.binIndex != UINT32_MAX) {
       t.closeBin();
@@ -96,6 +152,12 @@ void FlightPhase::sample(Track &t, uint32_t nowMs, float altitudeM)
   if (t.count < Track::kHistory) {
     t.count++;
   }
+  if (t.sinceGap < Track::kSmoothOf) {
+    t.sinceGap++;
+  }
+  if (t.sinceGap == Track::kSmoothOf) {
+    t.keep(nowMs);
+  }
 
   // the rate against the oldest reading at least kPhaseRateWindowMs back, so one noisy reading
   // moves it little. 1.6 s of history on the barometer, 8 s on GPS
@@ -107,9 +169,6 @@ void FlightPhase::sample(Track &t, uint32_t nowMs, float altitudeM)
       t.rateMps = (altitudeM - t.histM[at]) * 1000.0f / static_cast<float>(ageMs);
       break;
     }
-  }
-  if (t.rateMps > -kDescentRateMps) {
-    t.descentFromMs = nowMs;
   }
 
   if (!t.have) {
@@ -275,36 +334,15 @@ FlightPhase::Track *FlightPhase::deciding(uint32_t nowMs)
   return nullptr;
 }
 
-// The last kDescentBins whole seconds each lower than the one before by kDescentStepM, on both their
-// lowest and their highest reading. Readings offset by a transmit lift a second's highest and leave
-// its lowest, a step moves one pair of seconds only, and a second without a reading breaks the run
-bool FlightPhase::descending(uint32_t nowMs) const
+uint8_t FlightPhase::partOf(const Track &t) const
 {
-  const uint32_t now = nowMs / kDescentBinMs;
-  if (now < kDescentBins) {
-    return false;
-  }
-  const Bin *before = nullptr;
-  for (uint32_t index = now - kDescentBins; index < now; index++) {
-    const Bin &b = bins_[index % (kDescentBins + 1)];
-    if (b.index != index) {
-      return false;
-    }
-    if (before != nullptr && (b.minM > before->minM - kDescentStepM || b.maxM > before->maxM - kDescentStepM)) {
-      return false;
-    }
-    before = &b;
-  }
-  return true;
+  return &t == &baro_ ? kPartEnv : kPartGps;
 }
 
-uint8_t FlightPhase::sourcePart() const
+// No source live is flat too: the IMU's quiet decides alone then
+bool FlightPhase::flat(uint32_t nowMs) const
 {
-  switch (source_) {
-    case AltitudeSource::Barometer: return kPartEnv;
-    case AltitudeSource::Gps: return kPartGps;
-    default: return kPartNone;
-  }
+  return (!baro_.live(nowMs) || baro_.flatFor(nowMs, kLandedMs)) && (!gps_.live(nowMs) || gps_.flatFor(nowMs, kLandedMs));
 }
 
 void FlightPhase::enter(Phase next, uint32_t nowMs, uint8_t why, uint8_t part)
@@ -322,6 +360,7 @@ void FlightPhase::enter(Phase next, uint32_t nowMs, uint8_t why, uint8_t part)
   if (next == Phase::Air) {
     airWhy_ = why;
     airPart_ = part;
+    airSinceMs_ = nowMs;
     altitudeSeen_ = false;
     stillSinceMs_ = nowMs;
   } else {
@@ -339,25 +378,33 @@ void FlightPhase::settle()
 
 void FlightPhase::judge(uint32_t nowMs)
 {
-  Track *t = deciding(nowMs);
-  const bool falling = descending(nowMs);
-  if (falling) {
-    stillSinceMs_ = nowMs;
-    if (!falling_ && phase_ == Phase::Air) {
-      noteSystem(kSourcePhase, kPhaseDescent, kPartEnv, kWhyBaroDescent, 0, nowMs);
+  const Track *t = deciding(nowMs);
+  // Each altitude is judged on its own, and either one is enough to go up or to stay up: GPS falling
+  // with the barometer flat is still a fall (the user, 2026-12-05)
+  Track *const sources[] = {&baro_, &gps_};
+  for (Track *s : sources) {
+    uint32_t lowSinceMs = 0;
+    const bool falling = s->live(nowMs) && s->lostM(nowMs, s->fallingWindowMs, &lowSinceMs) >= s->fallingM;
+    if (falling) {
+      if (lowSinceMs > stillSinceMs_) {
+        stillSinceMs_ = lowSinceMs;
+      }
+      if (!s->falling && phase_ == Phase::Air) {
+        noteSystem(kSourcePhase, kPhaseDescent, partOf(*s), s == &baro_ ? kWhyBaroDescent : kWhyGpsDescent, 0, nowMs);
+      }
     }
+    s->falling = falling;
   }
-  falling_ = falling;
 
   if (phase_ != Phase::Air) {
     // The air at the slightest hint (decided 2026-11-09). A fall needs no climb: the board may have
     // been on the ground since a hover or a missed take-off, and a drop shorter than kRiseGainM never
     // climbs back past the baseline. A climb needs nothing from the IMU: with transmit readings kept
     // out the barometer can be taken at its word, and a drone climbs smoothly with its IMU often
-    // quiet (board 15's missed drop, 2026-11-08). It is judged on the last whole second's lowest. A
-    // steady descent is a fall the IMU missed, timed on the readings so a judge between two GPS
-    // seconds can't count the second still to come
+    // quiet (board 15's missed drop, 2026-11-08). It is judged on the last whole second's lowest.
+    // Height lost is a fall the IMU missed
     uint8_t why = 0;
+    uint8_t part = kPartImu;
     if (imuValid_ && spinLastMs_ - spinSinceMs_ >= kTumbleMs && nowMs - spinLastMs_ <= kSpellGapMs) {
       why = kWhyTumbling;
     } else if (imuValid_ && weightless_ && weightlessLastMs_ - weightlessSinceMs_ >= kFreeFallMs &&
@@ -365,13 +412,24 @@ void FlightPhase::judge(uint32_t nowMs)
       why = kWhyFreeFall;
     } else if (imuValid_ && movedCount_ >= kHintMoving) {
       why = kWhyMotionHint;
-    } else if (t != nullptr && t->lowM - t->baselineM >= t->riseGainM) {
-      why = kWhyClimb;
-    } else if (t != nullptr && t->lastMs - t->descentFromMs >= kDescentHeldMs) {
-      why = kWhyDescent;
+    } else {
+      for (Track *s : sources) {
+        if (!s->live(nowMs)) {
+          continue;
+        }
+        if (s->lowM - s->baselineM >= s->riseGainM) {
+          why = kWhyClimb;
+        } else if (s->lostM(nowMs, s->descentWindowMs) >= s->descentM) {
+          why = kWhyDescent;
+        }
+        if (why != 0) {
+          part = partOf(*s);
+          break;
+        }
+      }
     }
     if (why != 0) {
-      enter(Phase::Air, nowMs, why, why == kWhyClimb || why == kWhyDescent ? sourcePart() : kPartImu);
+      enter(Phase::Air, nowMs, why, part);
       return;
     }
     if (waking_ && nowMs - stillSinceMs_ >= kWakeQuietMs) {
@@ -383,8 +441,9 @@ void FlightPhase::judge(uint32_t nowMs)
     }
     // without this boot-air might never end and the chip would wrap over older flights
     if (bootAir_) {
-      const bool rest = nowMs - stillSinceMs_ >= kLandedMs && (t == nullptr || t->flatFor(nowMs, kLandedMs));
-      if (rest || nowMs >= kBootAirMaxMs) {
+      const bool rest = nowMs >= airMinMs_ && nowMs - stillSinceMs_ >= kLandedMs && flat(nowMs);
+      // the cap never cuts a configured air minimum short
+      if (rest || nowMs >= (airMinMs_ > kBootAirMaxMs ? airMinMs_ : kBootAirMaxMs)) {
         if (rest) {
           noteSystem(kSourcePhase, kPhaseBootAirEnd, kPartImu, kWhyQuiet, 0, nowMs);
         } else {
@@ -400,7 +459,7 @@ void FlightPhase::judge(uint32_t nowMs)
     // (the user, 2026-11-30). A still one does so on the reading after boot-air ends at rest. The
     // phase doesn't change, so changed() stays quiet and no packet is made due
     if (!landed_) {
-      const uint8_t why = landing(nowMs, t);
+      const uint8_t why = landing(nowMs);
       if (why != 0) {
         noteSystem(kSourcePhase, kPhaseToGround, kPartImu, kWhyPad, why, nowMs);
         landed_ = true;
@@ -413,24 +472,28 @@ void FlightPhase::judge(uint32_t nowMs)
   if (t != nullptr) {
     altitudeSeen_ = true;
   }
-  const uint8_t why = landing(nowMs, t);
+  if (nowMs - airSinceMs_ < airMinMs_) {
+    return;
+  }
+  const uint8_t why = landing(nowMs);
   if (why != 0) {
     enter(Phase::Ground, nowMs, why, kPartImu);
   }
 }
 
-// At any height: a drone's IMU is never quiet for long while it flies (decided 2026-11-16). The live
+// At any height: a drone's IMU is never quiet for long while it flies (decided 2026-11-16). Every live
 // altitude flat as well lands it at kLandedMs, and kLandedImuMs lands it whatever the altitude does:
 // on 2026-11-08 the barometer kept boards lying still from ever reading flat. With no altitude live
 // all through the air, kGroundQuietMs quiet. An IMU with no readings is quiet, dead or in a gap
-// (decided 2026-11-16): the altitude is only the backup. The pad landing is judged the same way
-uint8_t FlightPhase::landing(uint32_t nowMs, Track *t)
+// (decided 2026-11-16): the altitude is only the backup. Either source falling holds the quiet off
+// (judge). The pad landing is judged the same way
+uint8_t FlightPhase::landing(uint32_t nowMs)
 {
   const uint32_t quietMs = nowMs - stillSinceMs_;
   if (!altitudeSeen_) {
     return quietMs >= kGroundQuietMs ? kWhyQuietNoAlt : 0;
   }
-  if (quietMs >= kLandedMs && (t == nullptr || t->flatFor(nowMs, kLandedMs))) {
+  if (quietMs >= kLandedMs && flat(nowMs)) {
     return kWhyQuiet;
   }
   return quietMs >= kLandedImuMs ? kWhyQuietImu : 0;

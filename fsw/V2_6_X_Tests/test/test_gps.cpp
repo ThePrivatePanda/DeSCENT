@@ -1,5 +1,5 @@
 // GpsMaxM10s.cpp against a fake receiver on the UART: hAcc out of NAV-PVT, software standby that
-// nothing is written to after, and the wake
+// nothing is written to after, the wake, and the time of day before the date (step C1)
 //   g++ -std=gnu++17 -Wall -Wextra -Itest/mock test/test_gps.cpp ../V2_6_X_Code/src/log/Log.cpp -o /tmp/gps && /tmp/gps
 #include <cstdio>
 #include <cstring>
@@ -83,6 +83,18 @@ struct Receiver
     memcpy(&p[kNavPvtHAcc], &hAccMm, 4);
     send(kUbxClassNav, kUbxIdNavPvt, p);
   }
+
+  // no position at all, only the time of day with the validity bits given
+  void timeOnly(uint8_t valid, uint8_t hour, uint8_t minute, uint8_t second, int32_t nano)
+  {
+    std::vector<uint8_t> p(kNavPvtLength, 0);
+    p[kNavPvtValid] = valid;
+    p[kNavPvtHour] = hour;
+    p[kNavPvtMinute] = minute;
+    p[kNavPvtSecond] = second;
+    memcpy(&p[kNavPvtNano], &nano, 4);
+    send(kUbxClassNav, kUbxIdNavPvt, p);
+  }
 };
 static Receiver rx;
 
@@ -146,6 +158,23 @@ int main()
   fakeNow = 1000;
   check(gps.begin() == Status::Ok, "begin against the fake receiver");
 
+  // step C1: the time of day comes before the date and before any position
+  rx.timeOnly(kNavPvtValidTime, 12, 34, 56, 0);
+  gps.read();
+  check(!gps.timeOfDayValid(), "C1: valid time without fully resolved is not taken");
+  fakeNow += 10;
+  rx.timeOnly(kNavPvtValidTime | kNavPvtFullyResolved, 12, 34, 56, 250000000);
+  const uint32_t heardAt = fakeNow;
+  gps.read();
+  check(gps.timeOfDayValid() && gps.timeOfDayMs() == 45296250u && !gps.utcValid() && !gps.data().valid,
+        "C1: valid time and fully resolved give the time of day (12:34:56.250), with no date and no fix");
+  check(gps.timeOfDayUptimeMs() <= fakeNow && gps.timeOfDayUptimeMs() >= heardAt,
+        "C1: the time of day carries the uptime its frame arrived at");
+  rx.timeOnly(kNavPvtValidTime | kNavPvtFullyResolved, 0, 0, 0, -2000000);
+  gps.read();
+  check(gps.timeOfDayValid() && gps.timeOfDayMs() == 86399998u,
+        "C1: a negative fraction at midnight wraps to the end of the day before");
+
   rx.pvt(7500);
   check(gps.read() == Status::Ok && gps.data().valid && gps.data().horizontalAccuracyMm == 7500,
         "hAcc from NAV-PVT offset 40, mm");
@@ -160,7 +189,7 @@ int main()
   check(sent.size() == sizeof want && memcmp(sent.data(), want, sizeof want) == 0,
         "standby: one UBX-RXM-PMREQ, duration 0, backup and force, woken by UART RX");
   check(rx.pmreqs == 1 && rx.asleep, "the receiver is in standby");
-  check(!gps.data().valid && !gps.utcValid(), "standby: position and time invalid");
+  check(!gps.data().valid && !gps.utcValid() && !gps.timeOfDayValid(), "standby: position and time invalid");
 
   const size_t asleepAt = rx.written.size();
   runFor(gps, 60000, false);

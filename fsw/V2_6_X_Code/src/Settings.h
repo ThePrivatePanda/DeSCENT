@@ -5,7 +5,8 @@
 
 // The things that differ between one board and the next: which board it is, which radio module is
 // on it, the spreading factor and transmit power it should use, how often it transmits and logs,
-// whether those follow the battery, and how often it wakes and looks for a fix once parked. They were compile-time constants, which meant a per-board image per
+// whether those follow the battery, how long it stays in the air and looks for a fix after landing,
+// and how often and how long it looks for one once parked. They were compile-time constants, which meant a per-board image per
 // board, and the dashboard has no compiler.
 //
 // So the image carries a 160-byte block at a fixed place, holding those values and a CRC. A tool
@@ -34,8 +35,9 @@ constexpr uint8_t kMagic[16] = {
 // reserved. Layout 4 (2026-10-31) makes the log a rate like transmit: ground and air transmit, then
 // ground and air log, and the bytes that held the log gaps are reserved again. The parked wake
 // interval and GPS search (2026-11-30) went into the first six of those without a new layout: a block
-// written before reads 0 there, which is the compiled default. A reader has to take the layout byte
-// first and only then knows where the CRC is: layout 1 had it at byte 30
+// written before reads 0 there, which is the compiled default. The air minimum and the landed and
+// parked fix windows (2026-12-05) went into the next eight the same way. A reader has to take the
+// layout byte first and only then knows where the CRC is: layout 1 had it at byte 30
 constexpr uint8_t kLayoutVersion = 4;
 
 constexpr size_t kPhases = 2;                 // ground, air, as in app/Phase.h
@@ -52,8 +54,8 @@ constexpr size_t kOffDbm         = 20;
 constexpr size_t kOffSetBy       = 21;
 // Four rates, 29 bytes each: a fixed gap in ms (uint32), then whether the gap follows the battery
 // instead (0/1), four thresholds in percent (falling, each 1 to 99) and five gaps in ms (uint32), one
-// per band. The fixed gap is what a rate uses when it does not follow the battery, and what it uses
-// while the gauge cannot be read when it does. Each slot stands alone: the dashboard writes the same
+// per band. This firmware uses the fixed gap only and ignores the battery bytes (app/Battery.h,
+// 2026-12-05), which are still checked and kept so the layout stays 4. Each slot stands alone: the dashboard writes the same
 // flag and thresholds to a phase's transmit and log slots, and one ground rate to both ground slots;
 // this firmware does not care.
 // Transmit: 0 sends back to back. Air log: 0 is a record per IMU reading (every 50 ms). Ground log:
@@ -69,11 +71,24 @@ constexpr size_t kRateInterval   = 9;
 // kParkedFixEveryDefault), and the build writes 0
 constexpr size_t kOffParkedWake  = 138;
 constexpr size_t kOffParkedFix   = 142;
-constexpr size_t kOffReserved    = 144;  // zero to the CRC
+// Four times in seconds (uint16), 0 the compiled default as above: the air minimum (config.h
+// kAirMinMs), landed the time for a first good fix (kFixFirstMs) and from it for the rest
+// (kFixMoreMs), and how long a parked GPS search lasts (kParkedFixMs). The build writes 0
+constexpr size_t kOffAirMin      = 144;
+constexpr size_t kOffFixFirst    = 146;
+constexpr size_t kOffFixMore     = 148;
+constexpr size_t kOffParkedFixTime = 150;
+constexpr size_t kOffReserved    = 152;  // zero to the CRC
 constexpr uint32_t kLogMinMs     = 20;
 constexpr uint32_t kParkedWakeMinMs = 5000;      // over the 2 s jitter either way, and a wake's own length
 constexpr uint32_t kParkedWakeMaxMs = 3600000;
 constexpr uint16_t kParkedFixEveryMax = 1000;
+// Only nonsense is refused: an hour in the air before it may land, or an hour looking for a fix on
+// the ground, is already a board that flies or sits with its GPS on far longer than any drop needs.
+// A parked search over 30 min would hold the GPS on through three default wakes
+constexpr uint16_t kAirMinMaxS   = 3600;
+constexpr uint16_t kFixWindowMaxS = 3600;
+constexpr uint16_t kParkedFixMaxS = 1800;
 constexpr size_t kOffCrc         = 158;  // uint16 over bytes 0 to 157, low byte first
 
 constexpr uint8_t kModuleLe = 1;
@@ -102,6 +117,10 @@ struct Settings
   Rate     log[kPhases];        // ground, air
   uint32_t parkedWakeMs;        // 0 is the default, as in the block
   uint16_t parkedFixEvery;
+  uint16_t airMinS;             // and these four in seconds
+  uint16_t fixFirstS;
+  uint16_t fixMoreS;
+  uint16_t parkedFixS;
 };
 
 enum class Source : uint8_t
@@ -142,5 +161,12 @@ bool usable(const Settings& settings, const char** whyNot);
 // The parked wake interval and GPS search in force, 0 read as the compiled default
 uint32_t parkedWakeMs(const Settings& settings);
 uint16_t parkedFixEvery(const Settings& settings);
+
+// The air minimum, the two landed fix windows and the parked search in force, in ms, 0 read as the
+// compiled default
+uint32_t airMinMs(const Settings& settings);
+uint32_t fixFirstMs(const Settings& settings);
+uint32_t fixMoreMs(const Settings& settings);
+uint32_t parkedFixMs(const Settings& settings);
 
 }  // namespace ChipSatSettings

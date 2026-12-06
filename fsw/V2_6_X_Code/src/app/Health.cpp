@@ -158,10 +158,11 @@ Seen Health::judgeGauge(uint32_t nowMs) const
   return nowMs - readsSinceMs_ <= kGaugeStaleMs ? Seen::Unknown : Seen::Bad;
 }
 
-// any NAV-PVT counts, fix or not. No fix must never reset the receiver, and in standby it says nothing
+// any NAV-PVT counts, fix or not. No fix must never reset the receiver, and in standby it says nothing:
+// the controller put it there (Critical in the air), so it isn't judged
 Seen Health::judgeGps(uint32_t nowMs) const
 {
-  if (!awake_) {
+  if (!awake_ || gpsPart_.inStandby()) {
     return Seen::Unknown;
   }
   if (gpsPart_.pvtSeen() && nowMs - gpsPart_.lastPvtMs() <= kGpsSilentMs) {

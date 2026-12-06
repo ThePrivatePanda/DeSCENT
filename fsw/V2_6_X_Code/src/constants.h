@@ -32,10 +32,17 @@ constexpr uint8_t kGaugeAddress = 0x36;
 constexpr uint8_t kGaugeRegVcell = 0x02;   // cell voltage, 78.125 uV per count
 constexpr uint8_t kGaugeRegSoc = 0x04;
 constexpr uint8_t kGaugeRegVersion = 0x08;
+constexpr uint8_t kGaugeRegHibrt = 0x0A;   // hibernate thresholds, 0x0000 never hibernates
+constexpr uint8_t kGaugeRegConfig = 0x0C;
+constexpr uint8_t kGaugeRegValrt = 0x14;   // high byte the low alert, low byte the high one, 20 mV per count
 constexpr uint8_t kGaugeRegStatus = 0x1A;
 constexpr uint16_t kGaugeVersionMask = 0xFFF0;
 constexpr uint16_t kGaugeVersionValue = 0x0010;
 constexpr uint8_t kGaugeStatusResetIndicator = 0x01;   // high byte, set once after a real power-up
+constexpr uint8_t kGaugeStatusVoltageLow = 0x04;       // high byte, VCELL went under VALRT's low alert; stays until cleared
+constexpr uint16_t kGaugeConfigAlert = 0x0020;         // ALRT, set with any STATUS alert; stays until cleared
+// Bit positions from Adafruit MAX1704X 1.0.3 (Adafruit_MAX1704X.h, isActiveAlert), the vendor
+// datasheet could not be fetched to check them on 2026-12-05
 
 // BME280 registers
 constexpr uint8_t kEnvRegCalib1 = 0x88;     // 26 bytes, temperature and pressure constants plus H1
@@ -182,6 +189,7 @@ constexpr uint8_t kNavPvtLon = 24;
 constexpr uint8_t kNavPvtLat = 28;
 constexpr uint8_t kNavPvtHeightMsl = 36;
 constexpr uint8_t kNavPvtHAcc = 40;     // uint32, the receiver's horizontal accuracy estimate, mm
+constexpr uint8_t kNavPvtVAcc = 44;     // uint32, vertical, mm. As SparkFun's u-blox GNSS library reads it (extractLong(msg, 44))
 constexpr uint8_t kNavPvtFlags3 = 78;
 constexpr uint16_t kNavPvtInvalidLlh = 0x0001;   // bit 0 of flags3
 constexpr uint8_t kNavPvtGnssFixOk = 0x01;   // bit 0 of flags, the fix is within the DOP and accuracy masks
@@ -280,6 +288,19 @@ constexpr PaSettings paSettingsHighPower(int8_t dbm)
        : dbm == 17 ? PaSettings{22, 0x02, 0x03, 0x00, 0x01}
                    : PaSettings{22, 0x02, 0x02, 0x00, 0x01};   // +14 dBm
 }
+
+// The low power packet (config.h kLowPowerDbm): the module's lowest row above, SetTxParams turned
+// down by as many dB as the power asked for is under that row's output. Assumes the output follows
+// SetTxParams dB for dB under a row, which the datasheet doesn't promise; not measured
+constexpr PaSettings paSettingsLowest(bool highPower, int8_t dbm)
+{
+  return highPower ? PaSettings{static_cast<int8_t>(22 - (14 - dbm)), 0x02, 0x02, 0x00, 0x01}
+                   : PaSettings{static_cast<int8_t>(13 - (10 - dbm)), 0x01, 0x00, 0x01, 0x01};
+}
+// SetTxParams' range for each PA, as setOutputPower checks it
+static_assert(paSettingsLowest(true, ChipSatConfig::kLowPowerDbm).txParamsDbm >= -9 &&
+              paSettingsLowest(false, ChipSatConfig::kLowPowerDbm).txParamsDbm >= -17 &&
+              ChipSatConfig::kLowPowerDbm <= 10, "kLowPowerDbm is outside what the lowest rows can be turned down to");
 
 #if CHIPSAT_RADIO_MODULE == CHIPSAT_RADIO_MODULE_LE
 constexpr const char *kRadioModuleName = "le";

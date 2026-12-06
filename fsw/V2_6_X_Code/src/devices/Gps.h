@@ -40,6 +40,12 @@ public:
   uint32_t utcEpoch() const { return utcEpoch_; }      // seconds since 1970
   int32_t utcNano() const { return utcNano_; }         // the fraction of that second
   uint32_t utcAccNs() const { return utcAccNs_; }      // the receiver's own error estimate
+
+  // The UTC time of day on its own, which the receiver has before it knows the date and before any
+  // position: all that anything repeating within a day needs. Milliseconds since midnight
+  bool timeOfDayValid() const { return timeOfDayValid_; }
+  uint32_t timeOfDayMs() const { return timeOfDayMs_; }
+  uint32_t timeOfDayUptimeMs() const { return timeOfDayUptimeMs_; }   // when its frame started arriving
   uint8_t utcBits() const { return utcBits_; }         // its validity bits, kept as they came
   uint32_t utcUptimeMs() const { return utcUptimeMs_; }
   bool invalidLlh() const { return invalidLlh_; }
@@ -55,6 +61,7 @@ public:
   // UBX-RXM-PMREQ: software standby until a byte on its RX. From then on nothing is written to it,
   // read() only listens, until wake(). Positions and time go invalid
   void standby();
+  bool inStandby() const { return standby_; }
   // A byte to wake it, then one setting until it is acked, then all of them. Ok once it answered,
   // and back to normal either way
   ChipSatPlatform::Status wake();
@@ -96,6 +103,9 @@ private:
   uint32_t utcAccNs_ = 0;
   uint8_t utcBits_ = 0;
   uint32_t utcUptimeMs_ = 0;
+  bool timeOfDayValid_ = false;
+  uint32_t timeOfDayMs_ = 0;
+  uint32_t timeOfDayUptimeMs_ = 0;
   uint8_t fixType_ = 0;
   bool fixOk_ = false;
   uint8_t satellites_ = 0;

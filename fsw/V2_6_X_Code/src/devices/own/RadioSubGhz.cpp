@@ -36,9 +36,14 @@ static const ChipSatSettings::Settings& radioSettings()
   return ChipSatSettings::active();
 }
 
+static bool lowPowerAsked = false;   // Radio::setLowPower, kept here for activePa
+
 static PaSettings activePa()
 {
   const ChipSatSettings::Settings& s = radioSettings();
+  if (lowPowerAsked) {
+    return paSettingsLowest(s.module == ChipSatSettings::kModuleHp, kLowPowerDbm);
+  }
   return s.module == ChipSatSettings::kModuleHp ? paSettingsHighPower(s.targetDbm)
                                                 : paSettingsLowPower(s.targetDbm);
 }
@@ -362,6 +367,13 @@ Status Radio::applyPaConfig()
   command(status, "power", RADIO_SET_TXPARAMS, txParams, sizeof txParams);
   lastCode_ = status == Status::Ok ? 0 : lastError;
   return status;
+}
+
+Status Radio::setLowPower(bool low)
+{
+  lowPower_ = low;
+  lowPowerAsked = low;
+  return applyPaConfig();
 }
 
 Status Radio::startTransmit(const uint8_t *data, size_t length)

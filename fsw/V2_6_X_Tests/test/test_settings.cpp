@@ -176,10 +176,12 @@ int main()
   sign(block);
   check(run(block, &got, &why) == Parse::kGood, "1 to 19 ms is still fine for transmit: it never was refused");
 
-  // The bytes layout 3 kept log gaps in hold the parked fields from 138 and are reserved from 144
+  // The bytes layout 3 kept log gaps in hold the parked fields from 138, the four times from 144, and
+  // are reserved from 152
   build(block, 9, kModuleLe, 12, 15);
-  check(kOffParkedWake == 138 && kOffParkedFix == 142 && block[kOffReserved] == 0 && block[kOffCrc - 1] == 0 &&
-        kOffReserved + 14 == kOffCrc, "the parked fields at 138 and 142, 144 to 157 reserved zero");
+  check(kOffParkedWake == 138 && kOffParkedFix == 142 && kOffAirMin == 144 && kOffFixFirst == 146 && kOffFixMore == 148 &&
+        kOffParkedFixTime == 150 && block[kOffReserved] == 0 && block[kOffCrc - 1] == 0 && kOffReserved + 6 == kOffCrc,
+        "the parked fields at 138 and 142, the times at 144 to 151, 152 to 157 reserved zero");
   check(run(block, &got, &why) == Parse::kGood && got.parkedWakeMs == 0 && got.parkedFixEvery == 0 &&
         parkedWakeMs(got) == ChipSatConfig::kParkedWakeMsDefault && parkedFixEvery(got) == ChipSatConfig::kParkedFixEveryDefault,
         "parked fields 0, as every block written before them: the compiled defaults, 10 min and every 6th wake");
@@ -208,6 +210,32 @@ int main()
   }
   check(true, "a parked wake under 5 s or over 1 h is refused, and a GPS search every more than 1000 wakes; 0 is the default");
 
+  // The four times, each a uint16 of seconds where a block written before them holds 0
+  build(block, 9, kModuleLe, 12, 15);
+  check(run(block, &got, &why) == Parse::kGood && got.airMinS == 0 && got.fixFirstS == 0 && got.fixMoreS == 0 &&
+        got.parkedFixS == 0 && airMinMs(got) == ChipSatConfig::kAirMinMs && fixFirstMs(got) == ChipSatConfig::kFixFirstMs &&
+        fixMoreMs(got) == ChipSatConfig::kFixMoreMs && parkedFixMs(got) == ChipSatConfig::kParkedFixMs,
+        "the times 0, as every block written before them: the compiled defaults, 3, 5, 5 and 2 min");
+  const size_t timeAt[4] = {kOffAirMin, kOffFixFirst, kOffFixMore, kOffParkedFixTime};
+  const uint16_t timeMax[4] = {3600, 3600, 3600, 1800};
+  auto timed = [&](size_t which, uint16_t s) {
+    build(block, 9, kModuleLe, 12, 15);
+    block[timeAt[which]] = s & 0xFF;
+    block[timeAt[which] + 1] = s >> 8;
+    sign(block);
+    return run(block, &got, &why);
+  };
+  check(timed(0, 60) == Parse::kGood && airMinMs(got) == 60000 && fixFirstMs(got) == ChipSatConfig::kFixFirstMs &&
+        timed(1, 1) == Parse::kGood && fixFirstMs(got) == 1000 && airMinMs(got) == ChipSatConfig::kAirMinMs &&
+        timed(2, 900) == Parse::kGood && fixMoreMs(got) == 900000 && timed(3, 30) == Parse::kGood && parkedFixMs(got) == 30000,
+        "each time is read as written, in seconds, and leaves the others at their defaults");
+  bool limits = true;
+  for (size_t w = 0; w < 4; w++) {
+    limits = limits && timed(w, timeMax[w]) == Parse::kGood && timed(w, timeMax[w] + 1) == Parse::kRejected && why != nullptr &&
+             timed(w, 0xFFFF) == Parse::kRejected;
+  }
+  check(limits, "an air minimum or a landed fix window up to 1 h and a parked search up to 30 min are taken, a second more refused");
+
   // the same block settings.rs reads, offsets copied by hand between the two
   static const uint8_t golden[kBlockBytes] = {
 #include "data/settings_layout4.inc"
@@ -235,6 +263,14 @@ int main()
   };
   check(run(goldenParked, &got, &why) == Parse::kGood && got.parkedWakeMs == 90000 && got.parkedFixEvery == 5 &&
         got.transmit[0].socIntervalMs[4] == 51000, "golden with the parked fields: a wake every 90 s, a GPS search every 5th");
+  check(got.airMinS == 0 && got.fixFirstS == 0 && got.fixMoreS == 0 && got.parkedFixS == 0, "golden with the parked fields: times 0");
+
+  static const uint8_t goldenTimes[kBlockBytes] = {
+#include "data/settings_layout4_times.inc"
+  };
+  check(run(goldenTimes, &got, &why) == Parse::kGood && got.parkedWakeMs == 90000 && got.parkedFixEvery == 5 &&
+        got.airMinS == 60 && got.fixFirstS == 240 && got.fixMoreS == 420 && got.parkedFixS == 90,
+        "golden with the times: air 60 s, fixes 240 s then 420 s, a parked search of 90 s");
 
   build(block, 0, kModuleLe, 12, 15);
   check(run(block, &got, &why) == Parse::kRejected, "board id 0 is refused");

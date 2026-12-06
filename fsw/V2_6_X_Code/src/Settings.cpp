@@ -93,7 +93,8 @@ constexpr BlockBytes buildBlock()
     putRate(out.b + kOffRates + kRateBytes * p, defaultTransmit(p));
     putRate(out.b + kOffRates + kRateBytes * (kPhases + p), defaultLog(p));
   }
-  // the parked fields stay 0, the defaults, so a ground app that wants 138 to 157 clear can still write it
+  // the parked fields and the times stay 0, the defaults, so a ground app that wants 138 to 157 clear
+  // can still write it
   const uint16_t crc = calculateCRC16(out.b, kOffCrc);
   out.b[kOffCrc] = crc & 0xFF;
   out.b[kOffCrc + 1] = (crc >> 8) & 0xFF;
@@ -120,6 +121,10 @@ Settings compiledDefaults()
   }
   out.parkedWakeMs = 0;
   out.parkedFixEvery = 0;
+  out.airMinS = 0;
+  out.fixFirstS = 0;
+  out.fixMoreS = 0;
+  out.parkedFixS = 0;
   return out;
 }
 
@@ -199,6 +204,18 @@ bool usable(const Settings& settings, const char** whyNot)
     *whyNot = "a GPS search every 1 to 1000 parked wakes";
     return false;
   }
+  if (settings.airMinS > kAirMinMaxS) {
+    *whyNot = "an air minimum over 1 h";
+    return false;
+  }
+  if (settings.fixFirstS > kFixWindowMaxS || settings.fixMoreS > kFixWindowMaxS) {
+    *whyNot = "a landed fix window over 1 h";
+    return false;
+  }
+  if (settings.parkedFixS > kParkedFixMaxS) {
+    *whyNot = "a parked GPS search over 30 min";
+    return false;
+  }
   *whyNot = nullptr;
   return true;
 }
@@ -214,6 +231,36 @@ uint32_t parkedWakeMs(const Settings& settings)
 uint16_t parkedFixEvery(const Settings& settings)
 {
   return settings.parkedFixEvery != 0 ? settings.parkedFixEvery : kParkedFixEveryDefault;
+}
+
+static uint32_t secondsOr(uint16_t s, uint32_t defaultMs)
+{
+  return s != 0 ? s * 1000UL : defaultMs;
+}
+
+uint32_t airMinMs(const Settings& settings)
+{
+  return secondsOr(settings.airMinS, kAirMinMs);
+}
+
+uint32_t fixFirstMs(const Settings& settings)
+{
+  return secondsOr(settings.fixFirstS, kFixFirstMs);
+}
+
+uint32_t fixMoreMs(const Settings& settings)
+{
+  return secondsOr(settings.fixMoreS, kFixMoreMs);
+}
+
+uint32_t parkedFixMs(const Settings& settings)
+{
+  return secondsOr(settings.parkedFixS, kParkedFixMs);
+}
+
+static uint16_t get16(const uint8_t* at)
+{
+  return static_cast<uint16_t>(at[0] | at[1] << 8);
 }
 
 Parse parse(const uint8_t block[kBlockBytes], Settings* out, const char** whyNot)
@@ -253,7 +300,11 @@ Parse parse(const uint8_t block[kBlockBytes], Settings* out, const char** whyNot
     }
   }
   wanted.parkedWakeMs = get32(block + kOffParkedWake);
-  wanted.parkedFixEvery = static_cast<uint16_t>(block[kOffParkedFix] | block[kOffParkedFix + 1] << 8);
+  wanted.parkedFixEvery = get16(block + kOffParkedFix);
+  wanted.airMinS = get16(block + kOffAirMin);
+  wanted.fixFirstS = get16(block + kOffFixFirst);
+  wanted.fixMoreS = get16(block + kOffFixMore);
+  wanted.parkedFixS = get16(block + kOffParkedFixTime);
 
   if (!usable(wanted, whyNot)) {
     return Parse::kRejected;

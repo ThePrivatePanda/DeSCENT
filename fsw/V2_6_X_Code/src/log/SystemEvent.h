@@ -19,6 +19,7 @@ constexpr uint8_t kSourceBus = 2;      // platform/I2cWatch.cpp
 constexpr uint8_t kSourcePhase = 3;    // Phase.cpp, and FlightController for asleep and awake
 constexpr uint8_t kSourceRadio = 4;    // FlightController::transmit
 constexpr uint8_t kSourceFlash = 5;    // FlashLog.cpp
+constexpr uint8_t kSourceBattery = 6;  // FlightController, the battery band (app/Battery.h)
 
 // part: what it happened to, 0 when nothing in particular
 constexpr uint8_t kPartNone = 0;
@@ -71,7 +72,7 @@ constexpr uint8_t kWhyClearSclHeld = 3;   // SCL never came up, clocking can't h
 // what, phase. part is what decided: the IMU, or the altitude source (env or GPS). detail 0 unless it says
 constexpr uint8_t kPhaseToAir = 1;
 constexpr uint8_t kPhaseToGround = 2;     // reason kWhyPad when it was the ground already: landed without a flight
-constexpr uint8_t kPhaseDescent = 3;       // the barometer started falling in the air, which holds it there
+constexpr uint8_t kPhaseDescent = 3;       // an altitude started falling in the air, which holds it there. part env, reason kWhyBaroDescent; part GPS, kWhyGpsDescent
 constexpr uint8_t kPhaseBootAirEnd = 4;    // the log and transmit gap go from boot-air to the ground's, the phase doesn't move
 constexpr uint8_t kPhaseImuFast = 5;       // the IMU to 20 Hz on the ground. reason kWhyMoving, or kWhyTilted or kWhyMoved out of asleep
 constexpr uint8_t kPhaseImuSlow = 6;       // back to 1 Hz on the ground without going up. reason kWhyQuiet
@@ -91,13 +92,14 @@ constexpr uint8_t kWhyGoodFix = 10;        // the best of the good fixes found h
 constexpr uint8_t kWhyQuietImu = 11;       // no moving reading for kLandedImuMs (1 min), whatever the altitude says
 constexpr uint8_t kWhyTumbling = 12;       // kTumbleRadPerSec held kTumbleMs
 constexpr uint8_t kWhyFreeFall = 13;       // the felt acceleration under kFreeFallMps2 for kFreeFallMs
-constexpr uint8_t kWhyClimb = 14;          // a climb of kRiseGainM (kRiseGainGpsM) on the live altitude
+constexpr uint8_t kWhyClimb = 14;          // a climb of kRiseGainM (kRiseGainGpsM) on the altitude in part, either is enough
 constexpr uint8_t kWhyMotionHint = 15;     // kHintMoving moving readings in kMotionWindowMs
 constexpr uint8_t kWhyTilted = 16;         // asleep, gravity more than kAsleepTiltRad from where it lay
-constexpr uint8_t kWhyDescent = 17;        // the live altitude down kDescentRateMps for kDescentHeldMs, the IMU quiet or not
+constexpr uint8_t kWhyDescent = 17;        // the altitude in part lost kDescentM within kDescentWindowMs (kDescentGpsM within kDescentGpsWindowMs on GPS), the IMU quiet or not
 constexpr uint8_t kWhyPad = 18;            // on the ground since boot-air ended, never flown, at rest by a landing's rules. detail: that rule's kWhy
 constexpr uint8_t kWhyNoFix = 19;          // parked with no good fix in kFixFirstMs, holding no position
 constexpr uint8_t kWhyMoved = 20;          // asleep, the IMU's stability detector said it left stable (kWakeOnMotion)
+constexpr uint8_t kWhyGpsDescent = 21;     // GPS altitude lost kFallingGpsM within kFallingGpsWindowMs
 
 // what, radio. detail is the radio's last code (int16, sign extended) unless it says otherwise
 constexpr uint8_t kRadioTxFail = 1;      // reason: kWhyStartRefused or kWhyFinishFailed
@@ -113,6 +115,17 @@ constexpr uint8_t kWhySetupFailed = 2;
 constexpr uint8_t kFlashWriteFail = 1;    // reason: ChipSatPlatform::Status as a number. detail: index of the next record
 constexpr uint8_t kFlashEraseStuck = 2;   // past kFlashEraseTimeoutMs. detail: sector
 constexpr uint8_t kFlashStopped = 3;      // logging over for this boot. detail: records on the chip
+
+// what, battery: the band it went to, the same numbers as app/Battery.h. part kPartGauge. detail: the
+// cell voltage that decided it in mV, 0 with none
+constexpr uint8_t kBatteryNominal = 1;
+constexpr uint8_t kBatteryLow = 2;
+constexpr uint8_t kBatteryCritical = 3;
+// reason, battery
+constexpr uint8_t kWhyStart = 1;        // the start's reading, every boot
+constexpr uint8_t kWhyNoGauge = 2;      // a start with no reading in kGaugeStartMaxMs, Low
+constexpr uint8_t kWhyDiedUnderLoad = 3;   // a start with STATUS.VL set, one band under its reading's
+constexpr uint8_t kWhyVolts = 4;        // a quiet reading crossed a line
 
 struct SystemEvent
 {

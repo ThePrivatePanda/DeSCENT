@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cmath>
+#include <functional>
 #include <vector>
 #include "Phase.h"
 #include "log/SystemEvent.h"
@@ -63,6 +64,8 @@ struct Sim
   float felt = NAN;   // what the IMU feels, gravity in. NAN: no orientation
   float yaw = NAN;      // the orientation, a turn about one axis, rad, plus yawRate a second. NAN: none
   float yawRate = 0.0f;
+  uint32_t gpsVaccMm = 5000;   // the receiver's vertical accuracy estimate on every GPS reading
+  std::function<float(uint32_t)> gpsAlt = nullptr;   // GPS on its own altitude, else the barometer's plus 40 m
 
   ChipSatSensors::Quaternionf orientation() const
   {
@@ -102,7 +105,8 @@ struct Sim
         nextEnv = now + 200;
       }
       if (gps && now >= nextGps) {
-        f.gpsSample(now, alt(now) + 40.0f);   // sea level differs from the barometer's: only differences count
+        // sea level differs from the barometer's: only differences count
+        f.gpsSample(now, gpsAlt ? gpsAlt(now) : alt(now) + 40.0f, gpsVaccMm);
         nextGps = now + 1000;
       }
       sawAir = sawAir || f.phase() == Phase::Air;
@@ -130,7 +134,9 @@ static void onTheBarometer()
     s.run(24000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
     expect(f, Phase::Air, "put down 29 s: still the air");
     s.run(2000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
-    expect(f, Phase::Ground, "put down 30 s: the ground");
+    expect(f, Phase::Air, "put down 30 s, a minute after it went up: still the air, 3 min not up");
+    s.run(115000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    expect(f, Phase::Ground, "the ground 3 min after it went up");
     f.changed();
     s.run(3000000, [](uint32_t t) { return 120.0f + 6.0f * sinf(t / 300000.0f); }, 0.05f, 0.0f);   // weather over 50 min
     expect(f, Phase::Ground, "an hour mounted, with the weather drifting");
@@ -156,7 +162,7 @@ static void onTheBarometer()
     check(f.aboveGroundM() > 20.0f && f.aboveGroundM() < 30.0f, "the height above the ground reads");
 
     // hover at 300 m, the drone's vibration all the while, no release: still the air
-    s.run(120000, [](uint32_t t) { return 300.0f + 3.0f * sinf(t / 900.0f); }, 5.0f, 1.0f);
+    s.run(150000, [](uint32_t t) { return 300.0f + 3.0f * sinf(t / 900.0f); }, 5.0f, 1.0f);
     expect(f, Phase::Air, "hovering on the drone is still the air");
 
     // a quadcopter holding dead still at 300 m, which a real drone's IMU never gives (see highUp
@@ -169,7 +175,7 @@ static void onTheBarometer()
     expect(f, Phase::Air, "and the drone moving again is the air at once");
 
     // the release and the fall: nothing changes, it is still in the air
-    s.run(60000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
+    s.run(130000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
     const uint32_t rel = s.now;
     s.run(20000, [rel](uint32_t t) { return 300.0f - 10.0f * (t - rel) / 1000.0f; }, 9.0f, 8.0f);
     expect(f, Phase::Air, "falling at 10 m/s is the same phase as flying: in the air");
@@ -186,8 +192,8 @@ static void onTheBarometer()
     // picked up and carried back: the air, and the ground again 30 s after it is put down
     s.run(1500, [](uint32_t t) { return 100.0f + 1.5f * sinf(t / 500.0f); }, 4.0f, 2.0f);
     expect(f, Phase::Air, "carried after landing: the air within a second and a half");
-    s.run(60000, [](uint32_t t) { return 100.0f + 1.5f * sinf(t / 500.0f); }, 4.0f, 2.0f);
-    expect(f, Phase::Air, "carried a minute: still the air");
+    s.run(160000, [](uint32_t t) { return 100.0f + 1.5f * sinf(t / 500.0f); }, 4.0f, 2.0f);
+    expect(f, Phase::Air, "carried 2 min 40 s: still the air");
     s.run(31000, [](uint32_t) { return 100.0f; }, 0.3f, 0.02f);
     expect(f, Phase::Ground, "put down, the ground 30 s later");
   }
@@ -204,7 +210,7 @@ static void onTheBarometer()
     expect(f, Phase::Ground, "12 m up with the IMU missing: not yet");
     s.run(31000, [t0](uint32_t t) { return 120.0f + 3.0f * (t - t0) / 1000.0f; }, 0.0f, 0.0f, false);
     expect(f, Phase::Air, "15 m up is the air, the IMU missing or not");
-    s.run(20000, [](uint32_t) { return 300.0f; }, 0.0f, 0.0f, false);
+    s.run(100000, [](uint32_t) { return 300.0f; }, 0.0f, 0.0f, false);
     const uint32_t r = s.now;
     s.run(20000, [r](uint32_t t) { return 300.0f - 10.0f * (t - r) / 1000.0f; }, 0.0f, 0.0f, false);
     s.run(25000, [](uint32_t) { return 90.0f; }, 0.0f, 0.0f, false);
@@ -221,6 +227,7 @@ static void onTheBarometer()
     const uint32_t t0 = s.now;
     s.run(10000, [t0](uint32_t t) { return 120.0f + 3.0f * (t - t0) / 1000.0f; }, 5.0f, 1.0f);
     expect(f, Phase::Air, "up");
+    s.run(150000, [](uint32_t) { return 150.0f; }, 5.0f, 1.0f);   // a hover, so 3 min are up by the landing
     const uint32_t t1 = s.now;
     s.run(15000, [t1](uint32_t t) { return 150.0f - 2.0f * (t - t1) / 1000.0f; }, 5.0f, 1.0f);
     expect(f, Phase::Air, "a drone descending at 2 m/s is still in the air");
@@ -251,7 +258,7 @@ static void onGps()
     expect(f, Phase::Ground, "a smooth climb on GPS, the IMU quiet: 21 m is not yet the air");
     s.run(9000, [t0](uint32_t t) { return 120.0f + 3.0f * (t - t0) / 1000.0f; }, 0.1f, 0.01f);
     expect(f, Phase::Air, "48 m is: GPS's 30 m");
-    s.run(60000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
+    s.run(140000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
     const uint32_t r = s.now;
     s.run(20000, [r](uint32_t t) { return 300.0f - 10.0f * (t - r) / 1000.0f; }, 9.0f, 8.0f);
     s.run(35000, [](uint32_t t) { return 100.0f + 3.0f * sinf(t / 2000.0f); }, 0.8f, 0.1f);   // GPS wanders 6 m lying still
@@ -269,7 +276,7 @@ static void onGps()
     expect(f, Phase::Air, "up on the barometer");
     check(f.altitudeSource() == AltitudeSource::Barometer, "the barometer first while it is live");
     s.baro = false;
-    s.run(120000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);   // hover, barometer gone
+    s.run(150000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);   // hover, barometer gone
     expect(f, Phase::Air, "a hover with the barometer gone is still in the air");
     check(f.altitudeSource() == AltitudeSource::Gps, "GPS took over");
     const uint32_t r = s.now;
@@ -320,6 +327,7 @@ static void highUp()
     s.run(30000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
     const uint32_t t0 = s.now;
     s.run(60000, [t0](uint32_t t) { return 120.0f + 3.0f * (t - t0) / 1000.0f; }, 5.0f, 1.0f);   // to 300 m
+    s.run(90000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
     const uint32_t t1 = s.now;
     s.run(20000, [t1](uint32_t t) { return 300.0f - 2.5f * (t - t1) / 1000.0f; }, 5.0f, 1.0f);   // down to 250 m
     expect(f, Phase::Air, "up and down to a roof");
@@ -336,7 +344,7 @@ static void highUp()
     expect(f, Phase::Air, "and a take-off from the roof is the air again");
   }
 
-  // Driven 60 m up a hill in two minutes on a bumpy road: the barometer climbs and the IMU moves a
+  // Driven 90 m up a hill in three minutes on a bumpy road: the barometer climbs and the IMU moves a
   // third of the time, which is a climb with movement, so the air at 15 m. A known cost of taking a
   // smooth drone climb: the ground 30 s after the last bump
   {
@@ -344,12 +352,12 @@ static void highUp()
     Sim s{f, 0};
     s.run(60000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
     const uint32_t t0 = s.now;
-    s.runImu(120000, [t0](uint32_t t) { return 120.0f + 0.5f * (t - t0) / 1000.0f; },
+    s.runImu(180000, [t0](uint32_t t) { return 120.0f + 0.5f * (t - t0) / 1000.0f; },
              [](uint32_t t) { return (t / 1000) % 3 == 0 ? 3.0f : 1.0f; }, 0.2f);
-    check(s.sawAir, "driven 60 m up a hill: the air on the way");
-    s.run(27000, [](uint32_t) { return 180.0f; }, 0.3f, 0.02f);   // parked, the last bump 2 s before
+    check(s.sawAir, "driven 90 m up a hill: the air on the way");
+    s.run(27000, [](uint32_t) { return 210.0f; }, 0.3f, 0.02f);   // parked, the last bump 2 s before
     expect(f, Phase::Air, "parked 27 s: not yet the ground");
-    s.run(2000, [](uint32_t) { return 180.0f; }, 0.3f, 0.02f);
+    s.run(2000, [](uint32_t) { return 210.0f; }, 0.3f, 0.02f);
     expect(f, Phase::Ground, "parked 29 s, 31 s after the last bump: the ground");
   }
 
@@ -367,23 +375,23 @@ static void highUp()
   }
 
   // With the IMU dead no reading is quiet, and the quiet runs from take-off: high up it is the ground
-  // as anywhere, and a climb past the minute is the ground at the minute and the air again 15 m on
+  // as anywhere, and a climb past 3 min is the ground at 3 min and the air again 15 m on
   {
     FlightPhase f;
     Sim s{f, 0};
     s.run(30000, [](uint32_t) { return 120.0f; }, 0.0f, 0.0f, false);
     const uint32_t t0 = s.now;
-    s.run(60000, [t0](uint32_t t) { return 120.0f + 3.0f * (t - t0) / 1000.0f; }, 0.0f, 0.0f, false);
-    expect(f, Phase::Air, "no IMU, climbed 180 m: the air");
-    s.run(31000, [](uint32_t) { return 290.0f; }, 0.0f, 0.0f, false);
+    s.run(160000, [t0](uint32_t t) { return 120.0f + 3.0f * (t - t0) / 1000.0f; }, 0.0f, 0.0f, false);
+    expect(f, Phase::Air, "no IMU, climbed 480 m: the air");
+    s.run(31000, [](uint32_t) { return 600.0f; }, 0.0f, 0.0f, false);
     expect(f, Phase::Ground, "no IMU, at rest high up 31 s: the ground");
     const uint32_t t1 = s.now;
-    auto climb = [t1](uint32_t t) { return 290.0f + 3.0f * (t - t1) / 1000.0f; };
+    auto climb = [t1](uint32_t t) { return 600.0f + 3.0f * (t - t1) / 1000.0f; };
     s.run(8000, climb, 0.0f, 0.0f, false);
     expect(f, Phase::Air, "no IMU, climbing off the roof: the air at 15 m");
     s.sawGround = false;
-    s.run(112000, climb, 0.0f, 0.0f, false);
-    check(s.sawGround && f.phase() == Phase::Air, "no IMU, a 2 min climb: the ground at the minute, then the air again");
+    s.run(232000, climb, 0.0f, 0.0f, false);
+    check(s.sawGround && f.phase() == Phase::Air, "no IMU, a 4 min climb: the ground at 3 min, then the air again");
   }
 }
 
@@ -433,6 +441,7 @@ static void flatFall()
       const uint32_t t0 = s.now;
       s.run(20000, [=](uint32_t t) { return 100.0f + (top - 100.0f) * (t - t0) / 20000.0f + ((t / 200) % 2 ? off : 0.0f); },
             5.0f, 1.0f);   // carried up
+      s.run(100000, [=](uint32_t t) { return top + ((t / 200) % 2 ? off : 0.0f); }, 5.0f, 1.0f);   // held up there
       const uint32_t rel = s.now;
       s.sawGround = false;
       s.run(60000, [=](uint32_t t) { return top - rate * (t - rel) / 1000.0f + ((t / 200) % 2 ? off : 0.0f); }, 0.3f, 0.02f);
@@ -457,6 +466,7 @@ static void flatFall()
     s.run(30000, [](uint32_t) { return 100.0f; }, 0.1f, 0.01f);
     const uint32_t t0 = s.now;
     s.run(60000, [t0](uint32_t t) { return 100.0f + 5.0f * (t - t0) / 1000.0f; }, 5.0f, 1.0f);
+    s.run(120000, [](uint32_t) { return 400.0f; }, 5.0f, 1.0f);
     const uint32_t still = s.now;
     auto alt = [offset, still](uint32_t t) {
       return offset ? 400.0f + ((t / 200) % 2 ? 46.0f : 0.0f) : (t < still + 10000 ? 400.0f : 354.0f);
@@ -487,7 +497,7 @@ static void noAltitude()
     s.run(30000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
     s.baro = false;
     s.run(5000, [](uint32_t) { return 0.0f; }, 0.1f, 0.01f);
-    s.run(20000, [](uint32_t) { return 0.0f; }, 5.0f, 1.0f);
+    s.run(150000, [](uint32_t) { return 0.0f; }, 5.0f, 1.0f);
     expect(f, Phase::Air, "no altitude: a running drone is the air");
     if (comesBack) {
       s.baro = true;
@@ -504,7 +514,8 @@ static void noAltitude()
   }
 }
 
-// Handled with the barometer live and flat: the air at the hint, the ground 30 s after it stops
+// Handled with the barometer live and flat: the air at the hint, the ground 30 s after it stops once
+// it has been handled 3 min
 static void handling()
 {
   FlightPhase f;
@@ -514,7 +525,7 @@ static void handling()
   expect(f, Phase::Ground, "handled 0.9 s: not yet");
   s.run(100, [](uint32_t) { return 120.0f; }, 4.0f, 2.0f);
   expect(f, Phase::Air, "handled 1 s: the air");
-  s.run(15000, [](uint32_t) { return 120.0f; }, 4.0f, 2.0f);
+  s.run(160000, [](uint32_t) { return 120.0f; }, 4.0f, 2.0f);
   s.run(29000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
   expect(f, Phase::Air, "put down 29 s: still the air");
   s.run(2000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
@@ -555,6 +566,7 @@ static void imuGaps()
     s.run(30000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
     const uint32_t t0 = s.now;
     s.run(60000, [t0](uint32_t t) { return 120.0f + 3.0f * (t - t0) / 1000.0f; }, 5.0f, 1.0f);
+    s.run(120000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
     for (int i = 0; i < 7; i++) {
       s.run(2800, [](uint32_t) { return 300.0f; }, 0.3f, 0.02f);
       s.run(1200, [](uint32_t) { return 300.0f; }, 0.0f, 0.0f, false);
@@ -575,6 +587,7 @@ static void imuDead()
     s.run(30000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
     const uint32_t t0 = s.now;
     s.run(60000, [t0](uint32_t t) { return 120.0f + 3.0f * (t - t0) / 1000.0f; }, 5.0f, 1.0f);
+    s.run(60000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
     s.run(20000, [](uint32_t) { return 300.0f; }, 0.0f, 0.0f, false);
     expect(f, Phase::Air, "the IMU gone 20 s at the top: still the air");
     const uint32_t r = s.now;
@@ -591,6 +604,7 @@ static void imuDead()
     s.run(30000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
     const uint32_t t0 = s.now;
     s.run(60000, [t0](uint32_t t) { return 120.0f + 3.0f * (t - t0) / 1000.0f; }, 5.0f, 1.0f);
+    s.run(120000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
     auto jumpy = [](uint32_t t) { return 300.0f + ((t / 1000) % 2 ? 4.0f : 0.0f); };
     s.run(58000, jumpy, 0.0f, 0.0f, false);
     expect(f, Phase::Air, "IMU dead, the barometer 4 m apart every other second, 58 s: not yet the ground");
@@ -642,7 +656,7 @@ static void recorded()
       lastAccel = accel;
       lastGyro = gyro;
       if (withGps && fix) {
-        f.gpsSample(ms, alt);
+        f.gpsSample(ms, alt, 0);   // the record has no vAcc
       }
       if (f.changed()) {
         if (f.phase() == Phase::Air && airs < 4) {
@@ -787,16 +801,16 @@ static void bootAir()
     Sim s{f, 0};
     check(f.logsAir() && f.phase() == Phase::Ground, "boot: the log in the air, the phase on the ground");
     bool ground = true;
-    for (int i = 0; i < 25; i++) {
+    for (int i = 0; i < 179; i++) {
       s.run(1000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
       ground = ground && f.phase() == Phase::Ground;
     }
-    check(f.logsAir() && ground, "boot, 25 s still: the log still in the air, the phase on the ground");
-    check(!f.logChanged(), "boot, 25 s still: the log has not changed");
-    s.run(6000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
-    check(!f.logsAir(), "boot, 30 s still: the log is on the ground");
-    check(f.logChanged() && !f.logChanged(), "boot, 30 s still: the log change is reported once");
-    check(f.phase() == Phase::Ground && !f.changed(), "boot, 30 s still: the phase stayed on the ground throughout, no phase change to report");
+    check(f.logsAir() && ground, "boot, 2 min 59 s still: the log still in the air, the phase on the ground");
+    check(!f.logChanged(), "boot, 2 min 59 s still: the log has not changed");
+    s.run(2000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    check(!f.logsAir(), "boot, 3 min still: the log is on the ground");
+    check(f.logChanged() && !f.logChanged(), "boot, 3 min still: the log change is reported once");
+    check(f.phase() == Phase::Ground && !f.changed(), "boot, 3 min still: the phase stayed on the ground throughout, no phase change to report");
     s.run(600000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
     check(!f.logsAir() && f.phase() == Phase::Ground, "boot, ten minutes still: both on the ground");
   }
@@ -810,7 +824,9 @@ static void bootAir()
     }
     check(f.logsAir() && f.phase() == Phase::Air && f.changed(), "boot, handled 5 s in 10 for two minutes: the air for the phase and the log");
     s.run(31000, [](uint32_t) { return 120.0f; }, 0.2f, 0.02f);
-    check(!f.logsAir() && f.phase() == Phase::Ground, "boot, handled then put down 30 s: the log on the ground");
+    check(f.logsAir() && f.phase() == Phase::Air, "boot, handled then put down 30 s, 2.5 min after it went up: still the air");
+    s.run(30000, [](uint32_t) { return 120.0f; }, 0.2f, 0.02f);
+    check(!f.logsAir() && f.phase() == Phase::Ground, "boot, handled then put down: the log on the ground 3 min after it went up");
   }
 
   // a real take-off
@@ -825,7 +841,7 @@ static void bootAir()
     check(f.phase() == Phase::Air && f.logsAir(), "boot, 7 s: the air for the phase and the log");
     check(f.changed() && !f.logChanged(), "boot, climbed: the phase change reported, the log never left the air");
     // and lands
-    s.run(60000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
+    s.run(150000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
     const uint32_t r = s.now;
     s.run(20000, [r](uint32_t t) { return 300.0f - 10.0f * (t - r) / 1000.0f; }, 9.0f, 8.0f);
     s.run(31000, [](uint32_t) { return 100.0f; }, 0.8f, 0.1f);
@@ -847,7 +863,9 @@ static void bootAir()
     s.run(25000, [](uint32_t) { return 100.0f; }, 0.8f, 0.1f);
     check(f.logsAir(), "reset mid-fall: the impact and 25 s after it still logged as the air");
     s.run(6000, [](uint32_t) { return 100.0f; }, 0.8f, 0.1f);
-    check(!f.logsAir() && f.phase() == Phase::Ground && f.logChanged(), "reset mid-fall: 30 s at rest is the ground for the log");
+    check(f.logsAir(), "reset mid-fall: 30 s at rest, a minute after it went up: still the air, 3 min not up");
+    s.run(130000, [](uint32_t) { return 100.0f; }, 0.8f, 0.1f);
+    check(!f.logsAir() && f.phase() == Phase::Ground && f.logChanged(), "reset mid-fall: the ground for the log 3 min after it went up");
   }
 
   // reset mid-fall, not tumbling: the barometer's descent is the air, and holds it until it stops
@@ -860,7 +878,9 @@ static void bootAir()
     s.run(29000, [](uint32_t) { return 100.0f; }, 0.5f, 0.05f);
     check(f.logsAir(), "reset in a flat fall: 29 s after it stops, still logged as the air");
     s.run(4000, [](uint32_t) { return 100.0f; }, 0.5f, 0.05f);
-    check(!f.logsAir() && f.phase() == Phase::Ground, "reset in a flat fall: the log on the ground 30 s after it stops");
+    check(f.logsAir(), "reset in a flat fall: 33 s after it stops, 71 s after it went up: still the air, 3 min not up");
+    s.run(110000, [](uint32_t) { return 100.0f; }, 0.5f, 0.05f);
+    check(!f.logsAir() && f.phase() == Phase::Ground, "reset in a flat fall: the log on the ground 3 min after it went up");
   }
 
   // no altitude source
@@ -868,25 +888,25 @@ static void bootAir()
     FlightPhase f;
     Sim s{f, 0};
     s.baro = false;
-    s.run(25000, [](uint32_t) { return 0.0f; }, 0.1f, 0.01f);
-    check(f.logsAir(), "blind boot, 25 s still: still logged as the air");
-    s.run(6000, [](uint32_t) { return 0.0f; }, 0.1f, 0.01f);
-    check(!f.logsAir() && f.phase() == Phase::Ground, "blind boot, 30 s still: the log on the ground");
+    s.run(179000, [](uint32_t) { return 0.0f; }, 0.1f, 0.01f);
+    check(f.logsAir(), "blind boot, 2 min 59 s still: still logged as the air");
+    s.run(2000, [](uint32_t) { return 0.0f; }, 0.1f, 0.01f);
+    check(!f.logsAir() && f.phase() == Phase::Ground, "blind boot, 3 min still: the log on the ground");
   }
 
-  // IMU dead, barometer only: no reading is quiet, so the barometer flat 30 s ends it
+  // IMU dead, barometer only: no reading is quiet, so the barometer flat ends it at 3 min
   {
     FlightPhase f;
     Sim s{f, 0};
-    s.run(29000, [](uint32_t) { return 120.0f; }, 0.0f, 0.0f, false);
-    check(f.logsAir(), "boot without an IMU, 29 s still: still logged as the air");
-    s.run(3000, [](uint32_t) { return 120.0f; }, 0.0f, 0.0f, false);
-    check(!f.logsAir(), "boot without an IMU, 30 s still and flat: the log on the ground");
+    s.run(179000, [](uint32_t) { return 120.0f; }, 0.0f, 0.0f, false);
+    check(f.logsAir(), "boot without an IMU, 2 min 59 s still: still logged as the air");
+    s.run(2000, [](uint32_t) { return 120.0f; }, 0.0f, 0.0f, false);
+    check(!f.logsAir(), "boot without an IMU, 3 min still and flat: the log on the ground");
   }
 }
 
 // Boot-air ends at kBootAirMaxMs whatever the sensors say: a quiet IMU and a barometer 4 m apart every
-// other second, never flat. With no IMU and no altitude nothing moves, so 30 s ends it
+// other second, never flat. With no IMU and no altitude nothing moves, so 3 min ends it
 static void bootAirTimeout()
 {
   {
@@ -902,13 +922,13 @@ static void bootAirTimeout()
     FlightPhase f;
     Sim s{f, 0};
     s.baro = false;
-    s.run(29000, [](uint32_t) { return 0.0f; }, 0.0f, 0.0f, false);
-    check(f.logsAir() && !f.logChanged(), "no IMU, no altitude, 29 s: still logged as the air");
+    s.run(179000, [](uint32_t) { return 0.0f; }, 0.0f, 0.0f, false);
+    check(f.logsAir() && !f.logChanged(), "no IMU, no altitude, 2 min 59 s: still logged as the air");
     s.run(1100, [](uint32_t) { return 0.0f; }, 0.0f, 0.0f, false);
-    check(!f.logsAir() && f.logChanged() && f.phase() == Phase::Ground && !f.changed(), "no IMU, no altitude, 30 s: logged as the ground, the phase unchanged");
+    check(!f.logsAir() && f.logChanged() && f.phase() == Phase::Ground && !f.changed(), "no IMU, no altitude, 3 min: logged as the ground, the phase unchanged");
     s.run(30000, [](uint32_t) { return 0.0f; }, 0.0f, 0.0f, false);
     check(!f.logsAir(), "and stays the ground");
-    // the barometer comes back at 1:00 and the drone climbs at 1:30
+    // the barometer comes back at 3:30 and the drone climbs at 4:00
     s.baro = true;
     s.run(30000, [](uint32_t) { return 120.0f; }, 0.0f, 0.0f, false);
     check(!f.logsAir() && f.phase() == Phase::Ground, "barometer back, still: ground");
@@ -925,21 +945,21 @@ static void bootAirFlat()
   {
     FlightPhase f;
     Sim s{f, 0};
-    s.run(90000, [](uint32_t t) { return 500.0f - 2.0f * t / 1000.0f; }, 0.3f, 0.02f);
-    check(f.logsAir(), "boot in a 2 m/s fall, quiet: still logged as the air after 90 s");
-    s.run(29000, [](uint32_t) { return 320.0f; }, 0.3f, 0.02f);
+    s.run(170000, [](uint32_t t) { return 500.0f - 2.0f * t / 1000.0f; }, 0.3f, 0.02f);
+    check(f.logsAir(), "boot in a 2 m/s fall, quiet: still logged as the air after 170 s");
+    s.run(29000, [](uint32_t) { return 160.0f; }, 0.3f, 0.02f);
     check(f.logsAir(), "boot, down and 29 s flat: still the air");
-    s.run(3000, [](uint32_t) { return 320.0f; }, 0.3f, 0.02f);
+    s.run(3000, [](uint32_t) { return 160.0f; }, 0.3f, 0.02f);
     check(!f.logsAir(), "boot, down and 30 s flat: the log on the ground");
   }
   {
     FlightPhase f;
     Sim s{f, 0};
     auto alternating = [](uint32_t t) { return 340.0f + ((t / 200) % 2 ? 46.0f : 0.0f); };
-    s.run(29000, alternating, 0.1f, 0.01f);
-    check(f.logsAir(), "boot on a desk, the offset every other reading: 29 s is still the air");
+    s.run(179000, alternating, 0.1f, 0.01f);
+    check(f.logsAir(), "boot on a desk, the offset every other reading: 2 min 59 s is still the air");
     s.run(3000, alternating, 0.1f, 0.01f);
-    check(!f.logsAir(), "and 31 s is the ground: the offset reads as flat");
+    check(!f.logsAir(), "and 3 min is the ground: the offset reads as flat");
   }
 }
 
@@ -955,7 +975,7 @@ static void waking()
   Sim s{f, 0};
   s.paced = true;
   check(f.imuFast(), "boot-air: the IMU at 20 Hz");
-  s.run(40000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+  s.run(190000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
   check(!f.logsAir() && !f.imuFast(), "boot-air over at rest: the IMU at 1 Hz");
   s.run(20000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
   check(!f.imuFast(), "20 s more quiet at 1 Hz: still 1 Hz");
@@ -1018,13 +1038,15 @@ static void takeOff()
   }
 }
 
-// Up to 300 m and down again, quiet from the release: where it stops and how flat decides
+// Up to 300 m and down again, quiet from the release: where it stops and how flat decides. The
+// drone hovers 2 min first, so the 3 min minimum is up before any of it
 static void landingRules()
 {
   auto flown = [](Sim &s) {
     s.run(60000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
     const uint32_t t0 = s.now;
     s.run(60000, [t0](uint32_t t) { return 120.0f + 3.0f * (t - t0) / 1000.0f; }, 5.0f, 1.0f);
+    s.run(120000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
   };
   {
     FlightPhase f;
@@ -1064,18 +1086,17 @@ static void landingRules()
     flown(s);
     const uint32_t r = s.now;
     s.sawGround = false;
-    s.run(59000, [r](uint32_t t) { return 300.0f - 3.0f * (t - r) / 1000.0f; }, 0.3f, 0.02f);
-    check(f.phase() == Phase::Air && !s.sawGround, "a steady 3 m/s fall, not tumbling, below the descent's 5 m/s: the air for 59 s");
-    s.run(2000, [r](uint32_t t) { return 300.0f - 3.0f * (t - r) / 1000.0f; }, 0.3f, 0.02f);
-    expect(f, Phase::Ground, "and the ground at a minute: too slow for the descent to hold, a known limit");
+    s.run(59000, [r](uint32_t t) { return 300.0f - 1.0f * (t - r) / 1000.0f; }, 0.3f, 0.02f);
+    check(f.phase() == Phase::Air && !s.sawGround, "a steady 1 m/s fall, not tumbling, below falling's 1.5 m/s: the air for 59 s");
+    s.run(2000, [r](uint32_t t) { return 300.0f - 1.0f * (t - r) / 1000.0f; }, 0.3f, 0.02f);
+    expect(f, Phase::Ground, "and the ground at a minute: too slow for falling to hold, a known limit");
   }
   {
     FlightPhase f;
     check(!f.landed(), "boot: not landed");
     Sim s{f, 0};
-    while (f.logsAir() && s.now < 40000) {
-      s.run(50, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
-    }
+    s.run(180000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    f.imuSample(s.now, 0.1f, 0.01f, NAN, {0.0f, 0.0f, 0.0f, 0.0f});   // the reading at 3 min, alone
     check(!f.logsAir() && !f.landed(), "boot-air ending is not a landing by itself");
     s.run(1000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
     check(f.landed() && f.phase() == Phase::Ground, "lying still on after it is, the pad landing (padLanding)");
@@ -1104,9 +1125,9 @@ static void padLanding()
     FlightPhase f;
     Sim s{f, 0};
     s.paced = true;
-    s.run(31000, at, 0.1f, 0.01f);
+    s.run(181000, at, 0.1f, 0.01f);
     check(f.landed() && f.phase() == Phase::Ground && !f.changed() && !f.logsAir(),
-          "still from boot: landed as boot-air ends at rest, the phase the ground, nothing made due");
+          "still from boot: landed as boot-air ends at rest at 3 min, the phase the ground, nothing made due");
     check(padRule() == kWhyQuiet, "said as toground pad, the detail quiet: 30 s still and flat");
   }
   {
@@ -1140,21 +1161,22 @@ static void padLanding()
     Sim s{f, 0};
     s.paced = true;
     s.baro = false;
-    s.run(170000, at, 0.1f, 0.01f);
-    check(!f.logsAir() && !f.landed(), "no altitude at all: boot-air over at 30 s, not landed at 170 s");
-    s.run(11000, at, 0.1f, 0.01f);
-    check(f.landed() && padRule() == kWhyQuietNoAlt, "landed at 3 min, as a flight with no altitude would be");
+    s.run(179000, at, 0.1f, 0.01f);
+    check(f.logsAir() && !f.landed(), "no altitude at all: boot-air and not landed at 2 min 59 s");
+    s.run(3000, at, 0.1f, 0.01f);
+    check(!f.logsAir() && f.landed() && padRule() == kWhyQuietNoAlt,
+          "boot-air over at 3 min and landed on the next reading, as a flight with no altitude would be");
   }
   {
     seen.clear();
     FlightPhase f;
     Sim s{f, 0};
     s.paced = true;
-    s.run(60000, at, 0.1f, 0.01f);
+    s.run(200000, at, 0.1f, 0.01f);
     s.run(5000, [](uint32_t) { return 150.0f; }, 0.1f, 0.01f);
     check(f.phase() == Phase::Air && !f.landed(), "pad-landed, then carried 30 m up: the air, landed cleared");
     seen.clear();
-    s.run(40000, [](uint32_t) { return 150.0f; }, 0.1f, 0.01f);
+    s.run(180000, [](uint32_t) { return 150.0f; }, 0.1f, 0.01f);
     bool flown = false;
     for (const SystemEvent &e : seen) {
       flown = flown || (e.what == kPhaseToGround && e.reason == kWhyQuiet);
@@ -1207,6 +1229,7 @@ static void stillJumpyBarometer()
   s.run(60000, [](uint32_t) { return 555.0f; }, 0.1f, 0.01f);
   const uint32_t t0 = s.now;
   s.run(30000, [t0](uint32_t t) { return 555.0f + 3.0f * (t - t0) / 1000.0f; }, 5.0f, 1.0f);
+  s.run(120000, [](uint32_t) { return 645.0f; }, 5.0f, 1.0f);
   const uint32_t r = s.now;
   s.run(9000, [r](uint32_t t) { return 645.0f - 10.0f * (t - r) / 1000.0f; }, 9.0f, 8.0f);
   expect(f, Phase::Air, "up and dropped");
@@ -1259,7 +1282,7 @@ static void falls()
     FlightPhase f;
     Sim s{f, 0};
     s.paced = true;
-    s.run(60000, pad, 0.1f, 0.01f);
+    s.run(200000, pad, 0.1f, 0.01f);
     s.run(50, pad, 4.0f, 1.0f);
     s.run(5000, pad, 0.1f, 0.01f);
     check(f.imuFast() && f.phase() == Phase::Ground && !f.logsAir(), "on the ground, the IMU at 20 Hz after a knock");
@@ -1288,7 +1311,7 @@ static void falls()
     FlightPhase f;
     Sim s{f, 0};
     s.paced = true;
-    s.run(60050, pad, 0.1f, 0.01f);
+    s.run(200050, pad, 0.1f, 0.01f);
     check(!f.imuFast(), "at rest on the ground: 1 Hz");
     const uint32_t ms = untilAir(s, 7000, 9.0f, dps(450.0f), dps(650.0f));
     printf("tumbling from the ground at 1 Hz: the air %u ms in\n", static_cast<unsigned int>(ms));
@@ -1358,6 +1381,7 @@ static void falls()
     const uint32_t t0 = s.now;
     s.run(30000, [t0](uint32_t t) { return 600.0f + 3.0f * (t - t0) / 1000.0f; }, 5.0f, 1.0f);
     expect(f, Phase::Air, "the drone up 90 m");
+    s.run(150000, [](uint32_t) { return 690.0f; }, 5.0f, 1.0f);
     s.run(61000, [](uint32_t) { return 690.0f; }, 0.3f, 0.02f);
     check(f.phase() == Phase::Ground && !f.imuFast(), "a minute of dead-still hover: the ground, the IMU at 1 Hz");
     if (!stillToRelease) {
@@ -1457,8 +1481,8 @@ static float scatter(uint32_t t)
 }
 
 // The IMU quiet at 1 Hz and the live altitude alone: a steady 7 m/s fall, the drone drops' rate, is
-// the air within 4 s on the barometer, 5 s on GPS. Lying still with the barometer
-// scattering, or carried down at a lift's or the stairs' 1-3 m/s, is not
+// the air within 4 s on the barometer, 7 s on GPS. Lying still with the barometer scattering, or
+// carried down at 1 m/s, is not; carried down at 3 m/s is, a cost the user accepted (2026-12-05)
 static void descents()
 {
   using namespace ChipSatLog;
@@ -1483,9 +1507,10 @@ static void descents()
     for (const SystemEvent &e : seen) {
       said = said || (e.what == kPhaseToAir && e.reason == kWhyDescent && e.part == (onGps ? kPartGps : kPartEnv));
     }
-    // GPS's rate is one pair of readings a second apart, which the scatter can slow under the line
-    check(f.phase() == Phase::Air && s.now - t0 <= (onGps ? 5000u : 4000u) && said,
-          onGps ? "a 7 m/s descent on GPS, the IMU quiet: the air within 5 s, said as descent"
+    // GPS's 25 m takes 3.6 s at 7 m/s, its readings are a second apart and what is measured lags
+    // them by two
+    check(f.phase() == Phase::Air && s.now - t0 <= (onGps ? 7000u : 4000u) && said,
+          onGps ? "a 7 m/s descent on GPS, the IMU quiet: the air within 7 s, said as descent"
                 : "a 7 m/s descent on the barometer, the IMU quiet: the air within 4 s, said as descent");
   }
   {
@@ -1502,10 +1527,313 @@ static void descents()
     s.run(60000, [](uint32_t t) { return 600.0f + scatter(t); }, 0.1f, 0.01f);
     const uint32_t t0 = s.now;
     s.run(30000, [t0, rate](uint32_t t) { return 600.0f - rate * (t - t0) / 1000.0f + scatter(t); }, 0.1f, 0.01f);
-    check(!s.sawAir, rate < 2.0f ? "carried down at 1 m/s for 30 s, the IMU quiet: never the air"
-                                 : "carried down at 3 m/s for 30 s, the IMU quiet: never the air");
+    check(rate < 2.0f ? !s.sawAir : s.sawAir, rate < 2.0f ? "carried down at 1 m/s for 30 s, the IMU quiet: never the air"
+                                                       : "carried down at 3 m/s for 30 s, the IMU quiet: the air");
   }
   setSystemSink(nullptr, nullptr);
+}
+
+// Height lost with the IMU quiet (the user, 2026-12-05): 10 m within 6 s on the barometer or 25 m
+// within 10 s on GPS takes a board off the ground, 6 m within 4 s on the barometer holds it in the
+// air. The barometer scatters +-1.5 m throughout, GPS the same
+static void slowFalls()
+{
+  using namespace ChipSatLog;
+  static std::vector<SystemEvent> seen;
+  seen.clear();
+  setSystemSink([](void *, const SystemEvent &e) { seen.push_back(e); }, nullptr);
+  auto still = [](uint32_t t) { return 600.0f + scatter(t); };
+
+  // 30 m from the ground at the drone drops' 8 m/s and at the slowest fall expected, 1.7 m/s
+  for (float rate : {8.0f, 1.7f}) {
+    seen.clear();
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    s.run(60000, still, 0.1f, 0.01f);
+    const uint32_t t0 = s.now;
+    auto fall = [t0, rate](uint32_t t) { return std::max(570.0f, 600.0f - rate * (t - t0) / 1000.0f) + scatter(t); };
+    while (s.now - t0 < 30000 && f.phase() != Phase::Air) {
+      s.run(50, fall, 0.1f, 0.01f);
+    }
+    const uint32_t ms = s.now - t0;
+    printf("a 30 m fall at %.1f m/s on the barometer, the IMU quiet: the air %u ms in\n", rate, static_cast<unsigned int>(ms));
+    bool said = false;
+    for (const SystemEvent &e : seen) {
+      said = said || (e.what == kPhaseToAir && e.reason == kWhyDescent && e.part == kPartEnv);
+    }
+    if (rate > 5.0f) {
+      check(f.phase() == Phase::Air && ms <= 2000 && said, "a 30 m fall at 8 m/s, the IMU quiet: the air within 2 s, said as descent");
+    } else {
+      check(f.phase() == Phase::Air && ms >= 5000 && ms <= 7000 && said,
+            "a 30 m fall at 1.7 m/s, the IMU quiet: the air at about 6 s, said as descent");
+    }
+  }
+
+  // from the ground at 1.7 m/s for 2 min, the IMU quiet all the way: up at about 6 s and held there
+  {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    s.run(60000, still, 0.1f, 0.01f);
+    const uint32_t t0 = s.now;
+    s.run(8000, [t0](uint32_t t) { return 600.0f - 1.7f * (t - t0) / 1000.0f + scatter(t); }, 0.1f, 0.01f);
+    expect(f, Phase::Air, "falling 1.7 m/s from the ground, the IMU quiet: the air by 8 s");
+    s.sawGround = false;
+    s.run(112000, [t0](uint32_t t) { return 600.0f - 1.7f * (t - t0) / 1000.0f + scatter(t); }, 0.1f, 0.01f);
+    check(f.phase() == Phase::Air && !s.sawGround, "and held in the air the 2 min it falls");
+  }
+
+  // flown up, then a fall from the release with the IMU quiet: held in the air all the way down at
+  // 1.7 and 3 m/s, past the minute that lands a quiet board, and the ground 30 s after it stops
+  for (float rate : {1.7f, 3.0f}) {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.run(60000, still, 0.1f, 0.01f);
+    const uint32_t t0 = s.now;
+    s.run(100000, [t0](uint32_t t) { return 600.0f + 3.0f * (t - t0) / 1000.0f + scatter(t); }, 5.0f, 1.0f);
+    expect(f, Phase::Air, "the drone up 300 m");
+    const uint32_t r = s.now;
+    const uint32_t fallMs = static_cast<uint32_t>(290000.0f / rate);
+    s.sawGround = false;
+    s.run(fallMs, [r, rate](uint32_t t) { return 900.0f - rate * (t - r) / 1000.0f + scatter(t); }, 0.3f, 0.02f);
+    const float bottom = 900.0f - rate * fallMs / 1000.0f;
+    char what[96];
+    snprintf(what, sizeof what, "a %.1f m/s fall from the drone, the IMU quiet: the air all 290 m down", rate);
+    check(f.phase() == Phase::Air && !s.sawGround, what);
+    s.run(29000, [bottom](uint32_t t) { return bottom + scatter(t); }, 0.3f, 0.02f);
+    snprintf(what, sizeof what, "a %.1f m/s fall from the drone: 29 s after it stops, still the air", rate);
+    expect(f, Phase::Air, what);
+    s.run(3000, [bottom](uint32_t t) { return bottom + scatter(t); }, 0.3f, 0.02f);
+    snprintf(what, sizeof what, "a %.1f m/s fall from the drone: the ground 30 s after it stops", rate);
+    expect(f, Phase::Ground, what);
+  }
+
+  // carried down 120 m in a lift at 1 m/s, the IMU quiet: never the air
+  {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    s.run(60000, still, 0.1f, 0.01f);
+    const uint32_t t0 = s.now;
+    s.run(120000, [t0](uint32_t t) { return 600.0f - 1.0f * (t - t0) / 1000.0f + scatter(t); }, 0.1f, 0.01f);
+    check(!s.sawAir, "carried down 120 m at 1 m/s, the IMU quiet: never the air");
+  }
+
+  // lying still ten minutes with the scatter and one reading 12 m low every 7 s, or board 17's
+  // barometer jumping 34 m up or 40 m down once a second (2026-11-08): never the air. The jumps start
+  // after boot-air, as a reading 40 m down as it ends would be the ground the climb is measured from
+  for (int jumpy = 0; jumpy < 2; jumpy++) {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    s.run(240000, [](uint32_t) { return 600.0f; }, 0.1f, 0.01f);
+    if (jumpy) {
+      s.run(600000, [](uint32_t t) { return 600.0f + ((t / 200) % 5 == 0 ? ((t / 1000) % 2 ? 34.0f : -40.0f) : 0.0f); },
+            0.1f, 0.01f);
+    } else {
+      s.run(600000, [](uint32_t t) { return 600.0f + scatter(t) - ((t / 200) % 35 == 0 ? 12.0f : 0.0f); }, 0.1f, 0.01f);
+    }
+    check(!s.sawAir, jumpy ? "ten minutes still, the barometer jumping 34 m up or 40 m down every second: never the air"
+                           : "ten minutes still, the scatter and a reading 12 m low every 7 s: never the air");
+  }
+
+  // GPS alone: 3 m/s for 20 s is 25 m within 10 s, the air; 2 m/s for a minute never is
+  for (float rate : {3.0f, 2.0f}) {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.paced = true;
+    s.baro = false;
+    s.gps = true;
+    s.run(60000, still, 0.1f, 0.01f);
+    const uint32_t t0 = s.now;
+    s.run(rate > 2.5f ? 20000 : 60000, [t0, rate](uint32_t t) { return 600.0f - rate * (t - t0) / 1000.0f + scatter(t); },
+          0.1f, 0.01f);
+    check(rate > 2.5f ? s.sawAir && f.airPart() == kPartGps && f.airWhy() == kWhyDescent : !s.sawAir,
+          rate > 2.5f ? "on GPS, falling 3 m/s for 20 s with the IMU quiet: the air, said as descent on GPS"
+                      : "on GPS, carried down 2 m/s for a minute with the IMU quiet: never the air");
+  }
+  setSystemSink(nullptr, nullptr);
+}
+
+// The air and boot-air last at least 3 min (the user, 2026-12-05): quiet alone never ends either
+// sooner, and after it the landing rules are as before. park() ends boot-air at once
+static void airMinimum()
+{
+  // handled 2 s, then put down quiet and flat: the air for 3 min from going up, then the ground
+  {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.run(240000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    s.run(2000, [](uint32_t) { return 120.0f; }, 4.0f, 2.0f);
+    expect(f, Phase::Air, "handled 2 s: the air");
+    s.run(170000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    expect(f, Phase::Air, "then quiet and flat 2 min 50 s: still the air, 3 min not up");
+    s.run(15000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    expect(f, Phase::Ground, "the ground once 3 min have passed since it went up");
+  }
+
+  // the same with the barometer never flat, so only the minute quiet could land it
+  {
+    FlightPhase f;
+    Sim s{f, 0};
+    auto jumpy = [](uint32_t t) { return 555.0f + ((t / 200) % 5 == 0 ? ((t / 1000) % 2 ? 34.0f : -40.0f) : 0.0f); };
+    s.run(240000, [](uint32_t) { return 555.0f; }, 0.1f, 0.01f);
+    s.run(2000, [](uint32_t) { return 555.0f; }, 4.0f, 2.0f);
+    s.run(170000, jumpy, 0.04f, 0.009f);
+    expect(f, Phase::Air, "quiet 2 min 50 s, the barometer jumping: still the air, 3 min not up");
+    s.run(15000, jumpy, 0.04f, 0.009f);
+    expect(f, Phase::Ground, "and the ground after 3 min");
+  }
+
+  // boot-air on a board lying still: logged as the air for 3 min of uptime
+  {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.run(179000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    check(f.logsAir() && f.phase() == Phase::Ground, "boot-air, lying still: still logged as the air at 2 min 59 s");
+    s.run(2000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    check(!f.logsAir() && f.logChanged(), "and over at 3 min");
+  }
+
+  // the settings' air minimum instead of 3 min: 60 s lands a minute after going up, 5 min holds it
+  // in the air for 5
+  for (uint32_t minMs : {60000u, 300000u}) {
+    FlightPhase f;
+    f.setAirMinMs(minMs);
+    Sim s{f, 0};
+    s.run(minMs - 1000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    const bool bootAirHeld = f.logsAir();
+    s.run(2000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    const bool bootAirOver = !f.logsAir();
+    s.run(240000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    s.run(2000, [](uint32_t) { return 120.0f; }, 4.0f, 2.0f);
+    const bool up = f.phase() == Phase::Air;
+    s.run(minMs - 7000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    const bool held = f.phase() == Phase::Air;
+    s.run(15000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    char what[160];
+    snprintf(what, sizeof what, "an air minimum of %u s: boot-air ends at it, and handled 2 s then still is the air until it, the ground after",
+             static_cast<unsigned>(minMs / 1000));
+    check(bootAirHeld && bootAirOver && up && held && f.phase() == Phase::Ground, what);
+  }
+
+  // park() (the bench image, a low battery) ends boot-air at once
+  {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.run(10000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
+    f.park();
+    check(!f.logsAir() && f.landed() && f.logChanged(), "parked 10 s into boot-air: boot-air over at once, landed");
+  }
+}
+
+// Each altitude judged on its own (the user, 2026-12-05): either climbing or losing height takes a
+// board up, either still falling holds it there, and it lands only with every live one flat. GPS
+// counts only with its vAcc at 15 m or better, and its noise on the ground takes nothing up
+static void sourcesApart()
+{
+  using namespace ChipSatLog;
+  static std::vector<SystemEvent> seen;
+  setSystemSink([](void *, const SystemEvent &e) { seen.push_back(e); }, nullptr);
+  const auto ground = [](uint32_t) { return 120.0f; };
+  const auto gpsGround = [](uint32_t) { return 160.0f; };
+  // 10 min on the ground with the IMU quiet, then one source loses 50 m in 10 s at 5 m/s
+  const auto fall = [&](bool baro, bool gps, bool gpsFalls, uint32_t vAccMm, uint8_t *part) {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.baro = baro;
+    s.gps = gps;
+    s.gpsVaccMm = vAccMm;
+    s.gpsAlt = gpsGround;
+    s.run(600000, ground, 0.1f, 0.01f);
+    const bool before = f.phase() == Phase::Ground;
+    const uint32_t from = s.now;
+    const auto down = [from](uint32_t t) { return 160.0f - 5.0f * static_cast<float>(t - from) / 1000.0f; };
+    if (gpsFalls) {
+      s.gpsAlt = down;
+      s.run(10000, ground, 0.1f, 0.01f);
+    } else {
+      s.run(10000, [&down](uint32_t t) { return down(t) - 40.0f; }, 0.1f, 0.01f);
+    }
+    *part = f.airPart();
+    return before && f.phase() == Phase::Air && f.airWhy() == kWhyDescent;
+  };
+  uint8_t part = kPartNone;
+  check(fall(true, true, true, 5000, &part) && part == kPartGps, "GPS losing 50 m in 10 s with the barometer flat: the air, on GPS");
+  check(fall(true, true, false, 5000, &part) && part == kPartEnv, "the barometer losing 50 m in 10 s with GPS flat: the air, on the barometer");
+  check(fall(false, true, true, 5000, &part) && part == kPartGps, "no barometer, GPS losing 50 m in 10 s: the air, on GPS");
+  check(!fall(false, true, true, 15001, &part) && fall(false, true, true, 15000, &part),
+        "no barometer, GPS falling with a vAcc over 15 m: never taken, the ground; at 15 m it is the air");
+  {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.baro = false;
+    s.gps = true;
+    s.gpsVaccMm = 20000;
+    s.run(10000, ground, 0.1f, 0.01f);
+    check(f.altitudeSource() == AltitudeSource::None, "GPS with a vAcc of 20 m is no altitude at all");
+  }
+
+  // both flat after a handling: the ground once the air minimum is up, as with one
+  {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.gps = true;
+    s.gpsAlt = gpsGround;
+    s.run(240000, ground, 0.1f, 0.01f);
+    s.run(2000, ground, 4.0f, 2.0f);
+    s.run(170000, ground, 0.1f, 0.01f);
+    const bool held = f.phase() == Phase::Air;
+    s.run(15000, ground, 0.1f, 0.01f);
+    check(held && f.phase() == Phase::Ground, "both flat: still the air at 2 min 50 s, the ground after 3 min");
+  }
+
+  // handled into the air, then still with the barometer flat while GPS keeps losing 2.5 m/s, 20 m in
+  // 8 s, for 5 min: the air all along, said as GPS falling, and the ground about 30 s after it stops
+  {
+    seen.clear();
+    FlightPhase f;
+    Sim s{f, 0};
+    s.gps = true;
+    s.gpsAlt = gpsGround;
+    s.run(240000, ground, 0.1f, 0.01f);
+    s.run(2000, ground, 4.0f, 2.0f);
+    const uint32_t from = s.now;
+    s.gpsAlt = [from](uint32_t t) { return 900.0f - 2.5f * static_cast<float>(t - from) / 1000.0f; };
+    bool air = true;
+    for (int i = 0; i < 300; i++) {
+      s.run(1000, ground, 0.1f, 0.01f);
+      air = air && f.phase() == Phase::Air;
+    }
+    const float stopM = 900.0f - 2.5f * static_cast<float>(s.now - from) / 1000.0f;
+    s.gpsAlt = [stopM](uint32_t) { return stopM; };
+    s.run(20000, ground, 0.1f, 0.01f);
+    const bool stillAir = f.phase() == Phase::Air;
+    s.run(30000, ground, 0.1f, 0.01f);
+    bool said = false;
+    for (const SystemEvent &e : seen) {
+      said = said || (e.what == kPhaseDescent && e.part == kPartGps && e.reason == kWhyGpsDescent);
+    }
+    check(air && said, "GPS still falling with the barometer flat and the IMU quiet: the air 5 min, said as GPS falling");
+    check(stillAir && f.phase() == Phase::Ground, "and the ground 20 to 50 s after GPS stops falling");
+  }
+
+  // 10 min of GPS noise on the ground with a good vAcc: within 5 m every second, and a reading 10 m
+  // higher than that now and then. Never the air, with the barometer or without it
+  for (bool baro : {true, false}) {
+    FlightPhase f;
+    Sim s{f, 0};
+    s.baro = baro;
+    s.gps = true;
+    s.gpsAlt = [](uint32_t t) {
+      const uint32_t second = t / 1000;
+      return 160.0f + static_cast<float>(second * 7919 % 11) - 5.0f + (second % 37 == 0 ? 10.0f : 0.0f);
+    };
+    s.run(600000, ground, 0.1f, 0.01f);
+    check(!s.sawAir, baro ? "10 min of GPS noise up to 10 m beside a flat barometer: the ground throughout"
+                          : "10 min of GPS noise up to 10 m, no barometer: the ground throughout");
+  }
 }
 
 // The orientation turning more than kTurnedRad in kTurnSpanMs counts as movement for the quiet
@@ -1517,6 +1845,7 @@ static void turning()
     s.run(60000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
     const uint32_t t0 = s.now;
     s.run(60000, [t0](uint32_t t) { return 120.0f + 3.0f * (t - t0) / 1000.0f; }, 5.0f, 1.0f);
+    s.run(120000, [](uint32_t) { return 300.0f; }, 5.0f, 1.0f);
   };
   for (int turns = 0; turns < 2; turns++) {
     FlightPhase f;
@@ -1526,9 +1855,9 @@ static void turning()
     s.yawRate = turns ? 0.1745f : 0.0f;   // 10 deg/s, under the gyro's moving line
     const uint32_t r = s.now;
     s.sawGround = false;
-    s.run(90000, [r](uint32_t t) { return 300.0f - 3.0f * (t - r) / 1000.0f; }, 0.3f, 0.1745f);
+    s.run(90000, [r](uint32_t t) { return 300.0f - 1.0f * (t - r) / 1000.0f; }, 0.3f, 0.1745f);
     check(turns ? f.phase() == Phase::Air && !s.sawGround : f.phase() == Phase::Ground,
-          turns ? "a steady 3 m/s fall turning 10 deg/s: still the air after 90 s"
+          turns ? "a steady 1 m/s fall turning 10 deg/s: still the air after 90 s"
                 : "the same fall not turning: the ground at a minute");
   }
   {
@@ -1624,6 +1953,9 @@ int main()
   falls();
   climbs();
   descents();
+  slowFalls();
+  airMinimum();
+  sourcesApart();
   turning();
   printf("%s: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);
   return failures == 0 ? 0 : 1;

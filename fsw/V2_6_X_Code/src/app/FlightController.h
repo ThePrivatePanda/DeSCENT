@@ -1,5 +1,6 @@
 #pragma once
 
+#include <math.h>
 #include <stdint.h>
 #include "../devices/EnvSensor.h"
 #include "../devices/FuelGauge.h"
@@ -13,6 +14,7 @@
 #include "../platform/Uart.h"
 #include "../Settings.h"
 #include "../devices/Flash.h"
+#include "Battery.h"
 #include "FlashLog.h"
 #include "Health.h"
 #include "Phase.h"
@@ -24,9 +26,17 @@ namespace ChipSatApp
 // Boot sequence and the telemetry cycle. Landed, after a flight or on the pad, it first puts what it
 // logged as air on the chip and looks for a fix to hold (kFixesHeld under the hAcc limit, or what it
 // found in the time allowed), then parks: the IMU, GPS, radio and flash chip off, Stop1
-// (kDeepSleepWhenLanded), the barometer read each Stop1 chunk. Once a parked wake interval it wakes
-// for one packet and its record, and a board turned, moved (kWakeOnMotion) or carried up stays awake
-// (docs/phases.md)
+// (kDeepSleepWhenLanded), the gauge and the barometer read every few Stop1 chunks. Once a parked wake
+// interval it wakes for one packet and its record, and a board turned, moved (kWakeOnMotion) or carried
+// up stays awake (docs/phases.md). The battery band (Battery.h) changes each of these:
+//   start:       Nominal the boot packet; Low and Critical none, kStartListenMs at 20 Hz for a
+//                take-off, else parked
+//   ground:      Nominal the ground rate; never flown, Low and Critical park at once
+//   air:         Nominal the air rate; Low every other slot; Critical logs only, the GPS in standby
+//   landed:      Nominal the fix search; Low one kFixLowMs window; Critical parks with what it holds
+//   parked wake: Nominal as set; Low and Critical every kParkedWakeLowMs, no GPS search, Critical at
+//                kLowPowerDbm
+// Every packet also goes through the transmit gate (sendHow) on the last quiet voltage and sag
 class FlightController
 {
 public:
@@ -60,7 +70,16 @@ private:
     uint32_t envMs = 0;
   };
 
+  // What a packet does: the band's rule for where the board is, then the transmit gate
+  enum class Send : uint8_t { Configured, LowPower, LogOnly };
+
   void logResetCause();
+  void startBand();         // the gauge first at every start, its band
+  void judgeBand();         // a fresh quiet gauge reading to the band
+  void setBand(Band band, uint8_t why, float volts);
+  void actOnBand();         // awake, what the band asks of where the board is
+  Send sendHow() const;
+  uint32_t parkedWakeMs() const;
   void beginSensors();
   void sendStatusPacket();
   void keepAlive();
@@ -75,14 +94,14 @@ private:
   bool wakeIfMoved();       // parked, the air or a tilt wakes it for good
   bool wakeOnMotion();      // parked, the IMU's stability detector wakes it for good
   bool fixGood(uint32_t nowMs) const;   // the NAV-PVT last seen is a fix to hold
-  void readForPacket();     // parked: the gauge and one barometer reading
+  void readForPacket();     // parked: one barometer reading, and the gauge without a young chunk reading
   void restUntilDue();      // parked between wakes
-  void watchBarometer();    // parked, once a Stop1 chunk
+  void watchBarometer();    // parked, every kParkedBaroEveryChunks Stop1 chunks, the gauge with it
   bool readBarometerParked();   // one reading with the MCU in Stop1 through the conversion, to the phase. false without one
   uint32_t imuMaxAgeMs() const;
   const ChipSatSettings::Rate &transmitRate() const;
-  uint32_t phaseTxIntervalMs(bool socOkay);
-  void updateLogGaps(bool socOkay);
+  uint32_t phaseTxIntervalMs() const;
+  void updateLogGaps();
   void logIfDue();
   void anchorUtc(uint32_t nowMs);
   void buildPacket(ChipSatTelemetry::TelemetryPacket &into, bool &allFresh, uint16_t counter);
@@ -127,13 +146,22 @@ private:
   uint32_t previousReadMs_ = 0;
   bool phaseDue_ = false;   // a phase change wants the next packet now
   uint32_t txIntervalMs_;
-  uint32_t logGapMs_[ChipSatSettings::kPhases] = {};   // what each log rate gives for the charge now
+  uint32_t logGapMs_[ChipSatSettings::kPhases] = {};
+  ChipSatPlatform::ResetCause resetCause_;
   uint32_t resetCsr_ = 0;
   uint32_t cycle_ = 0;   // for logging
   bool radioReady_ = false;
   bool transmitting_ = false;
   uint32_t txBeganMs_ = 0;
   uint32_t lastTxMs_ = 0;   // when the last transmission ended
+
+  Band band_ = Band::None;
+  float quietVolts_ = NAN;    // the last quiet reading's cell voltage, NAN with none
+  float sagV_ = NAN;          // the last packet's sag at the settings' power, NAN before one was measured
+  uint32_t gaugeSeenMs_ = 0;  // the gauge reading last judged for the band
+  bool listening_ = false;    // Low or Critical at a start: no packet, parked after kStartListenMs unless in the air
+  uint32_t listenFromMs_ = 0;
+  bool parkNow_ = false;      // the band parks it with no fix search, once the air's records are on the chip
 
   bool asleep_ = false;   // parked
   bool looking_ = false;   // landed and its fix search started
@@ -147,6 +175,7 @@ private:
   uint32_t jitter_ = 0;   // xorshift state for the parked wake interval
   uint32_t wakes_ = 0;    // parked, for the GPS search every so many
   uint32_t baroCheckedMs_ = 0;   // parked, the last chunk's barometer reading
+  bool gaugeQuiet_ = false;      // parked, the gauge's reading is a chunk's, taken with the board quiet
   ChipSatSensors::Vector3f restUp_;   // which way was up in the IMU's frame as it fell asleep
   bool restUpKnown_ = false;
   bool imuIntFell_ = false;   // parked, a sleepFor saw the IMU's INT fall and nothing has read the hub since

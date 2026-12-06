@@ -378,6 +378,7 @@ void Gps::takePvt()
     data_.latitudeE7 = latitudeE7;
     data_.altitudeMSLmm = altitudeMm;
     data_.horizontalAccuracyMm = static_cast<uint32_t>(readS32(&frame[kNavPvtHAcc]));
+    data_.verticalAccuracyMm = static_cast<uint32_t>(readS32(&frame[kNavPvtVAcc]));
     data_.updatedMs = lastPvtMs_;
   }
   data_.valid = trustworthy;
@@ -402,6 +403,18 @@ void Gps::takeUtc()
 {
   const uint8_t valid = frame[kNavPvtValid];
   utcBits_ = valid;
+  // The time of day needs only the time bits, not the date, so it comes sooner than the full UTC
+  const uint8_t timeBits = kNavPvtValidTime | kNavPvtFullyResolved;
+  timeOfDayValid_ = (valid & timeBits) == timeBits && frame[kNavPvtHour] <= 23 &&
+                    frame[kNavPvtMinute] <= 59 && frame[kNavPvtSecond] <= 60;
+  if (timeOfDayValid_) {
+    const int32_t secondOfDay = frame[kNavPvtHour] * 3600 + frame[kNavPvtMinute] * 60 + frame[kNavPvtSecond];
+    // the fraction of the second can be negative, down to -1 s, so a time just before midnight can
+    // arrive as 00:00:00 and a negative fraction
+    const int32_t ms = secondOfDay * 1000 + readS32(&frame[kNavPvtNano]) / 1000000;
+    timeOfDayMs_ = static_cast<uint32_t>((ms + 86400000) % 86400000);
+    timeOfDayUptimeMs_ = frameStartMs;
+  }
   const bool resolved = (valid & (kNavPvtValidDate | kNavPvtValidTime | kNavPvtFullyResolved)) ==
                         (kNavPvtValidDate | kNavPvtValidTime | kNavPvtFullyResolved);
   if (!resolved) {
@@ -458,6 +471,7 @@ void Gps::standby()
   standby_ = true;
   data_.valid = false;
   utcValid_ = false;
+  timeOfDayValid_ = false;
   LOG_I(Gps, "standby");
 }
 

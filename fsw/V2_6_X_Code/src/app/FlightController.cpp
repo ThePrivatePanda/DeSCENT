@@ -2,7 +2,6 @@
 #include <math.h>
 #include "FlightController.h"
 #include "ImuValidity.h"
-#include "RateGap.h"
 #include "../Settings.h"
 #include "../config.h"
 #include "../constants.h"
@@ -93,7 +92,8 @@ void FlightController::setup()
     line.field("module", s.module == ChipSatSettings::kModuleHp ? "hp" : "le");
     line.field("sf", s.spreadingFactor);
     line.field("dbm", s.targetDbm);
-    // ground then air, each the fixed gap and whether it follows the battery instead
+    // ground then air, each the fixed gap and the block's battery switch, which the ground reads here
+    // and this firmware ignores (Battery.h)
     uint32_t fixed[ChipSatSettings::kPhases];
     uint32_t soc[ChipSatSettings::kPhases];
     uint32_t logFixed[ChipSatSettings::kPhases];
@@ -110,6 +110,10 @@ void FlightController::setup()
     line.fieldList("logsoc", logSoc, ChipSatSettings::kPhases);
     line.field("parkms", ChipSatSettings::parkedWakeMs(s));
     line.field("parkgps", ChipSatSettings::parkedFixEvery(s));
+    line.field("airmins", ChipSatSettings::airMinMs(s) / 1000);
+    line.field("fixfirsts", ChipSatSettings::fixFirstMs(s) / 1000);
+    line.field("fixmores", ChipSatSettings::fixMoreMs(s) / 1000);
+    line.field("parkfixs", ChipSatSettings::parkedFixMs(s) / 1000);
     // only when something was wrong with a block that was actually written, so a plain image is quiet
     if (ChipSatSettings::rejectReason() != nullptr) {
       line.field("refused", ChipSatSettings::rejectReason());
@@ -118,15 +122,30 @@ void FlightController::setup()
   logResetCause();
   system_.startWatchdog(kWatchdogTimeoutMs);
 
-  // Radio before the sensors, so a sensor that hangs at boot still leaves one packet on air.
-  // Never halts, a missing sensor just goes out invalid
+  // A reflash or a reset of the MCU leaves the IMU as it was, and twice (boards 15 and 18) that was
+  // holding SCL low. Before Wire, so Wire starts on a free bus, and the hub has its ~94 ms to start
+  // while the gauge, the flash and the GPS port come up
+  imu_.pinReset(ChipSatLog::kWhyBoot);
+  i2c_.begin(kI2cSdaPin, kI2cSclPin);
+  // The gauge before the radio and any packet (decided 2026-12-05), so a board back from a cut at
+  // about 3.5 V doesn't brown itself out again with its boot packet. The radio used to go first, so a
+  // sensor that hung at boot still left one packet on air; the watchdog is on for that now
+  startBand();
   radioReady_ = configRadio();
   txIntervalMs_ = transmitRate().fixedMs;   // boot-air's
-  updateLogGaps(false);   // the gauge isn't up yet
-  sendStatusPacket();
+  updateLogGaps();
+  if (band_ == Band::Nominal) {
+    sendStatusPacket();
+  } else if (radioReady_) {
+    radio_.sleep();   // set up and asleep as after a packet, none goes out
+  }
 
   beginSensors();
   health_.begin();
+  if (band_ != Band::Nominal) {
+    listening_ = true;
+    listenFromMs_ = system_.nowMs();
+  }
   // not before: parking stops the GPS and the IMU, which the boot packet's wait reaches before they are up
   if (kBenchParked) {
     phase_.park();
@@ -142,6 +161,7 @@ void FlightController::setup()
 void FlightController::logResetCause()
 {
   const ChipSatPlatform::ResetCause cause = system_.readAndClearResetCause();
+  resetCause_ = cause;
   resetCsr_ = cause.csr;   // the flash log isn't up yet
 
   LOG_BOOT(Rst, "cause") {
@@ -157,13 +177,38 @@ void FlightController::logResetCause()
   }
 }
 
+// The gauge's two VCELL reads kGaugeSettleMs apart, the second one taken, inside kGaugeStartMaxMs or
+// none. A reset with the board still drawing little: the radio, GPS and the rest aren't started
+void FlightController::startBand()
+{
+  const uint32_t fromMs = system_.nowMs();
+  float volts = NAN;
+  if (gauge_.begin() == Status::Ok && gauge_.read() == Status::Ok && system_.nowMs() - fromMs < kGaugeStartMaxMs) {
+    system_.waitMs(kGaugeSettleMs);
+    if (gauge_.read() == Status::Ok && system_.nowMs() - fromMs <= kGaugeStartMaxMs) {
+      volts = gauge_.data().cellVoltage;
+    }
+  }
+  quietVolts_ = volts;
+  gaugeSeenMs_ = gauge_.data().updatedMs;
+  const bool latched = gauge_.diedUnderLoad();
+  setBand(bandFor(volts, Band::None, latched, false),
+          isnan(volts) ? ChipSatLog::kWhyNoGauge : latched ? ChipSatLog::kWhyDiedUnderLoad : ChipSatLog::kWhyStart, volts);
+
+  const ChipSatPlatform::ResetCause &c = resetCause_;
+  const char *reset = c.brownOut ? "bor" : c.independentWatchdog ? "iwdg" : c.windowWatchdog ? "wwdg" : c.software ? "sft"
+                    : c.lowPower ? "lpwr" : c.optionByteLoad ? "obl" : c.radioIllegalAccess ? "rfilar" : c.pin ? "pin" : "none";
+  LOG_BOOT(Soc, "band") {
+    line.field("band", bandWord(band_));
+    line.field("v", volts, 3);
+    line.field("vl", latched);
+    line.field("reset", reset);
+    line.field("ms", system_.nowMs() - fromMs);
+  }
+}
+
 void FlightController::beginSensors()
 {
-  // A reflash or a reset of the MCU leaves the IMU as it was, and twice (boards 15 and 18) that was
-  // holding SCL low. Before Wire, so Wire starts on a free bus, and the hub has its ~94 ms to start
-  // while the flash and GPS port come up
-  imu_.pinReset(ChipSatLog::kWhyBoot);
-  i2c_.begin(kI2cSdaPin, kI2cSclPin);
   gpsPort_.begin(kGpsBaud);   // before the IMU
 
   if (flash_.begin() == Status::Ok) {
@@ -191,8 +236,6 @@ void FlightController::beginSensors()
   keepAlive();
   gps_.begin();
   keepAlive();
-  gauge_.begin();
-  keepAlive();
   env_.begin();
 }
 
@@ -206,12 +249,98 @@ void FlightController::sendStatusPacket()
   transmit();
 }
 
-// A slow sensor start after a reboot mid-flight shouldn't leave the air quiet
+// A slow sensor start after a reboot mid-flight shouldn't leave the air quiet. Not in Low or Critical,
+// which send nothing at a start
 void FlightController::keepAlive()
 {
-  if (system_.nowMs() - lastTxMs_ >= kBootKeepAliveMs) {
+  if (band_ == Band::Nominal && system_.nowMs() - lastTxMs_ >= kBootKeepAliveMs) {
     sendStatusPacket();
   }
+}
+
+// Only a quiet reading moves the band: none during a transmission or kQuietAfterTxMs after one ends,
+// the cell still recovering. A failed read is no reading and leaves the band where it was: one bus
+// error in the air would otherwise hold a board in Low to the ground (provisional, 2026-12-05)
+void FlightController::judgeBand()
+{
+  const ChipSatSensors::StateOfChargeData &soc = gauge_.data();
+  if (!soc.valid || soc.updatedMs == gaugeSeenMs_) {
+    return;
+  }
+  gaugeSeenMs_ = soc.updatedMs;
+  if (transmitting_ || (lastTxMs_ != 0 && soc.updatedMs - lastTxMs_ < kQuietAfterTxMs)) {
+    return;
+  }
+  quietVolts_ = soc.cellVoltage;
+  setBand(bandFor(quietVolts_, band_, false, phase_.phase() == Phase::Air), ChipSatLog::kWhyVolts, quietVolts_);
+}
+
+void FlightController::setBand(Band band, uint8_t why, float volts)
+{
+  if (band == band_) {
+    return;
+  }
+  const Band was = band_;
+  band_ = band;
+  ChipSatLog::noteSystem(ChipSatLog::kSourceBattery, static_cast<uint8_t>(band), ChipSatLog::kPartGauge, why,
+                         isnan(volts) ? 0 : static_cast<uint32_t>(volts * 1000.0f + 0.5f), system_.nowMs());
+  if (was == Band::None) {
+    return;   // the start's line says it
+  }
+  if (!asleep_) {
+    txIntervalMs_ = phaseTxIntervalMs();
+  }
+  LOG_I(Soc, "band") {
+    line.field("band", bandWord(band));
+    line.field("was", bandWord(was));
+    line.field("v", volts, 3);
+  }
+}
+
+// Awake, every pass. Into the air ends a start's listening, and Critical there puts the GPS in standby
+// (and keeps it there): no transmission and the receiver is the biggest draw left. On the ground, never
+// landed (boot-air, or handled since) and not listening, Low and Critical park with no fix search
+void FlightController::actOnBand()
+{
+  if (phase_.phase() == Phase::Air) {
+    listening_ = false;
+    if (band_ == Band::Critical && !gps_.inStandby()) {
+      gps_.standby();
+    }
+    return;
+  }
+  if (listening_ && system_.nowMs() - listenFromMs_ < kStartListenMs) {
+    return;
+  }
+  listening_ = false;
+  if (band_ != Band::Nominal && !phase_.landed() && !parkNow_) {
+    parkNow_ = true;
+    phase_.park();
+  }
+}
+
+// Critical sends nothing awake and its parked packets at low power. Then the gate: the last quiet
+// voltage less the last packet's sag must stay at kTxFloorV. At low power the sag is taken as half,
+// an estimate with no measured current to scale by. With no quiet voltage at all there is nothing to
+// predict from, so low power (provisional)
+FlightController::Send FlightController::sendHow() const
+{
+  if (listening_ || (band_ == Band::Critical && !asleep_)) {
+    return Send::LogOnly;
+  }
+  if (isnan(quietVolts_)) {
+    return Send::LowPower;
+  }
+  const float sag = isnan(sagV_) ? kSagDefaultV : sagV_;
+  if (band_ != Band::Critical && quietVolts_ - sag >= kTxFloorV) {
+    return Send::Configured;
+  }
+  return quietVolts_ - 0.5f * sag >= kTxFloorV ? Send::LowPower : Send::LogOnly;
+}
+
+uint32_t FlightController::parkedWakeMs() const
+{
+  return band_ == Band::Nominal ? ChipSatSettings::parkedWakeMs(ChipSatSettings::active()) : kParkedWakeLowMs;
 }
 
 bool FlightController::configRadio()
@@ -297,8 +426,9 @@ void FlightController::loop()
 }
 
 // Parked between wakes. The chip only stays up while something waits to be written or an erase runs,
-// then Stop1 until the next wake, kSleepMaxMs at a time, with a barometer reading after each. The
-// IMU's INT is looked at before every Stop1, so after each one too
+// then Stop1 until the next wake, kSleepMaxMs at a time, with the gauge and a barometer reading after
+// every kParkedBaroEveryChunks of them. The IMU's INT is looked at before every Stop1, so after each
+// one too
 void FlightController::restUntilDue()
 {
   if (flashLog_.ready() && (flashLog_.waiting() > 0 || flashLog_.busy())) {
@@ -316,19 +446,25 @@ void FlightController::restUntilDue()
   } else {
     system_.idleUntilTick();
   }
-  if (!transmitDue() && system_.nowMs() - baroCheckedMs_ >= kSleepMaxMs) {
+  if (!transmitDue() && system_.nowMs() - baroCheckedMs_ >= kParkedBaroEveryChunks * kSleepMaxMs) {
     watchBarometer();
   }
 }
 
-// One reading a chunk, to the phase as a wake's is, so the ground follows the weather and a climb of
-// kRiseGainM on one reading is the air. One more than kParkedStepM off the ground keeps the MCU up
-// reading it every kEnvIntervalMs for kParkedWatchMs, the IMU asleep, so the phase can see a climb
-// or a steady descent come on; if it doesn't, back to sleep. waitMs and sleepFor feed the watchdog.
-// Readings overlapping a transmission never reach the phase (followPhase), and parked there is none
+// The gauge, then one barometer reading, to the phase as a wake's is, so the ground follows the weather
+// and a climb of kRiseGainM on one reading is the air. One more than kParkedStepM off the ground keeps
+// the MCU up reading it every kEnvIntervalMs for kParkedWatchMs, the IMU asleep, so the phase can see a
+// climb or a descent come on; if it doesn't, back to sleep. waitMs and sleepFor feed the
+// watchdog. Readings overlapping a transmission never reach the phase (followPhase), and parked there
+// is none
 void FlightController::watchBarometer()
 {
   baroCheckedMs_ = system_.nowMs();
+  // straight out of Stop1, before the barometer converts: the MAX17048's last conversion then comes
+  // from the quiet board, not from a wake with the IMU at 20 Hz
+  gauge_.read();
+  gaugeQuiet_ = true;
+  judgeBand();
   if (!readBarometerParked()) {
     return;
   }
@@ -368,10 +504,10 @@ bool FlightController::readBarometerParked()
   return true;
 }
 
-// One wake while parked. The IMU, the barometer and the gauge first, for a board that was moved or
-// carried up, then the packet with the held fix, its record, and back to sleep. Every so many wakes
-// (the settings' parked GPS search) the GPS first looks up to kParkedFixMs for a fresh fix, the
-// others leave it in standby. The phase gets the barometer and no IMU readings: parked is no movement
+// One wake while parked. The IMU and the barometer first, for a board that was moved or carried up,
+// and the gauge unless a chunk read it lately, then the packet with the held fix, its record, and back
+// to sleep. Every so many wakes (the settings' parked GPS search) the GPS first looks up to the
+// settings' parked search time for a fresh fix, the others leave it in standby. The phase gets the barometer and no IMU readings: parked is no movement
 // until gravity says otherwise. Health isn't run, an IMU that won't wake gets one pin reset a wake here
 void FlightController::cycleAsleep()
 {
@@ -385,10 +521,12 @@ void FlightController::cycleAsleep()
 
   bool fresh = false;
   uint32_t searchedMs = 0;
-  if (++wakes_ % ChipSatSettings::parkedFixEvery(ChipSatSettings::active()) == 0) {
+  // the search only in Nominal: a 2 min search is most of a Low wake's cost
+  if (band_ == Band::Nominal && ++wakes_ % ChipSatSettings::parkedFixEvery(ChipSatSettings::active()) == 0) {
     gps_.wake();
     const uint32_t searchFromMs = system_.nowMs();
-    while (!fresh && system_.nowMs() - searchFromMs < kParkedFixMs) {
+    const uint32_t searchMs = ChipSatSettings::parkedFixMs(ChipSatSettings::active());
+    while (!fresh && system_.nowMs() - searchFromMs < searchMs) {
       system_.waitMs(1);
       imu_.service();
       gps_.service();
@@ -548,13 +686,21 @@ void FlightController::sampleSensors()
   if (now - gaugeReadMs_ >= kGaugeIntervalMs) {
     gauge_.read();
     gaugeReadMs_ = now;
+    judgeBand();
   }
   followPhase();
 }
 
+// The gauge is read here, under the IMU's 20 Hz, only without a chunk's reading young enough for the
+// packet (kParkedGaugeMaxAgeMs): the first wake of a park with no chunk before it, or after a long
+// search
 void FlightController::readForPacket()
 {
-  gauge_.read();
+  if (!gaugeQuiet_ || !gauge_.data().valid || system_.nowMs() - gauge_.data().updatedMs > kParkedGaugeMaxAgeMs) {
+    gauge_.read();
+    gaugeQuiet_ = false;
+    judgeBand();
+  }
   envStartedMs_ = system_.nowMs();
   if (env_.startMeasurement() == Status::Ok) {
     system_.waitMs(kEnvConversionMs);
@@ -574,6 +720,8 @@ uint32_t FlightController::imuMaxAgeMs() const
 void FlightController::followPhase()
 {
   const uint32_t now = system_.nowMs();
+  // read where it is used, like every other setting
+  phase_.setAirMinMs(ChipSatSettings::airMinMs(ChipSatSettings::active()));
   const ChipSatSensors::IMUData imu = imu_.data();
   if (imu.linearAccelerationValid && imu.gyroscopeValid && imu.linearAccelerationUpdatedMs != imuSeenMs_) {
     imuSeenMs_ = imu.linearAccelerationUpdatedMs;
@@ -603,16 +751,18 @@ void FlightController::followPhase()
   if (env.valid && env.updatedMs != envSeenMs_) {
     envSeenMs_ = env.updatedMs;
     const bool readBeforeTx = now - env.updatedMs > now - txBeganMs_;
-    const bool startedAfterTx = !transmitting_ && now - envStartedMs_ <= now - lastTxMs_;
+    // strictly after: one started in the millisecond the transmission ended may have overlapped it
+    const bool startedAfterTx = !transmitting_ && now - envStartedMs_ < now - lastTxMs_;
     if (readBeforeTx || startedAfterTx) {
       phase_.envSample(now, env.altitudeM);
     }
   }
-  // GPS altitude stands in for a dead barometer. The driver's valid is a trusted 3D fix, fresh
+  // GPS altitude is judged beside the barometer, transmitting or not: the radio doesn't move it. The
+  // driver's valid is a trusted 3D fix, fresh; the phase checks its vertical accuracy
   const ChipSatSensors::GPSData gps = gps_.data();
   if (gps.valid && gps.updatedMs != gpsSeenMs_) {
     gpsSeenMs_ = gps.updatedMs;
-    phase_.gpsSample(now, static_cast<float>(gps.altitudeMSLmm) / 1000.0f);
+    phase_.gpsSample(now, static_cast<float>(gps.altitudeMSLmm) / 1000.0f, gps.verticalAccuracyMm);
   }
   if (phase_.changed()) {
     LOG_I(Phase, "now") {
@@ -621,26 +771,28 @@ void FlightController::followPhase()
       line.field("rate", phase_.verticalRateMps(), 2);
       line.field("above", phase_.aboveGroundM(), 1);
     }
-    txIntervalMs_ = phaseTxIntervalMs(gauge_.data().valid);
-    updateLogGaps(gauge_.data().valid);
+    txIntervalMs_ = phaseTxIntervalMs();
+    updateLogGaps();
     phaseDue_ = true;   // not the clock, runCycle resets that after a TX this may be inside
   }
   // boot-air can end without a phase change
   if (phase_.logChanged()) {
     flashLog_.setAir(phase_.logsAir());   // into the air this writes the ring's last 30 s
     LOG_I(Phase, "log") { line.field("air", phase_.logsAir()); }
-    txIntervalMs_ = phaseTxIntervalMs(gauge_.data().valid);
+    txIntervalMs_ = phaseTxIntervalMs();
   }
   const uint16_t interval = phase_.imuFast() ? kImuReportIntervalMs : kImuGroundIntervalMs;
   if (imu_.reportIntervalMs() != interval) {
     imu_.setReportInterval(interval);
     LOG_I(Phase, "imu") { line.field("ms", interval); }
   }
+  actOnBand();
   followLanding();
 }
 
-// Landed after a flight or on the pad (Phase.h landed()), the same either way. Up to kFixFirstMs for
-// a first good fix, then up to kFixMoreMs from it for the rest of kFixesHeld; the best is held, and
+// Landed after a flight or on the pad (Phase.h landed()), the same either way. Up to the settings'
+// first fix time (kFixFirstMs) for a first good fix, then up to their more fixes time (kFixMoreMs)
+// from it for the rest of kFixesHeld; the best is held, and
 // none parks with no position. Movement starts it over: the board may have been carried. Not after a
 // motion wake that never reached the air, which is no new landing: that parks again once quiet, on the
 // fix it held (the user, 2026-11-30)
@@ -661,6 +813,12 @@ void FlightController::followLanding()
   if (!airWrittenSaid_ && flashLog_.airWritten()) {
     airWrittenSaid_ = true;
     LOG_I(Flash, "landed") { line.field("records", flashLog_.records()); }
+  }
+  if (parkNow_) {
+    if (airWrittenSaid_ || !flashLog_.ready()) {
+      goAsleep(now);
+    }
+    return;
   }
   if (phase_.imuFast()) {
     lookingSinceMs_ = now;
@@ -685,8 +843,15 @@ void FlightController::followLanding()
       ++fixes_;
     }
   }
-  const bool done = fixes_ == 0 ? now - lookingSinceMs_ >= kFixFirstMs
-                                : fixes_ >= kFixesHeld || now - firstFixMs_ >= kFixMoreMs;
+  // Low: one window from the landing for all of them. Critical: none, parked on what it holds
+  bool done = true;
+  if (band_ == Band::Nominal) {
+    const ChipSatSettings::Settings &s = ChipSatSettings::active();
+    done = fixes_ == 0 ? now - lookingSinceMs_ >= ChipSatSettings::fixFirstMs(s)
+                       : fixes_ >= kFixesHeld || now - firstFixMs_ >= ChipSatSettings::fixMoreMs(s);
+  } else if (band_ == Band::Low) {
+    done = fixes_ >= kFixesHeld || now - lookingSinceMs_ >= kFixLowMs;
+  }
   if (kBenchParked || (done && (airWrittenSaid_ || !flashLog_.ready()))) {
     goAsleep(now);
   }
@@ -712,7 +877,7 @@ void FlightController::goAsleep(uint32_t nowMs)
   }
   heldFix_.valid = false;
   const bool holding = heldFix_.latitudeE7 != 0 || heldFix_.longitudeE7 != 0;
-  txIntervalMs_ = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
+  txIntervalMs_ = parkedWakeMs();
   if (kBenchParked) {
     // the first wake at once: the boot packet goes out before the sensors start, so without it the
     // bench would wait a whole wake interval for a packet with readings in it
@@ -726,6 +891,9 @@ void FlightController::goAsleep(uint32_t nowMs)
   system_.watchImuInt(kWakeOnMotion && imu_.sleeping());
   flashLog_.setLanded(true);
   envMeasuring_ = false;
+  gaugeQuiet_ = false;
+  listening_ = false;
+  parkNow_ = false;
   wakes_ = 0;
   jitter_ = (static_cast<uint32_t>(ChipSatSettings::active().csid) * 2654435761UL) ^ nowMs ^ 1U;
   health_.expect(false);
@@ -752,7 +920,7 @@ void FlightController::wakeUp(uint8_t part, uint8_t why, uint32_t detail)
   flash_.resume();
   flashLog_.setLanded(false);
   gps_.wake();
-  txIntervalMs_ = phaseTxIntervalMs(gauge_.data().valid);
+  txIntervalMs_ = phaseTxIntervalMs();
   health_.expect(true);
   ChipSatLog::noteSystem(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseAwake, part, why, detail, system_.nowMs());
   LOG_I(Phase, "awake") {
@@ -769,19 +937,25 @@ const ChipSatSettings::Rate &FlightController::transmitRate() const
   return ChipSatSettings::active().transmit[static_cast<size_t>(phase_.logsAir() ? Phase::Air : Phase::Ground)];
 }
 
-// The gap after a packet now: the rate's fixed gap, or its battery table when it follows the battery
-// and the gauge reads
-uint32_t FlightController::phaseTxIntervalMs(bool socOkay)
+// The gap after a packet now: the rate's fixed gap, the settings' battery tables ignored since the
+// bands (2026-12-05). Low in the air sends every other slot, a slot being the gap and the time on
+// air, so a gap of 0 is still half the packets (provisional reading of "the air's gap doubled")
+uint32_t FlightController::phaseTxIntervalMs() const
 {
-  return gapFromRate(transmitRate(), socOkay, gauge_.data().cellPercentage);
+  const uint32_t gap = transmitRate().fixedMs;
+  if (band_ == Band::Low && phase_.phase() == Phase::Air) {
+    return 2 * gap + radio_.timeOnAirMs(sizeof packet_);
+  }
+  return gap;
 }
 
-// Both log gaps for the charge now. Whether the air's one is used is logIfDue's call, each record
-void FlightController::updateLogGaps(bool socOkay)
+// Both log gaps, the fixed ones: the air logs in full in every band. Whether the air's one is used is
+// logIfDue's call, each record
+void FlightController::updateLogGaps()
 {
   const ChipSatSettings::Settings &s = ChipSatSettings::active();
   for (size_t p = 0; p < ChipSatSettings::kPhases; p++) {
-    logGapMs_[p] = gapFromRate(s.log[p], socOkay, gauge_.data().cellPercentage);
+    logGapMs_[p] = s.log[p].fixedMs;
   }
   flashLog_.setGroundGapMs(logGapMs_[static_cast<size_t>(Phase::Ground)]);
 }
@@ -814,8 +988,8 @@ void FlightController::buildPacket(ChipSatTelemetry::TelemetryPacket &into, bool
 }
 
 // The flash log's ring decides what gets written (FlashLog.h), this only makes the records. While the
-// board logs as air that's one per the air's battery band. Otherwise one per the faster of the ground
-// gap and the air's fixed gap, whatever the air's bands say: the ground only writes at 580 pending, so
+// board logs as air that's one per the air's gap. Otherwise one per the faster of the ground gap and
+// the air's fixed gap: the ground only writes at 580 pending, so
 // the ring has to fill at the rate a take-off expects, and a ground gap faster than that has to get
 // its own records (board 18 at 20 ms ground, 100 s air made one per 100 s). 0 is every IMU reading.
 // Asked here and not in updateLogGaps, because boot-air can end between two cycles. The writer runs
@@ -905,6 +1079,7 @@ bool FlightController::transmitDue() const
 
 void FlightController::runCycle()
 {
+  const bool wasAsleep = asleep_;
   ++cycle_;
   ChipSatLog::setCycle(cycle_);
   phaseDue_ = false;
@@ -948,29 +1123,45 @@ void FlightController::runCycle()
 
   transmit();
 
-  txIntervalMs_ = phaseTxIntervalMs(reads.socOkay);
-  updateLogGaps(reads.socOkay);
+  txIntervalMs_ = phaseTxIntervalMs();
+  updateLogGaps();
   if (asleep_) {
     jitter_ ^= jitter_ << 13;
     jitter_ ^= jitter_ >> 17;
     jitter_ ^= jitter_ << 5;
-    txIntervalMs_ = ChipSatSettings::parkedWakeMs(ChipSatSettings::active()) + jitter_ % (2 * kLandedJitterMs + 1) - kLandedJitterMs;
+    txIntervalMs_ = parkedWakeMs() + jitter_ % (2 * kLandedJitterMs + 1) - kLandedJitterMs;
   }
 
   previousReadMs_ = system_.nowMs();
+  // parked inside this cycle's TX wait: the bench image's first wake stays at once (goAsleep)
+  if (kBenchParked && asleep_ && !wasAsleep) {
+    previousReadMs_ -= txIntervalMs_;
+  }
 
   LOG_I(Cyc, "end") {
     line.field("nextms", txIntervalMs_);
     line.field("logms", logGapMs_[static_cast<size_t>(phase_.logsAir() ? Phase::Air : Phase::Ground)]);
     line.field("phase", static_cast<unsigned int>(phase_.phase()));
-    line.field("battery", transmitRate().fromSoc && reads.socOkay);
+    line.field("band", bandWord(band_));
     line.field("durms", previousReadMs_ - reads.gateMs);
     line.field("stackfree", system_.stackUntouchedBytes());   // the least ever free between heap and stack
   }
 }
 
+// Every packet, the boot packet included, goes through sendHow here: one it holds back is logged as
+// built and never sent
 void FlightController::transmit()
 {
+  const Send how = sendHow();
+  if (how == Send::LogOnly) {
+    LOG_I(Tx, "held") {
+      line.field("band", bandWord(band_));
+      line.field("listening", listening_);
+      line.field("v", quietVolts_, 3);
+      line.field("sag", isnan(sagV_) ? kSagDefaultV : sagV_, 3);
+    }
+    return;
+  }
   bool freshSetup = false;
   if (!radioReady_) {
     freshSetup = true;
@@ -980,6 +1171,16 @@ void FlightController::transmit()
       LOG_E(Tx, "skipped") { line.field("reason", "radio"); }
       return;
     }
+  }
+
+  const bool low = how == Send::LowPower;
+  if (radio_.lowPower() != low && radio_.setLowPower(low) != Status::Ok) {
+    radioReady_ = false;
+    LOG_E(Tx, "skipped") {
+      line.field("reason", "power");
+      line.field("code", radio_.lastCode());
+    }
+    return;
   }
 
   LOG_D(Tx, "send") { line.field("step", "start"); }
@@ -1000,9 +1201,21 @@ void FlightController::transmit()
   const bool started = status == Status::Ok;
   if (started) {
     // time on air is exact, 100 ms covers TCXO start and ramp. waitMs keeps the GPS port read meanwhile
-    const uint32_t timeoutMs = radio_.timeOnAirMs(sizeof(packet_)) + 100;
+    const uint32_t onAirMs = radio_.timeOnAirMs(sizeof(packet_));
+    const uint32_t timeoutMs = onAirMs + 100;
+    bool sagRead = false;
     while (!radio_.transmitDone() && system_.nowMs() - startMs <= timeoutMs) {
       system_.waitMs(1);
+      const uint32_t sentMs = system_.nowMs() - startMs;
+      if (!sagRead && sentMs >= kSagMinOnAirMs && sentMs + kSagReadBeforeEndMs >= onAirMs) {
+        sagRead = true;
+        float loaded = NAN;
+        if (!isnan(quietVolts_) && gauge_.readVolts(loaded) == Status::Ok) {
+          // A low power packet's sag doubled for the settings' power, the same estimate sendHow halves by
+          const float sag = fmaxf(quietVolts_ - loaded, 0.0f);
+          sagV_ = low ? 2.0f * sag : sag;
+        }
+      }
       imu_.service();
       if (!asleep_) {
         sampleSensors();
@@ -1026,6 +1239,8 @@ void FlightController::transmit()
       line.field("ok", true);
       line.field("code", radio_.lastCode());
       line.field("ms", txMs);
+      line.field("low", low);
+      line.field("sag", sagV_, 3);
     }
   } else {
     radioReady_ = false;   // set the radio up again before the next packet

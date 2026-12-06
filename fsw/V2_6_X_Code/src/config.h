@@ -98,9 +98,10 @@ constexpr uint32_t kUtcAnchorIntervalMs = 10000;
 // why only the air is logged at that rate by default. Records go into a RAM ring first; on the ground
 // only one per ground gap reaches the chip, so a take-off still writes the 30 s before it. The ring
 // only moves at 580 pending on the ground, so while the board doesn't log as air the records come at
-// the faster of the ground gap and the air's FIXED gap, whatever the air's bands say.
-// The gaps are in the settings block, these are what a fresh image carries, flat: the bands equal
-// the fixed gap, so a fresh image never moves with the battery. ms, ground then air. A gap of 0 is
+// the faster of the ground gap and the air's gap.
+// The gaps are in the settings block, these are what a fresh image carries. ms, ground then air. The
+// block's battery tables are still written but ignored: the log runs at its fixed gap in every battery
+// band (app/Battery.h, 2026-12-05). A gap of 0 is
 // every IMU reading (20 Hz) in either phase, all of it kept. On the ground that fills the 2 MB chip
 // in about 27 minutes and then overwrites the oldest sectors, older flights included (decided
 // 2026-11-06; from 2026-10-22 a ground 0 wrote nothing, before that it was every reading too).
@@ -123,7 +124,7 @@ constexpr uint32_t kLogSystemRunMs = 30000;
 constexpr uint8_t  kLogSystemRuns = 8;   // runs open at once, 20 bytes each. Full, the oldest is written early
 
 // Flight phases (app/Phase.h): the ground and the air. Into the air on the IMU moving, tumbling or
-// near 0 g, or on the live altitude alone: a clean climb, or a steady descent with the IMU quiet.
+// near 0 g, or on the live altitude alone: a clean climb, or height lost with the IMU quiet.
 // Back to the ground only after the IMU has been quiet a long time. Barometer readings converted
 // during a transmission never reach the phase: on 2026-11-01 those read about 46 m high at 22 dBm,
 // desk boards went to the air on them, and one stayed there 46 minutes and wrapped its chip
@@ -144,14 +145,20 @@ constexpr uint32_t kLandedMs = 30000;           // no moving reading this long, 
 // No moving reading this long is the ground whatever the altitude says. Boards lying still on
 // 2026-11-08 read under 0.14 m/s2 and 2 deg/s while their barometer jumped too much to read flat, and
 // board 17 transmitted back to back until its battery browned out 8.5 min after touchdown. A running
-// drone reads moving within seconds, a fall the barometer sees resets the count (kDescentStepM), and
+// drone reads moving within seconds, a fall the barometer sees resets the count (kFallingM), and
 // a tumble takes a board back to the air at once (kTumbleRadPerSec), so a minute costs little air
 // time and strands a board for a minute at most
 constexpr uint32_t kLandedImuMs = 60000;
 constexpr uint32_t kGroundQuietMs = 180000;     // instead of kLandedMs when no altitude was live all flight
-constexpr uint32_t kDescentBinMs = 1000;        // the barometer is falling when kDescentBins of these in a row
-constexpr uint8_t  kDescentBins = 4;            // each have their lowest and highest reading kDescentStepM
-constexpr float    kDescentStepM = 5.0f;        // under the bin before: 5 m/s for 3 s
+// No landing rule ends the air sooner than this after going up, nor boot-air sooner than this after a
+// start: long enough for a board to fall and get a GPS reading, or to be jerked so the IMU's motion
+// rules take over (the user, 2026-12-05). Only park() cuts boot-air short, for the bench image and a
+// low battery. The settings block can set it per board (Settings.h); this is what 0 there means. Over
+// kBootAirMaxMs it still lets boot-air end at kBootAirMaxMs
+#ifndef CHIPSAT_AIR_MIN_S   // bench builds can shorten the phase times; a settings block still overrides
+#define CHIPSAT_AIR_MIN_S 180
+#endif
+constexpr uint32_t kAirMinMs = CHIPSAT_AIR_MIN_S * 1000UL;
 constexpr uint32_t kBootAirMaxMs = 300000;      // ms of uptime, boot-air logging ends here at the latest
 constexpr float    kFlatAltitudeM = 3.0f;       // flat: each second's lowest and highest barometer reading both stay within this
 constexpr float    kFlatAltitudeGpsM = 15.0f;   // the same on GPS altitude
@@ -177,25 +184,50 @@ constexpr uint32_t kTurnSpanMs = 5000;
 // sleeps and wakes once a parked wake interval for one packet (FlightController.h). A good fix is the
 // receiver's trusted 3D fix with its own hAcc under kFixGoodMm. The first can take up to kFixFirstMs
 // from landing, the rest of kFixesHeld up to kFixMoreMs from the first, not necessarily in a row, and
-// the best found is held. None in kFixFirstMs parks holding no position (the user, 2026-11-30)
-constexpr uint32_t kFixGoodMm = 10000;
+// the best found is held. None in kFixFirstMs parks holding no position (the user, 2026-11-30). Both
+// times, and kParkedFixMs below, can be set per board in the settings block; these are what 0 means
+// there. kFixLowMs stays whatever they are set to
+// the receiver's own hAcc estimate; 30 m (the user, 2026-12-05) since bench and partly covered sky
+// rarely reach 10 m, and a 30 m position still finds a board
+constexpr uint32_t kFixGoodMm = 30000;
 constexpr uint8_t  kFixesHeld = 3;
-constexpr uint32_t kFixFirstMs = 300000;
-constexpr uint32_t kFixMoreMs = 300000;
+#ifndef CHIPSAT_FIX_FIRST_S
+#define CHIPSAT_FIX_FIRST_S 300
+#endif
+constexpr uint32_t kFixFirstMs = CHIPSAT_FIX_FIRST_S * 1000UL;
+#ifndef CHIPSAT_FIX_MORE_S
+#define CHIPSAT_FIX_MORE_S 300
+#endif
+constexpr uint32_t kFixMoreMs = CHIPSAT_FIX_MORE_S * 1000UL;
 constexpr uint32_t kFixAfterLandingMs = 30000;  // the first no sooner than this after landing
 constexpr uint32_t kLandedJitterMs = 2000;      // each wake interval parked moves up to this either way, so boards that landed together don't keep colliding
 // Parked, a wake every parked wake interval and a GPS search every so many wakes, both in the settings
 // block, where 0 is these. The search stops at the first good fix, which replaces the held one; the
 // wakes between look for none (the user, 2026-11-30)
-constexpr uint32_t kParkedWakeMsDefault = 600000;     // 10 min (decided 2026-12-03)
-constexpr uint16_t kParkedFixEveryDefault = 6;        // so once an hour at the default wake
-constexpr uint32_t kParkedFixMs = 120000;
-// Parked, one barometer reading at each Stop1 chunk (kSleepMaxMs). One more than kParkedStepM off the
-// ground keeps the MCU up reading it every kEnvIntervalMs for kParkedWatchMs, each reading to the
-// phase, so a climb or a steady descent wakes the board for good. Both provisional until the
-// barometer is tested, like kDescentRateMps
+#ifndef CHIPSAT_PARKED_WAKE_S
+#define CHIPSAT_PARKED_WAKE_S 600
+#endif
+constexpr uint32_t kParkedWakeMsDefault = CHIPSAT_PARKED_WAKE_S * 1000UL;     // 10 min (decided 2026-12-03)
+#ifndef CHIPSAT_PARKED_FIX_EVERY
+#define CHIPSAT_PARKED_FIX_EVERY 6
+#endif
+constexpr uint16_t kParkedFixEveryDefault = CHIPSAT_PARKED_FIX_EVERY;        // so once an hour at the default wake
+#ifndef CHIPSAT_PARKED_FIX_S
+#define CHIPSAT_PARKED_FIX_S 120
+#endif
+constexpr uint32_t kParkedFixMs = CHIPSAT_PARKED_FIX_S * 1000UL;
+// Parked, one barometer reading every kParkedBaroEveryChunks Stop1 chunks (kSleepMaxMs), about 20 s. One
+// more than kParkedStepM off the ground keeps the MCU up reading it every kEnvIntervalMs for
+// kParkedWatchMs, each reading to the phase, so a climb or a descent (kDescentM) wakes the board for
+// good. Both provisional until the barometer is tested
 constexpr float    kParkedStepM = 3.0f;
 constexpr uint32_t kParkedWatchMs = 10000;
+// Not every chunk: the motion wake catches a board being moved, so this is for one carried up level,
+// seen within the ~20 s (decided 2026-12-03). The gauge is read on the same chunk, and a wake's packet
+// takes that reading while it is younger than kParkedGaugeMaxAgeMs; 5 s under kGaugeMaxAgeMs leaves the
+// wake time to reach its packet with the soc still valid
+constexpr uint32_t kParkedBaroEveryChunks = 5;
+constexpr uint32_t kParkedGaugeMaxAgeMs = kGaugeMaxAgeMs - 5000;
 // Gravity this far from where it lay when it fell asleep is a board that was moved: awake again. The
 // same 15 deg as kTurnedRad, picked, not measured. Gravity only, so the heading the magnetometer
 // corrects on a still board (70.6 deg once on board 17) can't wake it
@@ -208,19 +240,37 @@ constexpr float    kPhaseBaselineRateMps = 0.3f; // the ground baseline only fol
 constexpr float    kPhaseBaselineGain = 0.02f;   // per altitude reading, so about 10 s to settle on the barometer
 constexpr float    kRiseGainM = 15.0f;          // climbed this far above the baseline on the barometer, whatever the IMU says, is the air
 constexpr float    kRiseGainGpsM = 30.0f;       // on GPS altitude: it drifted 13 m on the ground on 2026-10-13
-// Falling this fast on the live altitude, every reading for this long, is the air with the IMU quiet.
-// Provisional until the barometer is tested: the drone drops fell at 7-9 m/s, a lift or stairs is
-// 1-3 m/s, so the in-air descent's 5 m/s (kDescentStepM); 2 s, so a 46 m transmit step, 0.8 s of
-// fast readings on the rate window, can't pass, and GPS needs two seconds in a row
-constexpr float    kDescentRateMps = 5.0f;
-constexpr uint32_t kDescentHeldMs = 2000;
+// Height lost on the live altitude within a window is the air with the IMU quiet, and on the barometer
+// falling holds a board in the air, so a slow fall that neither tumbles nor turns isn't landed
+// mid-fall (the user, 2026-12-05). The drone drops averaged 6.9-8.9 m/s, their slowest seconds not
+// measured; the slowest fall expected is about 1.7 m/s, so 10 m within 6 s on the barometer, the
+// climb's scale and well over its 3 m flat. GPS altitude is noisier, so 25 m within 10 s; the
+// barometer is the one that sees a short drop. A carry-down faster than about 1.7 m/s (a lift, the
+// stairs) is then a take-off too, which the user accepted. Falling is 6 m within 4 s, 1.5 m/s, on the
+// barometer. Each source is judged on its own and either is enough, to go up or to stay up (the user,
+// 2026-12-05: not one sensor alone for a fall), so GPS falling holds a board in the air with the
+// barometer flat. On GPS 6 m is inside its noise, so 15 m within 8 s, about 1.9 m/s: provisional,
+// picked, not measured, like the rest
+constexpr float    kDescentM = 10.0f;
+constexpr uint32_t kDescentWindowMs = 6000;
+constexpr float    kDescentGpsM = 25.0f;
+constexpr uint32_t kDescentGpsWindowMs = 10000;
+constexpr float    kFallingM = 6.0f;
+constexpr uint32_t kFallingWindowMs = 4000;
+constexpr float    kFallingGpsM = 15.0f;
+constexpr uint32_t kFallingGpsWindowMs = 8000;
+// GPS altitude reaches the phase only from a trusted fix (the driver's valid: 3D, fixOK) whose own
+// vertical accuracy estimate (NAV-PVT vAcc) is this or better. The same as kFlatAltitudeGpsM: a
+// reading that may be off by more than what counts as flat can't say flat or falling (the user,
+// 2026-12-05, picked)
+constexpr uint32_t kGpsAltitudeVaccMm = 15000;
+constexpr uint32_t kDescentSlotMs = 500;        // the windows' step, so each reaches back up to this much further
 constexpr uint32_t kAltitudeStaleMs = 3000;     // an altitude source older than this is not live
 
 // How often a packet goes out: the gap after each, per flight phase (app/Phase.h), as a fresh image
 // carries them in its settings block; the dashboard writes a board's own. Each phase has a fixed gap
-// and may follow the battery instead, with its own table: one gap per state-of-charge band, so a
-// board running down spends its last charge on fewer packets. Off by default in every phase. A
-// phase that follows the battery still uses its fixed gap while the gauge cannot be read.
+// and a battery table (the defaults below fill the block's bytes), which this firmware ignores: the
+// battery bands (app/Battery.h, 2026-12-05) slow a board running down instead.
 // Battery data is read and sent every packet either way.
 // Order: ground, air.
 // The air is the whole flight and its gap is the flight rate; CHIPSAT_TX_INTERVAL_MS sets it on the
@@ -304,6 +354,45 @@ constexpr float kSeaLevelPressureHpa = 1013.25f;
 
 // Fuel gauge
 constexpr uint32_t kGaugeRetryMs = 10000;   // how often read() tries again to start a MAX17048 that failed
+// Every start reads it before anything else is switched on: with hibernate off VCELL is converted
+// every 250 ms, so two reads this far apart make the second a conversion from now, not one from up
+// to 45 s back in hibernate or from before the reset. A start that takes longer than kGaugeStartMaxMs
+// over all of it has no reading (app/Battery.h, Unknown)
+constexpr uint32_t kGaugeSettleMs = 300;
+constexpr uint32_t kGaugeStartMaxMs = 1000;
+
+// Battery bands (app/Battery.h), from the gauge's cell voltage. The board dies below about 3.3 V and
+// does not come back until about 3.5 V (the user's observation of this power circuit, 2026-12-05),
+// so Nominal is over 3.50 V, Low 3.40-3.50 V and Critical under 3.40 V. Going up takes kBandRise*,
+// so a cell resting back up after a packet can't flip it every few seconds; at a start there is no
+// band to rise from and the plain lines apply. Hysteresis proposed and approved 2026-12-05, not tested
+constexpr float    kBandLowV = 3.40f;
+constexpr float    kBandNominalV = 3.50f;
+constexpr float    kBandRiseLowV = 3.45f;
+constexpr float    kBandRiseNominalV = 3.55f;
+// VCELL under this sets STATUS.VL, which the gauge keeps through an MCU reset and a brown-out (it runs
+// off the cell): set at a start, the last run went down near the 3.3 V cut, one band lower. 20 mV
+// steps. Only from the register map, never seen set on a board
+constexpr float    kDiedUnderLoadV = 3.32f;
+// A reading this soon after a transmission ended, or during one, never moves the band: the cell is
+// still recovering from the load. Picked, not measured
+constexpr uint32_t kQuietAfterTxMs = 1000;
+// The transmit gate. The last quiet voltage less the last packet's sag must stay at or above
+// kTxFloorV, 50 mV over the 3.3 V cut, or the packet goes at kLowPowerDbm, or is only logged. The sag
+// is the quiet voltage less a VCELL read kSagReadBeforeEndMs before the transmission's end, taken only
+// once it has been on air kSagMinOnAirMs, a whole conversion under load; a shorter packet keeps the
+// sag as it was. Before any: kSagDefaultV, from the 3.86 to 3.66 V drop seen sending back to back
+// (estimate)
+constexpr float    kTxFloorV = 3.35f;
+constexpr float    kSagDefaultV = 0.15f;
+constexpr uint32_t kSagReadBeforeEndMs = 100;
+constexpr uint32_t kSagMinOnAirMs = 300;
+// Low and Critical at a start: no packet, kStartListenMs at 20 Hz for a take-off rule, else parked.
+// Landed in Low, one fix window of kFixLowMs; Critical none. Parked in Low or Critical, a wake every
+// kParkedWakeLowMs and no GPS search (approved 2026-12-05; later from the observed solar charge)
+constexpr uint32_t kStartListenMs = 10000;
+constexpr uint32_t kFixLowMs = 120000;
+constexpr uint32_t kParkedWakeLowMs = 1200000;   // 20 min
 
 // Radio
 // From the build like the spreading factor below, so the ground app can put one board on another
@@ -328,6 +417,9 @@ constexpr float    kRadioBandwidthKhz = 125.0f;
 #endif
 constexpr uint8_t  kRadioSpreadingFactor = CHIPSAT_SPREADING_FACTOR;   // 5 to 12
 constexpr int8_t   kRadioTargetDbm = CHIPSAT_TARGET_DBM;   // LE: 10, 14, 15. HP: 14, 17, 20, 22
+// The battery's low power packet (app/Battery.h), on either module. A placeholder for the user to set,
+// 0 dBm picked 2026-12-05. -20 to 10: the module's lowest row turned down (constants.h paSettingsLowest)
+constexpr int8_t   kLowPowerDbm = 0;
 constexpr uint8_t  kRadioCodingRate = 7;   // 4/7
 constexpr uint8_t  kRadioSyncWord = 0x12;
 constexpr uint16_t kRadioPreambleLength = 8;

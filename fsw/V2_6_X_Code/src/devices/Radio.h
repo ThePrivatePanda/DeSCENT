@@ -20,6 +20,10 @@ public:
   ChipSatPlatform::Status setOutputPower();
   // Also puts the current limit back to 60 mA LP / 140 mA HP (DS_SX1261-2 Rev 2.2 Table 5-2)
   ChipSatPlatform::Status applyPaConfig();
+  // kLowPowerDbm instead of the settings' power, from this call on, the setup steps above included.
+  // Writes the PA rows at once
+  ChipSatPlatform::Status setLowPower(bool low);
+  bool lowPower() const { return lowPower_; }
 
   // Transmit in three steps so the caller can do the waiting, see FlightController::transmit
   ChipSatPlatform::Status startTransmit(const uint8_t *data, size_t length);
@@ -40,6 +44,7 @@ private:
   ChipSatPlatform::System &system_;
   int16_t lastCode_ = 0;
   int16_t ldroCode_ = 0;
+  bool lowPower_ = false;
 };
 
 } // namespace ChipSatDevices

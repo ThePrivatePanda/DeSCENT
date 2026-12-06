@@ -99,6 +99,13 @@ Status Radio::applyPaConfig()
 }
 
 // Same steps as RadioLib's own transmit() (SX126x.cpp:195), minus its wait loop
+Status Radio::setLowPower(bool low)
+{
+  lowPower_ = low;
+  lastCode_ = lora.setOutputPower(low ? kLowPowerDbm : kPaPowerDbm);
+  return fromCode(lastCode_);
+}
+
 Status Radio::startTransmit(const uint8_t *data, size_t length)
 {
   lastCode_ = lora.standby();

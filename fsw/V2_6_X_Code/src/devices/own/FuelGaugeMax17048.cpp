@@ -56,6 +56,11 @@ bool FuelGauge::start()
   if (poweredUp) {
     write16(kGaugeRegStatus, status & ~(static_cast<uint16_t>(kGaugeStatusResetIndicator) << 8));
   }
+  // Every start, since a POR puts both back: hibernate off, so VCELL is converted every 250 ms and
+  // not every 45 s, about 20 uA more parked (datasheet figures from memory, not measured here). The
+  // low alert at kDiedUnderLoadV, the high one off
+  write16(kGaugeRegHibrt, 0x0000);
+  write16(kGaugeRegValrt, static_cast<uint16_t>(static_cast<uint16_t>(kDiedUnderLoadV / 0.02f + 0.5f) << 8 | 0xFF));
 
   LOG_I(Soc, "init") {
     line.field("ok", true);
@@ -70,6 +75,17 @@ Status FuelGauge::begin()
 {
   LOG_I(Soc, "start");
   if (start()) {
+    // The latch the last run left, then cleared for this one. ALRT goes with it, or the pin stays
+    // low (not wired on these boards as far as we know)
+    uint16_t status = 0;
+    uint16_t config = 0;
+    if (read16(kGaugeRegStatus, status) == Status::Ok) {
+      diedUnderLoad_ = ((status >> 8) & kGaugeStatusVoltageLow) != 0;
+      write16(kGaugeRegStatus, status & ~(static_cast<uint16_t>(kGaugeStatusVoltageLow) << 8));
+    }
+    if (read16(kGaugeRegConfig, config) == Status::Ok) {
+      write16(kGaugeRegConfig, config & ~kGaugeConfigAlert);
+    }
     return Status::Ok;
   }
   LOG_E(Soc, "init") {
@@ -139,6 +155,19 @@ Status FuelGauge::read()
   data_.updatedMs = system_.nowMs();
   data_.valid = true;
   return Status::Ok;
+}
+
+Status FuelGauge::readVolts(float &volts)
+{
+  if (!ready_) {
+    return Status::NotReady;
+  }
+  uint16_t raw = 0;
+  const Status status = read16(kGaugeRegVcell, raw);
+  if (status == Status::Ok) {
+    volts = static_cast<float>(raw) * 78.125e-6f;
+  }
+  return status;
 }
 
 } // namespace ChipSatDevices

@@ -29,8 +29,10 @@ Status FuelGauge::begin()
   const uint32_t startMs = system_.nowMs();
 
   for (uint8_t attempt = 0; attempt < kInitAttempts; ++attempt) {
+    // begin() resets the gauge, so the STATUS.VL latch is gone and diedUnderLoad() stays false
     if (gauge.begin(&bus_.arduinoWire())) {
       ready_ = true;
+      gauge.wake();   // hibernate off, VCELL every 250 ms
       LOG_I(Soc, "init") {
         line.field("ok", true);
         line.field("attempts", attempt + 1);
@@ -87,6 +89,15 @@ Status FuelGauge::read()
   data_.updatedMs = system_.nowMs();
   data_.valid = true;
   return Status::Ok;
+}
+
+Status FuelGauge::readVolts(float &volts)
+{
+  if (!ready_) {
+    return Status::NotReady;
+  }
+  volts = gauge.cellVoltage();
+  return isfinite(volts) ? Status::Ok : Status::BadData;
 }
 
 } // namespace ChipSatDevices

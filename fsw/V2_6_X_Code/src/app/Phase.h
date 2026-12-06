@@ -21,7 +21,7 @@ enum class Phase : uint8_t
 
 // After a reset the log and the transmit gap start as the air's so a reset mid-flight still keeps
 // the fall (the log decided 2026-10-22, the radio 2026-11-16), the phase on the ground. Boot-air ends
-// at rest, in the air or at kBootAirMaxMs
+// at rest once the air minimum is up, in the air, at kBootAirMaxMs, or on park()
 constexpr Phase kPhaseAtBoot = Phase::Ground;
 constexpr bool kLogAirAtBoot = true;
 
@@ -39,8 +39,9 @@ public:
   // are used, so the sea level it assumes does not matter
   void envSample(uint32_t nowMs, float altitudeM);
 
-  // A fresh GPS altitude, from a trusted 3D fix only: before the fix the receiver says 0
-  void gpsSample(uint32_t nowMs, float altitudeM);
+  // A fresh GPS altitude, from a trusted 3D fix only: before the fix the receiver says 0. One whose
+  // vertical accuracy estimate is over kGpsAltitudeVaccMm is not taken
+  void gpsSample(uint32_t nowMs, float altitudeM, uint32_t vAccMm);
 
   // A fresh IMU reading: the magnitude of the linear acceleration and of the rotation rate, and of
   // the acceleration the sensor feels, gravity included (about 9.8 at rest, near 0 falling free),
@@ -55,7 +56,13 @@ public:
   // (kWhyTilted) or the IMU's stability detector (kWhyMoved). As a moving reading at 1 Hz, 20 Hz and
   // the quiet timers from now
   void movedAsleep(uint32_t nowMs, uint8_t why);
-  void park();   // CHIPSAT_BENCH_PARKED: on the ground and landed, with boot-air over
+  // On the ground and landed, with boot-air over at once, air minimum or not: CHIPSAT_BENCH_PARKED, and a
+  // board parked on a low battery. The phase itself is left as it is
+  void park();
+
+  // No landing rule ends the air sooner than this after going up, nor boot-air sooner than this
+  // after a start. The settings' air minimum, kAirMinMs until set
+  void setAirMinMs(uint32_t ms) { airMinMs_ = ms; }
 
   Phase phase() const { return phase_; }
 
@@ -77,7 +84,8 @@ public:
   uint8_t airWhy() const { return airWhy_; }
   uint8_t airPart() const { return airPart_; }
 
-  // Which altitude is live, as of the last sample: the barometer first, else GPS
+  // Which altitude the log line and the parked watch read, as of the last sample: the barometer
+  // first, else GPS. The phase judges each live one on its own
   AltitudeSource altitudeSource() const { return source_; }
 
   // The vertical rate over the last second on the deciding source, m/s, up positive. 0 without one
@@ -87,10 +95,16 @@ public:
   float aboveGroundM() const;
 
 private:
-  // One altitude source: its history for the rate and the ground it climbs from
+  // One altitude source: its history for the rate, the ground it climbs from and the height it lost,
+  // each judged on its own (the user, 2026-12-05)
   struct Track
   {
     static constexpr uint8_t kHistory = 8;
+    static constexpr uint8_t kSmoothOf = 4;   // the newest readings each kept value is taken from
+    static constexpr uint32_t kSlots = ChipSatConfig::kDescentGpsWindowMs / ChipSatConfig::kDescentSlotMs + 1;
+    static_assert(ChipSatConfig::kDescentWindowMs <= ChipSatConfig::kDescentGpsWindowMs &&
+                  ChipSatConfig::kFallingWindowMs <= ChipSatConfig::kDescentGpsWindowMs &&
+                  ChipSatConfig::kFallingGpsWindowMs <= ChipSatConfig::kDescentGpsWindowMs, "kSlots holds the longest window");
     float histM[kHistory] = {};
     uint32_t histMs[kHistory] = {};
     uint8_t count = 0;
@@ -102,7 +116,18 @@ private:
     uint32_t lastMs = 0;
     float riseGainM = 0.0f;   // how far above the baseline is the air, on this source
     float flatM = 0.0f;       // how far each second's lowest and highest may spread and still be flat
-    uint32_t descentFromMs = 0;   // the last reading not falling kDescentRateMps, or the first after a gap
+    float descentM = 0.0f;    // lost this far within descentWindowMs is the air
+    uint32_t descentWindowMs = 0;
+    float fallingM = 0.0f;    // and this far within fallingWindowMs holds it there
+    uint32_t fallingWindowMs = 0;
+    bool falling = false;     // on the last judge, for the event when it starts
+
+    // By time, the highest kept in each kDescentSlotMs of the longest window, NAN for none, and the
+    // newest kept. One is kept per reading from the kSmoothOf-th after a gap on
+    float keptM[kSlots] = {};
+    uint32_t keptSlot = UINT32_MAX;
+    float smoothM = 0.0f;
+    uint8_t sinceGap = 0;
 
     // The second filling now, and the span of whole seconds before it that stayed flat
     uint32_t binIndex = UINT32_MAX;
@@ -119,24 +144,18 @@ private:
 
     bool live(uint32_t nowMs) const;
     void closeBin();
+    void keep(uint32_t nowMs);
+    float lostM(uint32_t nowMs, uint32_t windowMs, uint32_t *lowSinceMs = nullptr) const;
     bool flatFor(uint32_t nowMs, uint32_t spanMs) const { return live(nowMs) && flat && flatToMs - flatSinceMs >= spanMs; }
-  };
-
-  // A second of barometer readings, its lowest and highest
-  struct Bin
-  {
-    uint32_t index = UINT32_MAX;
-    float minM = 0.0f;
-    float maxM = 0.0f;
   };
 
   void sample(Track &t, uint32_t nowMs, float altitudeM);
   Track *deciding(uint32_t nowMs);
   void judge(uint32_t nowMs);
   void enter(Phase next, uint32_t nowMs, uint8_t why, uint8_t part);   // ChipSatLog codes for the event
-  uint8_t sourcePart() const;
-  uint8_t landing(uint32_t nowMs, Track *t);   // the kWhy code, 0 still in the air
-  bool descending(uint32_t nowMs) const;
+  uint8_t partOf(const Track &t) const;
+  bool flat(uint32_t nowMs) const;    // every live source flat by its own rule
+  uint8_t landing(uint32_t nowMs);   // the kWhy code, 0 still in the air
   bool turned(uint32_t nowMs, const ChipSatSensors::Quaternionf &q);
   void clearSlot(uint32_t slot);
   void settle();
@@ -149,12 +168,13 @@ private:
   bool landed_ = false;
   uint8_t airWhy_ = 0;
   uint8_t airPart_ = 0;
+  uint32_t airMinMs_ = ChipSatConfig::kAirMinMs;
+  uint32_t airSinceMs_ = 0;   // when it last went to the air, for airMinMs_
   AltitudeSource source_ = AltitudeSource::None;
 
   Track baro_;
   Track gps_;
   bool altitudeSeen_ = false;   // a source was live at some point of this air, or of the ground before a pad landing
-  Bin bins_[ChipSatConfig::kDescentBins + 1];   // by time, the one filling and the kDescentBins before it
 
   // The last kMotionWindowMs of IMU readings by time, a bit for each slot whose reading moved. The
   // slots a gap skips are empty, so a slow feed can't stretch the window
@@ -164,9 +184,7 @@ private:
   uint16_t movedCount_ = 0;
 
   bool imuValid_ = false;   // readings coming. The window is kept through a gap but only counts while they are
-  uint32_t stillSinceMs_ = 0;   // the last moving reading, falling reading or take-off. No reading is quiet
-
-  bool falling_ = false;   // descending() on the last judge, for the event when it starts
+  uint32_t stillSinceMs_ = 0;   // the last moving reading or take-off, or where a fall came down to (lostM). No reading is quiet
 
   // the tumble: from its first reading over kTumbleRadPerSec to its last. A free fall: every reading
   // under kFreeFallMps2 since
