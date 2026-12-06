@@ -270,9 +270,11 @@
         const keys = [['module', o.module], ['csid', o.csid], ['sf', o.sf], ['dbm', o.dbm], ['log', o.log], ['mhz', o.mhz]];
         // One rate per slot, ground transmit, air transmit, ground log, air log: fixed0..3 in
         // ms, follow0..3 as 0 or 1, soc0..3 the thresholds and socms0..3 the intervals, comma
-        // separated. parkms is the parked wake interval and parkgps the wakes per GPS search, 0
-        // for the firmware's own. layout says which block they are for.
-        keys.push(['layout', o.layout], ['parkms', o.parkms], ['parkgps', o.parkgps]);
+        // separated. parkms is the parked wake interval and parkgps the wakes per GPS search, and
+        // airmins, fixfirsts, fixmores and parkfixs the four times in seconds, 0 for the firmware's
+        // own. layout says which block they are for.
+        keys.push(['layout', o.layout], ['parkms', o.parkms], ['parkgps', o.parkgps],
+          ['airmins', o.airmins], ['fixfirsts', o.fixfirsts], ['fixmores', o.fixmores], ['parkfixs', o.parkfixs]);
         for (let p = 0; p < 4; p++) {
           for (const k of ['fixed', 'follow', 'soc', 'socms']) keys.push([k + p, o[k + p]]);
         }

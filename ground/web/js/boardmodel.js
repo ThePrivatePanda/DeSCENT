@@ -330,12 +330,39 @@
     return (k === 1 ? 'every wake' : 'every ' + k + ' wakes') + (Number(n) === 0 ? ' (firmware default)' : '');
   }
 
-  // The Write step's rows for the parked values, [what, was, now]. A block from before them has
+  // The four times in the block, in seconds: the box, the block's field, the app's form key, and
+  // the firmware's default for 0 (config.h kAirMinMs, kFixFirstMs, kFixMoreMs, kParkedFixMs) and
+  // the most usable() takes (Settings.h).
+  const TIMES = [
+    { key: 'airmin', field: 'airMinS', form: 'airmins', label: 'Air at least', what: 'air minimum', def: 180, max: 3600 },
+    { key: 'fixfirst', field: 'fixFirstS', form: 'fixfirsts', label: 'First fix within', what: 'time for a first fix', def: 300, max: 3600 },
+    { key: 'fixmore', field: 'fixMoreS', form: 'fixmores', label: 'More fixes within', what: 'time for more fixes', def: 300, max: 3600 },
+    { key: 'parkfix', field: 'parkFixS', form: 'parkfixs', label: 'Parked search', what: 'parked GPS search', def: 120, max: 1800 },
+  ];
+
+  // The times the draft asks for, in TIMES's order. Blank is 0, the firmware's own, as with the
+  // parked values; half typed is NaN.
+  function draftTimes(d) {
+    return TIMES.map((t) => (d[t.key] === undefined || String(d[t.key]).trim() === '' ? 0 : typed(d[t.key])));
+  }
+
+  function timeStop(d) {
+    const want = draftTimes(d);
+    const t = TIMES.find((t, i) => !Number.isInteger(want[i]) || want[i] < 0 || want[i] > t.max);
+    return t ? 'The ' + t.what + ' has to be 0 to ' + t.max + ' s, a whole number, 0 for the firmware\'s ' + t.def + ' s.' : '';
+  }
+
+  function timeWords(t, s) {
+    return Number(s) === 0 ? t.def + ' s (firmware default)' : Number(s) + ' s';
+  }
+
+  // The Write step's rows for the parked values and the times, [what, was, now]. A block from before them has
   // none, and the write gives it them.
   function parkChanges(settings, draft) {
     const want = draftPark(draft);
     const out = [];
     [['Parked wake interval', settings.parkMs, want.ms, parkWakeWords], ['GPS search', settings.parkWakes, want.wakes, parkGpsWords]]
+      .concat(draftTimes(draft).map((now, i) => [TIMES[i].label, settings[TIMES[i].field], now, (v) => timeWords(TIMES[i], v)]))
       .forEach(([what, was, now, words]) => {
         const say = Number.isNaN(now) ? '—' : words(now);
         if (was == null) out.push([what, 'none in this firmware', say]);
@@ -371,9 +398,7 @@
       return 'Fill in ' + list + ' first.';
     }
     if (typed(d.csid) === CSID_UNSET) return 'Set a board id first.';
-    const park = parkStop(d);
-    if (park) return park;
-    return '';
+    return parkStop(d) || timeStop(d);
   }
 
   // A board's phase whose two columns don't share a switch or thresholds. The firmware doesn't
@@ -530,6 +555,7 @@
   function buildDiffers(settings, remembered, draft) {
     const s = settings;
     const none = { module: false, csid: false, sf: false, dbm: false, ground: false, air: false, park: false, parkn: false };
+    TIMES.forEach((t) => { none[t.key] = false; });
     if (!s || !draft) return none;
     const park = draftPark(draft);
     const out = {
@@ -540,6 +566,7 @@
       park: s.parkMs == null || Number(s.parkMs) !== park.ms,
       parkn: s.parkWakes == null || Number(s.parkWakes) !== park.wakes,
     };
+    draftTimes(draft).forEach((want, i) => { out[TIMES[i].key] = s[TIMES[i].field] == null || Number(s[TIMES[i].field]) !== want; });
     PHASES.forEach((ph, n) => { out[ph.key] = phaseChanges(s, draft, n).length > 0; });
     return out;
   }
@@ -724,7 +751,7 @@
 
   return {
     MODULE, uidWords, sameBoard, chipName, firmwareWords, stillOnProbe, probesChanged, probeToRead, probeToAutoRead, swapSeen, readButton, readToast, dropChoice, chipList, stepList, powerOptions, sfOptions, dbmWords,
-    flashWay, settingsTable, buildDiffers, phaseChanges, phaseRows, draftRate, draftStop, draftPark, parkChanges, parkWakeWords, parkGpsWords, PARK_DEFAULT_MS, PARK_DEFAULT_WAKES, sameRate, INERT_PERCENT, bandLabel, rateWords, logWords, logZero, LAYOUT, PHASES, GROUND, BANDS, FIXED, listeningOn, receiverName, namedBy, isNewer, receiverFirmware, receiverWords, isOtherBoardRefusal, headerSf,
+    flashWay, settingsTable, buildDiffers, phaseChanges, phaseRows, draftRate, draftStop, draftPark, parkChanges, parkWakeWords, parkGpsWords, PARK_DEFAULT_MS, PARK_DEFAULT_WAKES, TIMES, draftTimes, timeWords, sameRate, INERT_PERCENT, bandLabel, rateWords, logWords, logZero, LAYOUT, PHASES, GROUND, BANDS, FIXED, listeningOn, receiverName, namedBy, isNewer, receiverFirmware, receiverWords, isOtherBoardRefusal, headerSf,
     isSdr, programState, headerSfs, sfSpan, sfList, gainWords, gainSaid, sfLines, ERR_WORDS, FATAL,
   };
 });

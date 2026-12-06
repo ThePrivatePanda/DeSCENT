@@ -287,7 +287,7 @@ test('the radio table with no settings block is all dashes under the plain line'
 const RATE = (fixedMs, more) => Object.assign({ fixedMs, follow: false, percent: [75, 50, 35, 20], intervalMs: [10000, 30000, 60000, 120000, 180000] }, more || {});
 const FLAT = (ms, more) => RATE(ms, Object.assign({ intervalMs: [ms, ms, ms, ms, ms] }, more || {}));
 // the ground's two slots one ground rate, as the page writes them since 2026-11-16
-const BLOCK = { layoutVersion: 4, csid: 255, module: 'le', sf: 7, dbm: 14, setBy: 'build', txIntervalMs: 10000, transmit: [RATE(60000), RATE(10000)], log: [FLAT(60000), FLAT(50)], parkMs: 0, parkWakes: 0, olderSlots: [], reservedClear: true };
+const BLOCK = { layoutVersion: 4, csid: 255, module: 'le', sf: 7, dbm: 14, setBy: 'build', txIntervalMs: 10000, transmit: [RATE(60000), RATE(10000)], log: [FLAT(60000), FLAT(50)], parkMs: 0, parkWakes: 0, airMinS: 0, fixFirstS: 0, fixMoreS: 0, parkFixS: 0, olderSlots: [], reservedClear: true };
 // and one written before, its ground log apart from its transmit
 const APART = Object.assign({}, BLOCK, { log: [FLAT(10000), FLAT(50)] });
 
@@ -364,8 +364,16 @@ const DRAFT = { csid: '255', sf: 7, dbm: 14, p1l: '0.05' };
 test('a row is marked as replaced only when the build would change what the board holds', () => {
   const s = BLOCK;
   const same = DRAFT;
-  const none = { module: false, csid: false, sf: false, dbm: false, ground: false, air: false, park: false, parkn: false };
+  const none = { module: false, csid: false, sf: false, dbm: false, ground: false, air: false, park: false, parkn: false,
+    airmin: false, fixfirst: false, fixmore: false, parkfix: false };
   assert.deepStrictEqual(B.buildDiffers(s, 'le', same), none);
+  // The four times the same way, each on its own.
+  assert.deepStrictEqual(B.buildDiffers(s, 'le', Object.assign({}, same, { airmin: '', parkfix: '0' })), none);
+  assert.deepStrictEqual(B.buildDiffers(s, 'le', Object.assign({}, same, { fixmore: '300' })), Object.assign({}, none, { fixmore: true }));
+  assert.deepStrictEqual(B.buildDiffers(Object.assign({}, s, { airMinS: null, fixFirstS: null, fixMoreS: null, parkFixS: null }), 'le', same),
+    Object.assign({}, none, { airmin: true, fixfirst: true, fixmore: true, parkfix: true }));
+  assert.deepStrictEqual(B.draftTimes({ airmin: '60', fixfirst: ' ', fixmore: '2.5', parkfix: '1x' }), [60, 0, 2.5, NaN]);
+  assert.deepStrictEqual(B.TIMES.map((t) => B.timeWords(t, 0)), ['180 s (firmware default)', '300 s (firmware default)', '300 s (firmware default)', '120 s (firmware default)']);
   // The parked values: blank is the 0 the board holds, a number differs, and a block from before
   // them is replaced.
   assert.deepStrictEqual(B.buildDiffers(s, 'le', Object.assign({}, same, { park: '', parkn: ' ' })), none);

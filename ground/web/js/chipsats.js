@@ -433,6 +433,7 @@
     // blank (a block from before them) is written as 0, the firmware's own
     d.park = was && was.parkMs != null ? seconds(was.parkMs) : '';
     d.parkn = was && was.parkWakes != null ? String(was.parkWakes) : '';
+    B.TIMES.forEach((t) => { d[t.key] = was && was[t.field] != null ? String(was[t.field]) : ''; });
     return d;
   }
 
@@ -489,6 +490,7 @@
     const park = B.draftPark(d);
     out.parkms = String(park.ms);
     out.parkgps = String(park.wakes);
+    B.draftTimes(d).forEach((v, i) => { out[B.TIMES[i].form] = String(v); });
     return out;
   }
 
@@ -622,10 +624,13 @@ async function buildAndFlash() {
       const said = t.rows[3 + n];
       const parked = ground ? parkTable(settings, d, numBox, wrapChanged, differs) : '';
       const columns = ground ? '<th scope="col">Ground rate</th>' : '<th scope="col">Log every</th><th scope="col">Transmit every</th>';
-      return '<div class="phase' + (differs[ph.key] || (ground && (differs.park || differs.parkn)) ? ' changed' : '') + '">' +
+      return '<div class="phase' + (differs[ph.key] || (ground && (differs.park || differs.parkn || B.TIMES.some((t) => differs[t.key]))) ? ' changed' : '') + '">' +
         '<div class="phase-name"><span class="dot' + (n ? ' on' : '') + '"></span>' + ph.label + '</div>' +
         '<div class="phase-what">' + WHAT[n] + '</div>' +
-        '<label class="check"><input type="checkbox" data-build="p' + n + 'f"' + (follow ? ' checked' : '') + '> Set by battery level' + (ground ? '' : ' (changes both columns)') + '</label>' +
+        // The firmware's battery bands replaced this switch from 1.7 (2026-12-05): it still writes the
+        // block's bytes, which the board ignores
+        '<label class="check"><input type="checkbox" data-build="p' + n + 'f"' + (follow ? ' checked' : '') + ' disabled> Set by battery level' + (ground ? '' : ' (changes both columns)') + '</label>' +
+        '<p class="hint">Replaced by the firmware\'s battery bands: from 1.7 the board goes by its cell voltage and ignores this switch and its thresholds.</p>' +
         '<div class="ratewrap"><table class="rates"><thead><tr><th scope="col">Battery</th>' + columns +
           (settings ? '<th scope="col">On the board</th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
         (ground ? '<p class="hint">The gap after a packet, and between records kept on the chip. 0 is back to back and every reading (20 Hz).</p>'
@@ -662,8 +667,8 @@ async function buildAndFlash() {
     return '<div class="cs-steps">' + idCard + phaseCard + writeCard + '</div>';
   }
 
-  // The parked wake interval and the GPS search, under the ground rate. A blank or 0 box is the
-  // firmware's own, said beside it the way a 0 gap is
+  // The parked wake interval and the GPS search, and the four times, under the ground rate. A blank
+  // or 0 box is the firmware's own, said beside it the way a 0 gap is
   function parkTable(settings, d, numBox, wrapChanged, differs) {
     const zero = (v, words) => (String(v).trim() === '' || Number(v) === 0 ? '<span class="zero">' + words + '</span>' : '');
     const board = (v, words, changed) => '<td class="board"><div><span class="val' + (changed ? ' was' : '') + '">' +
@@ -677,7 +682,13 @@ async function buildAndFlash() {
         row('Wake', 'park', 's', String(wakeS), differs.park, 'firmware default, ' + wakeS + ' s', settings && settings.parkMs, B.parkWakeWords) +
         row('GPS search', 'parkn', 'wakes', String(B.PARK_DEFAULT_WAKES), differs.parkn, 'firmware default, every ' + B.PARK_DEFAULT_WAKES, settings && settings.parkWakes, B.parkGpsWords) +
       '</tbody></table></div>' +
-      '<p class="hint">Landed and asleep: the gap between wakes, 5 s to 1 h, and how many wakes to each GPS search, 1 to 1000. Blank or 0 is the firmware\'s own.</p>';
+      '<p class="hint">Landed and asleep: the gap between wakes, 5 s to 1 h, and how many wakes to each GPS search, 1 to 1000. Blank or 0 is the firmware\'s own.</p>' +
+      '<div class="ratewrap"><table class="rates"><thead><tr><th scope="col">Times</th><th scope="col">Seconds</th>' +
+        (settings ? '<th scope="col">On the board</th>' : '') + '</tr></thead><tbody>' +
+        B.TIMES.map((t) => row(t.label, t.key, 's', String(t.def), differs[t.key], 'firmware default, ' + t.def + ' s',
+          settings && settings[t.field], (v) => B.timeWords(t, v))).join('') +
+      '</tbody></table></div>' +
+      '<p class="hint">No landing sooner than the air time after going up, then up to the first fix time for a good fix and the more fixes time for 2 more, each up to 3600 s. Each parked search up to 1800 s. Blank or 0 is the firmware\'s own.</p>';
   }
 
   // The log level and the frequency, beside the radio settings. Without a tree the carried image

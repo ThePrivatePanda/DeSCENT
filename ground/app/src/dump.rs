@@ -115,7 +115,7 @@ pub struct SystemEvent {
 // The words are the codes' names in log/SystemEvent.h, lowercase and without their prefix, which
 // the test below holds them to. None for a code this build does not know
 pub fn source_word(source: u8) -> Option<&'static str> {
-    ["sensor", "bus", "phase", "radio", "flash"].get((source as usize).checked_sub(1)?).copied()
+    ["sensor", "bus", "phase", "radio", "flash", "battery"].get((source as usize).checked_sub(1)?).copied()
 }
 
 pub fn part_word(part: u8) -> Option<&'static str> {
@@ -129,6 +129,7 @@ pub fn what_word(source: u8, what: u8) -> Option<&'static str> {
         3 => &["toair", "toground", "descent", "bootairend", "imufast", "imuslow", "asleep", "awake"],
         4 => &["txfail", "txtimeout", "resetup"],
         5 => &["writefail", "erasestuck", "stopped"],
+        6 => &["nominal", "low", "critical"],
         _ => &[],
     };
     words.get((what as usize).checked_sub(1)?).copied()
@@ -147,10 +148,11 @@ pub fn reason_word(source: u8, what: u8, reason: u8) -> Option<String> {
             return Some(lines.join("+"));
         }
         (2, 5) => &["clearok", "clearlow", "clearsclheld"],
-        (3, _) => &["imumotion", "quiet", "quietnoalt", "barodescent", "imudead", "bootairlimit", "motionheld", "quiethigh", "moving", "goodfix", "quietimu", "tumbling", "freefall", "climb", "motionhint", "tilted", "descent", "pad", "nofix", "moved"],
+        (3, _) => &["imumotion", "quiet", "quietnoalt", "barodescent", "imudead", "bootairlimit", "motionheld", "quiethigh", "moving", "goodfix", "quietimu", "tumbling", "freefall", "climb", "motionhint", "tilted", "descent", "pad", "nofix", "moved", "gpsdescent"],
         (4, 1) => &["startrefused", "finishfailed"],
         (4, 3) => &["setupok", "setupfailed"],
         (5, 1) => &["notready", "timeout", "buserror", "noack", "baddata", "failed"],
+        (6, _) => &["start", "nogauge", "diedunderload", "volts"],
         _ => &[],
     };
     words.get(reason as usize - 1).map(|w| w.to_string())
@@ -2007,7 +2009,7 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
             .map(|(name, rest)| (name.to_string(), rest.split(';').next().unwrap().trim().parse::<u8>().unwrap()))
             .collect();
         assert!(codes.len() > 40, "{:?}", codes);
-        let sources = ["Sensor", "Bus", "Phase", "Radio", "Flash"];
+        let sources = ["Sensor", "Bus", "Phase", "Radio", "Flash", "Battery"];
         let mut checked = 0;
         for (name, n) in &codes {
             let word = |prefix: &str| name.strip_prefix(prefix).map(str::to_lowercase);
@@ -2016,7 +2018,7 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
             } else if let Some(w) = word("Part") {
                 assert_eq!(part_word(*n), Some(w.as_str()), "{}", name);
             } else if let Some(w) = word("Why") {
-                let any = (1..=5).any(|s| (1..=7).any(|what| reason_word(s, what, *n).as_deref() == Some(w.as_str())));
+                let any = (1..=6).any(|s| (1..=7).any(|what| reason_word(s, what, *n).as_deref() == Some(w.as_str())));
                 assert!(any, "{} = {} is no reason this reads", name, n);
             } else {
                 let (s, w) = sources.iter().enumerate().find_map(|(i, p)| word(p).map(|w| (i as u8 + 1, w))).unwrap_or_else(|| panic!("{}", name));

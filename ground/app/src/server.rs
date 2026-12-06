@@ -610,10 +610,12 @@ const MAX_UPLOAD: u64 = 512 * 1024;
 // image with some of them changed and the rest as built is nobody's intent. Per slot, in the
 // block's order (ground transmit, air transmit, ground log, air log): fixed0..3 in ms, follow0..3
 // as 0 or 1, soc0..3 as four thresholds and socms0..3 as five intervals, comma separated.
-// parkms is the parked wake interval and parkgps the parked wakes per GPS search, 0 for what
-// the firmware was built with. layout says which block the page means.
+// parkms is the parked wake interval and parkgps the parked wakes per GPS search, and airmins,
+// fixfirsts, fixmores and parkfixs the four times in seconds, 0 for what the firmware was built
+// with. layout says which block the page means.
 fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request>, String> {
-    let mut keys: Vec<String> = ["layout", "csid", "sf", "dbm", "parkms", "parkgps"].iter().map(|k| k.to_string()).collect();
+    const TIME_KEYS: [&str; crate::settings::TIMES] = ["airmins", "fixfirsts", "fixmores", "parkfixs"];
+    let mut keys: Vec<String> = ["layout", "csid", "sf", "dbm", "parkms", "parkgps"].iter().chain(TIME_KEYS.iter()).map(|k| k.to_string()).collect();
     for key in ["fixed", "follow", "soc", "socms"] {
         keys.extend((0..crate::settings::SLOTS).map(|p| format!("{}{}", key, p)));
     }
@@ -656,13 +658,17 @@ fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request
             interval_ms: list(&format!("socms{}", p), &format!("{} battery intervals", name))?,
         });
     }
-    // Layout 4 got the parked values without a new number, so a page from before them says 4
-    // and leaves them out. Written as zeros they would quietly be the firmware's defaults.
-    if asked(q, "parkms").is_none() || asked(q, "parkgps").is_none() {
+    // Layout 4 got the parked values and the times without a new number, so a page from before
+    // them says 4 and leaves them out. Written as zeros they would quietly be the firmware's defaults.
+    if ["parkms", "parkgps"].iter().chain(TIME_KEYS.iter()).any(|key| asked(q, key).is_none()) {
         return Err(stale);
     }
     let (park_ms, park_wakes) = (number("parkms", "parked wake interval")?, number("parkgps", "parked wakes per GPS search")?);
-    Ok(Some(crate::radio::Request { csid, sf, dbm, rates, park_ms, park_wakes }))
+    let mut times = [0i64; crate::settings::TIMES];
+    for (t, key) in TIME_KEYS.iter().enumerate() {
+        times[t] = number(key, crate::settings::TIME_WORDS[t])?;
+    }
+    Ok(Some(crate::radio::Request { csid, sf, dbm, rates, park_ms, park_wakes, times }))
 }
 
 // "set for board 9, SF12 at 15 dBm; ground transmit every 60 s, log every 10 s; air transmit
@@ -679,6 +685,14 @@ fn settings_words(asked: &crate::settings::Asked) -> String {
         let wake = if asked.park_ms == 0 { String::from("as built") } else { format!("every {} s", asked.park_ms as f64 / 1000.0) };
         let gps = if asked.park_wakes == 0 { String::from("as built") } else { format!("every {} wakes", asked.park_wakes) };
         parts.push(format!("parked, a wake {}, a GPS search {}", wake, gps));
+    }
+    if asked.times.iter().any(|s| *s != 0) {
+        let said: Vec<String> = crate::settings::TIME_WORDS
+            .iter()
+            .zip(asked.times)
+            .map(|(word, s)| if s == 0 { format!("{} as built", word) } else { format!("{} {} s", word, s) })
+            .collect();
+        parts.push(said.join(", "));
     }
     format!("set for board {}, SF{} at {} dBm; {}", asked.csid, asked.sf, asked.dbm, parts.join("; "))
 }
@@ -1958,26 +1972,29 @@ mod tests {
             ("fixed1", "0"), ("follow1", "1"), ("soc1", "90, 60,30,5"), ("socms1", "1,2,3,4,5"),
             ("fixed2", "10000"), ("follow2", "0"), ("soc2", "75,50,35,20"), ("socms2", "10000,10000,10000,10000,10000"),
             ("fixed3", "50"), ("follow3", "0"), ("soc3", "75,50,35,20"), ("socms3", "50,50,50,50,50"),
-            ("parkms", "120000"), ("parkgps", "0")];
+            ("parkms", "120000"), ("parkgps", "0"), ("airmins", "60"), ("fixfirsts", "0"), ("fixmores", "420"), ("parkfixs", "90")];
         all.extend_from_slice(&per);
         let got = settings_asked(&pairs(&all)).unwrap().unwrap();
         assert_eq!((got.csid, got.sf, got.dbm, got.rates.len()), (9, 12, 15, 4));
-        assert_eq!((got.park_ms, got.park_wakes), (120_000, 0));
+        assert_eq!((got.park_ms, got.park_wakes, got.times), (120_000, 0, [60, 0, 420, 90]));
         assert_eq!(got.rates[1], crate::radio::RateRequest { fixed_ms: 0, follow: true, percent: vec![90, 60, 30, 5], interval_ms: vec![1, 2, 3, 4, 5] });
         assert_eq!(got.rates[0].fixed_ms, 60000);
         assert_eq!(got.rates[3].interval_ms, vec![50; 5]);
-        let e = settings_asked(&pairs(&all[..all.len() - 3])).unwrap_err();
+        let e = settings_asked(&pairs(&all[..all.len() - 7])).unwrap_err();
         assert!(e.contains("no air log battery intervals"), "{}", e);
-        // A page from before the parked values still says layout 4: it is told to reload, not
-        // given the firmware's defaults behind its back.
-        for cut in [1, 2] {
+        // A page from before the parked values or the times still says layout 4: it is told to
+        // reload, not given the firmware's defaults behind its back.
+        for cut in [1, 4, 5, 6] {
             let e = settings_asked(&pairs(&all[..all.len() - cut])).unwrap_err();
             assert!(e.contains("older than the app") && e.contains("reload"), "{}", e);
         }
         let mut bad = all.clone();
         let last = bad.len() - 1;
-        bad[last] = ("parkgps", "1.5");
+        bad[last - 4] = ("parkgps", "1.5");
         assert!(settings_asked(&pairs(&bad)).unwrap_err().contains("parked wakes per GPS search has to be a whole number"));
+        let mut bad = all.clone();
+        bad[last] = ("parkfixs", "1 min");
+        assert!(settings_asked(&pairs(&bad)).unwrap_err().contains("parked GPS search has to be a whole number"));
         // A tab from before layout 4 would have its transmit slots written as log rates. With
         // no layout or an older one it is told to reload.
         for stale in [&all[1..], &all[1..5]] {
@@ -2017,7 +2034,7 @@ mod tests {
         let flat = |ms: i64| crate::radio::RateRequest { interval_ms: vec![ms; 5], ..rr(ms) };
         for image in flight.usable() {
             let power = if image.module == "hp" { 22 } else { 15 };
-            let wanted = crate::radio::Request { csid: 9, sf: 12, dbm: power, rates: vec![rr(60_000), rr(500), flat(1000), flat(50)], park_ms: 0, park_wakes: 0 };
+            let wanted = crate::radio::Request { csid: 9, sf: 12, dbm: power, rates: vec![rr(60_000), rr(500), flat(1000), flat(50)], park_ms: 0, park_wakes: 0, times: [0; 4] };
             let (bytes, words) = set_for(image.bytes, image.module, &radio, &wanted).unwrap();
             assert_eq!(words, format!("set for board 9, SF12 at {} dBm; ground transmit every 60 s, log every 1 s; air transmit every 0.5 s, log every 0.05 s", power));
             assert_eq!(bytes.len(), image.bytes.len());
@@ -2054,6 +2071,14 @@ mod tests {
             assert!(words.ends_with("; parked, a wake as built, a GPS search every 5 wakes"), "{}", words);
             let e = set_for(image.bytes, image.module, &radio, &crate::radio::Request { park_ms: 1_000, ..wanted.clone() }).unwrap_err();
             assert!(e.contains("parked wake interval of 1000 ms"), "{}", e);
+            // The times the same way, each said only when one of them is set.
+            let timed = crate::radio::Request { times: [60, 0, 420, 90], ..wanted.clone() };
+            let (bytes, words) = set_for(image.bytes, image.module, &radio, &timed).unwrap();
+            assert!(words.ends_with(" log every 0.05 s; air minimum 60 s, time for a first fix as built, time for more fixes 420 s, parked GPS search 90 s"), "{}", words);
+            let Ok((crate::settings::Found::Block(s), _)) = crate::settings::find_at(&bytes) else { panic!("{}", image.file) };
+            assert_eq!(s.times, Some([60, 0, 420, 90]));
+            let e = set_for(image.bytes, image.module, &radio, &crate::radio::Request { times: [0, 0, 0, 1801], ..wanted.clone() }).unwrap_err();
+            assert!(e.contains("parked GPS search of 1801 s"), "{}", e);
             let mut fast = wanted.clone();
             fast.rates[3].interval_ms[4] = 5;
             let e = set_for(image.bytes, image.module, &radio, &fast).unwrap_err();

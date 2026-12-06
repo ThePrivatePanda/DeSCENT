@@ -629,6 +629,9 @@ fn meaning(e: &dump::SystemEvent) -> &'static str {
         (5, 1) => "Writing a record to the flash chip failed. The reason is the error the chip driver gave.",
         (5, 2) => "Erasing a sector of the flash chip ran past its time limit. The board treats the chip as stuck and stops logging for the rest of this boot.",
         (5, 3) => "Logging to the flash chip stopped for the rest of this boot: nothing after this is on the chip. The detail is how many records it holds.",
+        (6, 1) => "The battery band went to nominal, the cell over its upper line: every phase runs as set. The reason says what decided it and the detail is the cell voltage.",
+        (6, 2) => "The battery band went to low, the cell between its two lines: no packet at a start (it listens a few seconds for a take-off, else parks), parked straight away on the ground if it never flew, every other packet in the air, one short fix search after landing, and parked wakes further apart with no fix search. The reason says what decided it and the detail is the cell voltage.",
+        (6, 3) => "The battery band went to critical, the cell under its lower line: no packet at a start, parked straight away on the ground, nothing sent in the air (it still logs) with the GPS in standby, no fix search after landing, and parked wakes further apart, each packet at low power. The reason says what decided it and the detail is the cell voltage.",
         _ => "A code this build of the app does not know.",
     }
 }
@@ -660,6 +663,7 @@ fn reason_meaning(e: &dump::SystemEvent) -> Option<String> {
         (3, "quiet") => "the IMU read no movement for long enough, with the altitude flat where the rule needs it",
         (3, "quietnoalt") => "the IMU read no movement for the longer time, since no altitude was live at any point in the air",
         (3, "barodescent") => "the barometer read a steady fall",
+        (3, "gpsdescent") => "GPS altitude read a steady fall, which holds the board in the air whatever the barometer says",
         (3, "imudead") => "older firmware: the IMU gave no valid reading for a minute, so the altitude alone decided",
         (3, "bootairlimit") => "boot-air ran to its time limit, whatever the sensors said",
         (3, "motionheld") => "older firmware: moving without a break for its held time, altitude live and no climb",
@@ -672,7 +676,7 @@ fn reason_meaning(e: &dump::SystemEvent) -> Option<String> {
         (3, "climb") => "the altitude rose the set amount above where the board rested, on readings taken clear of a transmission",
         (3, "motionhint") => "many IMU readings in the last few seconds showed movement: a drone running, the board handled or carried",
         (3, "tilted") => "at a wake while asleep, gravity was more than the set angle from where the board lay when it fell asleep: it was turned or picked up",
-        (3, "descent") => "the live altitude, the barometer or GPS, fell steadily at the set rate for the set time, whatever the IMU read",
+        (3, "descent") => "the live altitude, the barometer or GPS, lost the set height within the set time, whatever the IMU read (older firmware: fell at the set rate for the set time)",
         (3, "pad") => "on the ground since boot-air ended without flying, and still by a landing's rules, so it counts as landed",
         (3, "nofix") => "no good GPS fix in the set time after landing, so it parked holding no position",
         (3, "moved") => "asleep, the IMU's stability detector felt the board leave rest and woke it at once",
@@ -680,6 +684,10 @@ fn reason_meaning(e: &dump::SystemEvent) -> Option<String> {
         (4, "finishfailed") => "the radio started but reported a failure at the end",
         (4, "setupok") => "the setup worked",
         (4, "setupfailed") => "the setup failed",
+        (6, "start") => "the gauge read at the start, before the radio or anything else",
+        (6, "nogauge") => "the gauge gave no reading at the start, which counts as low",
+        (6, "diedunderload") => "the gauge's latch said the cell went under its alert voltage before this start, so one band under what it read",
+        (6, "volts") => "a reading clear of any transmission crossed a line; in the air it only ever goes down",
         _ => return None,
     };
     Some(said.to_string())
@@ -711,6 +719,7 @@ fn detail_words(e: &dump::SystemEvent) -> String {
         (5, 1) => format!("next record {}", d),
         (5, 2) => format!("sector {}", d),
         (5, 3) => format!("{} on the chip", plural(d as usize, "record")),
+        (6, _) if d != 0 => format!("{:.3} V", d as f64 / 1000.0),
         _ if d == 0 => String::new(),
         _ => format!("detail {}", d),
     }

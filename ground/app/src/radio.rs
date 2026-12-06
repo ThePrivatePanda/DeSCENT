@@ -41,6 +41,7 @@ pub struct Request {
     pub rates: Vec<RateRequest>,   // ground transmit, air transmit, ground log, air log
     pub park_ms: i64,
     pub park_wakes: i64,
+    pub times: [i64; crate::settings::TIMES],   // seconds, settings::TIME_WORDS's order
 }
 
 // The numbers inside the first [ ] after a field of that name.
@@ -238,6 +239,9 @@ impl Radio {
         if let Some(t) = crate::settings::park_trouble(r.park_ms, r.park_wakes) {
             return Err(t);
         }
+        if let Some(t) = crate::settings::times_trouble(&r.times) {
+            return Err(t);
+        }
         Ok(Asked {
             csid: r.csid as u8,
             sf: r.sf as u8,
@@ -246,6 +250,7 @@ impl Radio {
             log: [rates[2].clone(), rates[3].clone()],
             park_ms: r.park_ms as u32,
             park_wakes: r.park_wakes as u16,
+            times: r.times.map(|v| v as u16),
         })
     }
 }
@@ -310,10 +315,10 @@ mod tests {
     }
 
     fn asking(csid: i64, sf: i64, dbm: i64, tx_interval_ms: i64) -> Request {
-        Request { csid, sf, dbm, rates: vec![rr(60_000), rr(tx_interval_ms), flat(1000), flat(50)], park_ms: 0, park_wakes: 0 }
+        Request { csid, sf, dbm, rates: vec![rr(60_000), rr(tx_interval_ms), flat(1000), flat(50)], park_ms: 0, park_wakes: 0, times: [0; 4] }
     }
     fn asked(csid: u8, sf: u8, dbm: i8, transmit: [Rate; PHASES]) -> Asked {
-        Asked { csid, sf, dbm, transmit, log: log_default(), park_ms: 0, park_wakes: 0 }
+        Asked { csid, sf, dbm, transmit, log: log_default(), park_ms: 0, park_wakes: 0, times: [0; 4] }
     }
 
     #[test]
@@ -455,6 +460,26 @@ mod tests {
             (60_000, 65_536, "every 65536 parked wakes"),
         ] {
             let e = t.check(&Request { park_ms: ms, park_wakes: wakes, ..asking(12, 9, 14, 1000) }, "le").unwrap_err();
+            assert!(e.contains(says), "{}", e);
+        }
+    }
+
+    #[test]
+    fn the_four_times_are_0_or_inside_the_firmwares_ranges() {
+        let t = table();
+        for times in [[0, 0, 0, 0], [60, 240, 420, 90], [3600, 3600, 3600, 1800], [1, 1, 1, 1]] {
+            let a = t.check(&Request { times, ..asking(12, 9, 14, 1000) }, "le").unwrap();
+            assert_eq!(a.times.map(i64::from), times);
+        }
+        for (times, says) in [
+            ([3601, 0, 0, 0], "air minimum of 3601 s, which has to be 0 to 3600"),
+            ([0, 3601, 0, 0], "time for a first fix of 3601 s"),
+            ([0, 0, 3601, 0], "time for more fixes of 3601 s"),
+            ([0, 0, 0, 1801], "parked GPS search of 1801 s, which has to be 0 to 1800"),
+            ([-1, 0, 0, 0], "air minimum of -1 s"),
+            ([0, 0, 0, 65_536], "parked GPS search of 65536 s"),
+        ] {
+            let e = t.check(&Request { times, ..asking(12, 9, 14, 1000) }, "le").unwrap_err();
             assert!(e.contains(says), "{}", e);
         }
     }

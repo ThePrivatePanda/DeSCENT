@@ -12,10 +12,10 @@ const CS12 = { uid: UID12, name: 'CS12', module: 'le', lastSeen: 2, firmware: 'f
 const RATE = (fixedMs, more) => Object.assign({ fixedMs, follow: false, percent: [75, 50, 35, 20], intervalMs: [10000, 30000, 60000, 120000, 180000] }, more || {});
 const FLAT = (ms, more) => RATE(ms, Object.assign({ intervalMs: [ms, ms, ms, ms, ms] }, more || {}));
 // the ground's two slots one ground rate, as the page writes them since 2026-11-16
-const block = (o) => Object.assign({ layoutVersion: 4, csid: 9, module: 'le', sf: 7, dbm: 14, setBy: 'build', txIntervalMs: 10000, transmit: [RATE(60000), RATE(10000)], log: [FLAT(60000), FLAT(50)], parkMs: 0, parkWakes: 0, olderSlots: [], reservedClear: true }, o);
+const block = (o) => Object.assign({ layoutVersion: 4, csid: 9, module: 'le', sf: 7, dbm: 14, setBy: 'build', txIntervalMs: 10000, transmit: [RATE(60000), RATE(10000)], log: [FLAT(60000), FLAT(50)], parkMs: 0, parkWakes: 0, airMinS: 0, fixFirstS: 0, fixMoreS: 0, parkFixS: 0, olderSlots: [], reservedClear: true }, o);
 // the fixture block's rates as the app is asked for them (slots: ground tx, air tx, ground log, air
 // log): the ground rate, its table too, in both ground slots
-const BLOCK_RATES = { layout: 4, parkms: '0', parkgps: '0' };
+const BLOCK_RATES = { layout: 4, parkms: '0', parkgps: '0', airmins: '0', fixfirsts: '0', fixmores: '0', parkfixs: '0' };
 [60000, 10000, 60000, 50].forEach((fixed, i) => {
   BLOCK_RATES['fixed' + i] = String(fixed); BLOCK_RATES['follow' + i] = '0';
   BLOCK_RATES['soc' + i] = '75,50,35,20';
@@ -245,7 +245,7 @@ test('the parked wake and GPS search sit under the ground rate, 0 or blank is th
   let h = p.sheet();
   assert.match(h, /data-build="park" value="120" placeholder="600"/);
   assert.match(h, /data-build="parkn" value="7" placeholder="6"/);
-  assert.doesNotMatch(h, /<span class="zero">firmware default/);
+  assert.doesNotMatch(h, /<span class="zero">firmware default, (600 s|every 6)/);
   assert.match(p.words(), /Parked Every On the board Wake s 120 s GPS search wakes every 7 wakes/);
   assert.match(p.words(), /No changes from the board/);
   assert.ok(h.indexOf('data-build="p0s"') < h.indexOf('data-build="park"') && h.indexOf('data-build="park"') < h.indexOf('data-build="p1s"'), 'in the ground phase');
@@ -302,6 +302,67 @@ test('the parked wake and GPS search sit under the ground rate, 0 or blank is th
   assert.match(p.words(), /Parked wake interval none in this firmware → 600 s \(firmware default\)/);
   await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
   assert.deepStrictEqual([p.o.flashed.parkms, p.o.flashed.parkgps], ['0', '0']);
+});
+
+test('the four times sit beside the parked values, in seconds, 0 or blank is the firmware default, and nonsense is refused', async () => {
+  const chips = [Object.assign({}, CS9, { firmware: 'flight', firmwareModule: 'le' })];
+  const sent = (p) => ['airmins', 'fixfirsts', 'fixmores', 'parkfixs'].map((k) => p.o.flashed[k]);
+  let p = await chipsats({ read: readOf(UID9, FLIGHT.firmware, block({ airMinS: 60, fixFirstS: 240, fixMoreS: 420, parkFixS: 90 })), chips });
+  let h = p.sheet();
+  assert.match(h, /data-build="airmin" value="60" placeholder="180"/);
+  assert.match(h, /data-build="fixfirst" value="240" placeholder="300"/);
+  assert.match(h, /data-build="fixmore" value="420" placeholder="300"/);
+  assert.match(h, /data-build="parkfix" value="90" placeholder="120"/);
+  assert.match(p.words(), /Times Seconds On the board Air at least s 60 s First fix within s 240 s More fixes within s 420 s Parked search s 90 s/);
+  assert.match(p.words(), /No changes from the board/);
+  assert.ok(h.indexOf('data-build="parkn"') < h.indexOf('data-build="airmin"') && h.indexOf('data-build="parkfix"') < h.indexOf('data-build="p1s"'), 'after the parked rows, in the ground phase');
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.deepStrictEqual(sent(p), ['60', '240', '420', '90']);
+
+  // 0 read stays 0 and says what it means; a box cleared is the 0 already there.
+  p = await chipsats({ read: FLIGHT, chips });
+  h = p.sheet();
+  assert.match(h, /data-build="airmin" value="0"/);
+  for (const s of [180, 300, 120]) assert.match(h, new RegExp('<span class="zero">firmware default, ' + s + ' s</span>'));
+  await p.fire('screen-chipsats', 'input', { 'data-build': 'fixmore' }, { tagName: 'INPUT', value: '' });
+  assert.match(p.words(), /No changes from the board/);
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.deepStrictEqual(sent(p), ['0', '0', '0', '0']);
+
+  p.o.flashed = undefined;
+  await p.fire('screen-chipsats', 'input', { 'data-build': 'airmin' }, { tagName: 'INPUT', value: '60' });
+  await p.fire('screen-chipsats', 'input', { 'data-build': 'parkfix' }, { tagName: 'INPUT', value: '30' });
+  assert.match(p.words(), /2 changes from the board Air at least 180 s \(firmware default\) → 60 s Parked search 120 s \(firmware default\) → 30 s/);
+  assert.match(p.sheet(), /<div class="phase changed"><div class="phase-name"><span class="dot"><\/span>Ground/, 'the ground phase is marked changed');
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.deepStrictEqual(sent(p), ['60', '0', '0', '30']);
+
+  for (const [key, value, says] of [
+    ['airmin', '3601', /The air minimum has to be 0 to 3600 s, a whole number, 0 for the firmware's 180 s\./],
+    ['fixfirst', '2.5', /The time for a first fix has to be 0 to 3600 s/],
+    ['fixmore', '-1', /The time for more fixes has to be 0 to 3600 s/],
+    ['parkfix', '1801', /The parked GPS search has to be 0 to 1800 s, a whole number, 0 for the firmware's 120 s\./],
+    ['parkfix', '1x', /parked GPS search has to be 0 to 1800 s/],
+  ]) {
+    p = await chipsats({ read: FLIGHT, chips });
+    await p.fire('screen-chipsats', 'input', { 'data-build': key }, { tagName: 'INPUT', value });
+    assert.match(p.sheet(), /data-buildembed="1"[^>]*disabled/, key + ' ' + value);
+    assert.match(p.words(), says, key + ' ' + value);
+    await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+    assert.equal(p.o.flashed, undefined, key + ' ' + value);
+  }
+  for (const [key, value] of [['airmin', '3600'], ['fixfirst', '1'], ['parkfix', '1800']]) {
+    p = await chipsats({ read: FLIGHT, chips });
+    await p.fire('screen-chipsats', 'input', { 'data-build': key }, { tagName: 'INPUT', value });
+    assert.match(p.sheet(), /data-buildembed="1"(?![^>]*disabled)[^>]*>/, key + ' ' + value);
+  }
+
+  // A block from before them has none, and the write gives it the defaults.
+  p = await chipsats({ read: readOf(UID9, FLIGHT.firmware, block({ airMinS: null, fixFirstS: null, fixMoreS: null, parkFixS: null })), chips });
+  assert.match(p.sheet(), /data-build="airmin" value=""/);
+  assert.match(p.words(), /Air at least none in this firmware → 180 s \(firmware default\)/);
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.deepStrictEqual(sent(p), ['0', '0', '0', '0']);
 });
 
 test('ticking the switch does not change logging until a box is edited, whatever the log box says', async () => {
