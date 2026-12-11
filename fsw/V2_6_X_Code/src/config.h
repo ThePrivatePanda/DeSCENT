@@ -89,6 +89,10 @@ constexpr uint32_t kGaugeMaxAgeMs = 30000;
 constexpr uint32_t kEnvIntervalMs = 200;
 constexpr uint32_t kEnvConversionMs = 120;   // x16 takes 113, see kEnvOversampling
 constexpr uint32_t kGpsIntervalMs = 500;     // the receiver only has a new one each second
+// A trusted fix after none sends a packet at once, whatever the rate (the user, 2026-12-11), so a board on
+// the pad says it has GPS without being shaken into the air. No more often than this, so a fix that
+// comes and goes can't keep the radio on
+constexpr uint32_t kFixPacketMinGapMs = 10000;
 constexpr uint32_t kGaugeIntervalMs = 1000;
 
 // How often the uptime is tied to GPS time in the log and on the console, once the receiver has it

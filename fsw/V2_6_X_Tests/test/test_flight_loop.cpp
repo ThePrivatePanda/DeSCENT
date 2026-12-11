@@ -1158,6 +1158,27 @@ static void testFixToHold()
   check(zero, "and its packets carry 0, 0 with the GPS bit clear, no position, not a point");
 }
 
+// A first trusted fix goes out at once, not at the next 60 s ground packet (the user, 2026-12-11), and a
+// fix that holds doesn't keep forcing packets
+static void testFixSentAtOnce()
+{
+  std::unique_ptr<Board> board = boot(0xFFFFFFFF);
+  world.fixFromMs = 200000;
+  runUntil(*board, 230000);
+  uint32_t first = 0;
+  size_t within = 0;
+  for (uint32_t t : world.txStart) {
+    if (t >= 200000 && first == 0) {
+      first = t;
+    }
+    within += t >= 200000 && t < 215000 ? 1 : 0;
+  }
+  printf("     first fix at 200000 ms, packet at %u ms, %u packets in the next 15 s\n", static_cast<unsigned int>(first),
+         static_cast<unsigned int>(within));
+  check(first >= 200000 && first <= 202500, "a first fix goes out within about 2 s, whatever the ground rate");
+  check(within <= 2, "a fix that holds forces no more packets");
+}
+
 // A board that never flew lands too (the user, 2026-11-30). Lying still after boot-air with fixes to
 // be had it parks on its third, 30 s after; with none it parks 5 min after landing, holding no
 // position. The phase stays the ground, so the landing makes no packet due
@@ -1408,7 +1429,8 @@ static void testAsleepGps()
   world.utcFromMs = fakeNow;
   const uint32_t backMs = fakeNow;
   const size_t searchesBack = world.searches.size();
-  runUntil(*board, fakeNow + 100000);
+  // up to before the next search in its turn, about 100 s on, which an earlier packet can move nearer
+  runUntil(*board, fakeNow + 90000);
   const std::vector<ChipSatTelemetry::TelemetryPacket> after = sentAfter(backMs);
   size_t freshAt = after.size();
   for (size_t i = 0; i < after.size() && freshAt == after.size(); ++i) {
@@ -1692,6 +1714,34 @@ static void testAsleepGroundZero()
 // stable, INT falls and ends the Stop1, and the board is awake at once saying moved, the IMU at 20 Hz.
 // Put down again it parks once the 30 s of quiet are over, on the fix it held: no fix window started
 // over, so no fresh fix in its packets (the user, 2026-11-30)
+// A launch during a parked GPS search: the IMU is up for the search, so a moving reading ends it and
+// wakes the board then, not when the search runs out (the user, 2026-12-11)
+static void testMoveDuringSearch()
+{
+  // the run is the same every time: once to find when the first parked search starts (a whole search
+  // runs inside one loop() call), then again with the board moved 5 s into it
+  std::unique_ptr<Board> board = boot(0xFFFFFFFF);
+  runUntil(*board, 5000000);
+  check(!world.gpsWakes.empty(), "a parked board's first search, to move it during");
+  const uint32_t searchFrom = world.gpsWakes.empty() ? 0 : world.gpsWakes.front();
+  board = boot(0xFFFFFFFF);
+  world.moveAtMs = searchFrom + 5000;
+  runUntil(*board, world.moveAtMs - 1000);
+  const size_t mark = captured.size();
+  runUntil(*board, world.moveAtMs + 4000);
+  // without the IMU looked at during the search it would only wake when the 2 min search ran out
+  const size_t air = captured.find(": now phase=1", mark);
+  unsigned int airMs = 0;
+  if (air != std::string::npos) {
+    const size_t from = captured.rfind('\n', air) + 1;
+    sscanf(captured.c_str() + from, "%*s %*s %u", &airMs);
+  }
+  printf("     search from %u ms, moving from %u ms, in the air at %u ms\n", static_cast<unsigned int>(searchFrom),
+         static_cast<unsigned int>(world.moveAtMs), airMs);
+  check(air != std::string::npos && airMs >= world.moveAtMs && airMs <= world.moveAtMs + 2000,
+        "moved mid-search: in the air within 2 s, not when the 2 min search runs out");
+}
+
 static void testMotionWake()
 {
   using namespace ChipSatLog;
@@ -2303,6 +2353,8 @@ int main()
   testFixToHold();
   testSetTimes();
   testPadLanding();
+  testFixSentAtOnce();
+  testMoveDuringSearch();
   testAsleep();
   testAsleepGauge();
   testAsleepGps();

@@ -511,6 +511,7 @@ bool FlightController::readBarometerParked()
 // until gravity says otherwise. Health isn't run, an IMU that won't wake gets one pin reset a wake here
 void FlightController::cycleAsleep()
 {
+  fixDue_ = false;
   const uint32_t startMs = system_.nowMs();
   const bool imuUp = wakeImu();
   readForPacket();
@@ -529,6 +530,21 @@ void FlightController::cycleAsleep()
     while (!fresh && system_.nowMs() - searchFromMs < searchMs) {
       system_.waitMs(1);
       imu_.service();
+      // The IMU is up for the search and its INT fires on every report, so a moving reading here is the
+      // motion wake: a launch mid-search goes to the air now, not when the search runs out (the user,
+      // 2026-12-11)
+      const ChipSatSensors::IMUData &imu = imu_.data();
+      if (imu.linearAccelerationValid && imu.gyroscopeValid && imu.gyroscopeUpdatedMs >= searchFromMs) {
+        const ChipSatSensors::Vector3f &a = imu.linearAccelerationMps2;
+        const ChipSatSensors::Vector3f &g = imu.gyroscopeRadPerSec;
+        if (sqrtf(a.x * a.x + a.y * a.y + a.z * a.z) >= kQuietAccelMps2 ||
+            sqrtf(g.x * g.x + g.y * g.y + g.z * g.z) >= kQuietGyroRadPerSec) {
+          phase_.movedAsleep(system_.nowMs(), ChipSatLog::kWhyMoved);
+          wakeUp(ChipSatLog::kPartImu, ChipSatLog::kWhyMoved, 0);
+          fixKept_ = true;
+          return;
+        }
+      }
       gps_.service();
       if (system_.nowMs() - gpsReadMs_ >= kGpsIntervalMs) {
         gps_.read();
@@ -681,6 +697,12 @@ void FlightController::sampleSensors()
   if (now - gpsReadMs_ >= kGpsIntervalMs) {
     gps_.read();
     gpsReadMs_ = now;
+    const bool fix = gps_.data().valid;
+    if (fix && !hadFix_ && (fixDueMs_ == 0 || now - fixDueMs_ >= kFixPacketMinGapMs)) {
+      fixDue_ = true;
+      fixDueMs_ = now;
+    }
+    hadFix_ = fix;
   }
 
   if (now - gaugeReadMs_ >= kGaugeIntervalMs) {
@@ -872,6 +894,7 @@ bool FlightController::fixGood(uint32_t nowMs) const
 void FlightController::goAsleep(uint32_t nowMs)
 {
   asleep_ = true;
+  fixDue_ = false;
   if (!fixKept_) {
     heldFix_ = fixes_ > 0 ? bestFix_ : ChipSatSensors::GPSData();
   }
@@ -1074,7 +1097,8 @@ void FlightController::anchorUtc(uint32_t nowMs)
 
 bool FlightController::transmitDue() const
 {
-  return phaseDue_ || system_.nowMs() - previousReadMs_ >= txIntervalMs_;
+  // parked, a wake's own search sends the fix, so the flag only speeds up an awake board
+  return phaseDue_ || (fixDue_ && !asleep_) || system_.nowMs() - previousReadMs_ >= txIntervalMs_;
 }
 
 void FlightController::runCycle()
@@ -1083,6 +1107,7 @@ void FlightController::runCycle()
   ++cycle_;
   ChipSatLog::setCycle(cycle_);
   phaseDue_ = false;
+  fixDue_ = false;
 
   const uint32_t now = system_.nowMs();
   CycleReads reads;

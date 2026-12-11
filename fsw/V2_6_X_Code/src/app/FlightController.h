@@ -145,6 +145,9 @@ private:
   uint16_t sentCounter_ = 0;   // the counter on the last packet handed to the radio, sent or not
   uint32_t previousReadMs_ = 0;
   bool phaseDue_ = false;   // a phase change wants the next packet now
+  bool fixDue_ = false;     // a fix just arrived, and the ground should hear it now
+  bool hadFix_ = false;
+  uint32_t fixDueMs_ = 0;
   uint32_t txIntervalMs_;
   uint32_t logGapMs_[ChipSatSettings::kPhases] = {};
   ChipSatPlatform::ResetCause resetCause_;
