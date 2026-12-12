@@ -1,5 +1,7 @@
 // ChipSat flight software. Board settings are in src/config.h
 
+#include <Arduino.h>
+
 #include "src/config.h"
 #include "src/platform/I2cBus.h"
 #include "src/platform/System.h"

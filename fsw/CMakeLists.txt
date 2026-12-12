@@ -93,21 +93,23 @@ add_library(arduino_core STATIC
   "${CORE}/cores/arduino/wiring_time.c")
 target_include_directories(arduino_core PRIVATE ${COMMON_INCLUDES})
 
-# the flight software. The .ino is plain C++ once Arduino.h is included first, which is all arduino-cli adds
 set(CHIPSAT_SKETCH "" CACHE FILEPATH "a bench sketch to build instead of the flight software")
 if(CHIPSAT_SKETCH)
   # a bench sketch includes the few .cpp files it needs itself, so globbing src/ would define them twice
-  set(SKETCH_INO "${CHIPSAT_SKETCH}")
+  set(SKETCH_MAIN "${CHIPSAT_SKETCH}")
   set(SKETCH_SOURCES "")
   # only the bench sketches use SPI.h. Its global SPI object has a constructor, so linking it into the
   # flight software costs 324 bytes of flash and 128 of RAM for something never called
   set(SPI_SOURCES "${CORE}/libraries/SPI/src/SPI.cpp" "${CORE}/libraries/SPI/src/utility/spi_com.c")
 else()
   set(SPI_SOURCES "")
-  set(SKETCH_INO "${SKETCH}/V2_6_X_Code.ino")
+  set(SKETCH_MAIN "${SKETCH}/main.cpp")
   file(GLOB_RECURSE SKETCH_SOURCES CONFIGURE_DEPENDS ${SKETCH}/src/*.cpp ${SKETCH}/src/*.c)
 endif()
-set_source_files_properties("${SKETCH_INO}" PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-x;c++;-include;Arduino.h")
+# a bench sketch is an .ino, plain C++ once Arduino.h is included first, which is all arduino-cli adds
+if(SKETCH_MAIN MATCHES "\\.ino$")
+  set_source_files_properties("${SKETCH_MAIN}" PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-x;c++;-include;Arduino.h")
+endif()
 
 # RadioLib and the core's SubGhz library, which its STM32WLx module talks to the radio through.
 # build.sh sets this only for a sketch that uses RadioLib. Linked as objects like arduino-cli does
@@ -121,7 +123,7 @@ if(CHIPSAT_RADIOLIB)
 endif()
 
 add_executable(chipsat
-  "${SKETCH_INO}"
+  "${SKETCH_MAIN}"
   ${SKETCH_SOURCES}
   "${CORE}/libraries/SrcWrapper/src/HAL/stm32yyxx_hal.c"
   "${CORE}/libraries/SrcWrapper/src/HAL/stm32yyxx_hal_comp.c"

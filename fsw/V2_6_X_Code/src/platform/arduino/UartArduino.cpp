@@ -8,7 +8,7 @@
 
 // Both ports get it, the define is the core's
 static_assert(SERIAL_TX_BUFFER_SIZE >= ChipSatConfig::kConsoleTxBufferBytes,
-              "build with -DSERIAL_TX_BUFFER_SIZE (CMakeLists.txt, or build_opt.h in the IDE)");
+              "build with -DSERIAL_TX_BUFFER_SIZE (CMakeLists.txt)");
 
 namespace ChipSatPlatform
 {

@@ -66,7 +66,7 @@ constexpr uint8_t kChipSatId = CHIPSAT_ID;   // per board, -DCHIPSAT_ID=12
 static_assert(kChipSatId != 0, "0 reads as a board that exists; 255 is the unset value");
 
 constexpr uint32_t kConsoleBaud = 115200;
-// The core's TX buffer, SERIAL_TX_BUFFER_SIZE, set in CMakeLists.txt and build_opt.h. A packet's
+// The core's TX buffer, SERIAL_TX_BUFFER_SIZE, set in CMakeLists.txt. A packet's
 // cycle prints about 900 bytes at log level 4 before the radio starts, and with the core's 64 bytes
 // the loop waited about 70 ms for them to go out, losing one or two IMU readings each transmission
 // (2026-11-08 pulls, gaps of 100-160 ms in the 20 Hz records). Holding a whole cycle, nothing waits

@@ -378,7 +378,7 @@ mod tests {
     fn the_sources_are_what_a_build_reads_and_not_the_tests_or_the_output() {
         for yes in [
             "V2_6_X_Code/src/config.h",
-            "V2_6_X_Code/V2_6_X_Code.ino",
+            "V2_6_X_Code/main.cpp",
             "V2_6_X_Tests/bench/flash_dump/flash_dump.ino",
             "V2_6_X_Tests/test/mock/Arduino.h",
             "V2_6_X_Tests/test/emit_radio_table.cpp",

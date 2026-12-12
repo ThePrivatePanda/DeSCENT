@@ -19,7 +19,7 @@ From fsw/, with only CMake installed:
 The first run downloads everything into fsw/deps, pinned and checked by sha256: the Arduino STM32
 core 2.12.0 and CMSIS sources, the compiler, ninja and OpenOCD. Deleting deps/ and build/ is always safe
 
-Arduino IDE still works: Generic WLE5JCIx, upload method SWD. It's needed for the library drivers,
+The library drivers (`-DCHIPSAT_<PART>_DRIVER=1`) need their libraries, which the build doesn't fetch,
 except RadioLib 7.1.2: build.sh fetches that for the bench sketches that use it (lrfhss_tx)
 
 - STM32 core 2.12.0
