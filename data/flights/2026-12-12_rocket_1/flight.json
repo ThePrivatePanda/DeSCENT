@@ -22,8 +22,8 @@
         "air_transmit_gap_ms": 1000
       },
       "battery_byte": "percent",
-      "streamer": "yes",
-      "streamer_source": "stated by the team on the day of the launch: red streamer for visibility, no parachute",
+      "streamer": "unknown",
+      "streamer_source": "the board stayed attached to the rocket and came down with it",
       "launch": {
         "uptime_ms": 3206963,
         "utc": "2026-12-12T15:46:41.270Z",
@@ -47,6 +47,7 @@
       "records_release_to_landing": 1340,
       "longest_gap_release_to_landing_ms": 65,
       "known_faults": [
+        "stayed attached to the rocket: its descent and landing are the rocket's, not a free fall of the board",
         "barometer readings taken during a transmission are metres to tens of metres off",
         "parked at the launch: the first 1.7 s or so of the boost are missing"
       ]

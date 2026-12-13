@@ -65,7 +65,7 @@ clean = fall[fall.transmitting == 0]
 
 ## Streamers
 
-The three boards on the 2026-12-12 rocket carried red streamers so they could be seen, and no parachutes. Some other tests were flown without one. Which ones isn't recorded, so `streamer` in flight.json is "unknown" for every other board. A streamer changes the fall speed and the spin, so don't put those falls together with bare ones.
+Boards 17 and 18 on the 2026-12-12 rocket fell with red streamers on them so they could be seen, and no parachutes. Board 15 stayed attached to the rocket and came down with it, so its descent is the rocket's and not a ChipSat's. Some other tests were flown without a streamer. Which ones isn't recorded, so `streamer` in flight.json is "unknown" for every other board. A streamer changes the fall speed and the spin, so don't put those falls together with bare ones.
 
 ## Left out
 
