@@ -1,0 +1,60 @@
+{
+  "id": "2026-10-13_drone_2",
+  "date": "2026-10-13",
+  "kind": "drone",
+  "vehicle": "drone",
+  "site": "drop field near 42.47, -76.37",
+  "t0": {
+    "utc": "2026-10-13T22:11:42.988Z",
+    "meaning": "start of the fast descent on GPS altitude"
+  },
+  "boards": [
+    {
+      "board": 13,
+      "data": "radio packets only",
+      "file": "board13_radio.csv",
+      "firmware": "V2.6 flight software, development build between 2026-10-05 and 2026-10-17 (version not recorded)",
+      "settings": {
+        "spreading_factor": 7,
+        "tx_power_dbm": null,
+        "radio_module": null,
+        "air_transmit_gap_ms": 0
+      },
+      "battery_byte": "percent",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "release": {
+        "utc": "2026-10-13T22:11:42.988Z",
+        "uncertainty_s": 2.79,
+        "how": "GPS altitude starts to fall faster than about 4 m/s between these packets"
+      },
+      "landing": {
+        "time_s": 12.26,
+        "utc": "2026-10-13T22:11:55.248Z",
+        "uncertainty_s": 0.23,
+        "how": "the board restarted between these packets, at ground height"
+      },
+      "records": 215,
+      "known_faults": [
+        "barometer never worked on this board",
+        "restarted at the landing"
+      ]
+    }
+  ],
+  "receivers": [
+    {
+      "receiver": "R2",
+      "station": "A",
+      "type": "LoRa board",
+      "spreading_factors": [
+        7
+      ],
+      "laptop_clock_ahead_of_gps_s": null
+    }
+  ],
+  "packets_and_crc_errors_heard": 218,
+  "known_faults": [
+    "noted as a drop on the day, but the board never turned faster than about 140 deg/s and sped up to about 16 m/s while moving sideways, unlike any other fall here: it may have come down with the drone",
+    "receiver times are the laptop clock, not checked against GPS on this day; on other days it was 0.1 to 2 s off"
+  ]
+}

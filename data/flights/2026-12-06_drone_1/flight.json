@@ -1,0 +1,100 @@
+{
+  "id": "2026-12-06_drone_1",
+  "date": "2026-12-06",
+  "kind": "drone",
+  "vehicle": "drone",
+  "site": "drop field near 42.47, -76.37",
+  "t0": {
+    "utc": "2026-12-06T16:28:53.463Z",
+    "meaning": "release of the first board"
+  },
+  "boards": [
+    {
+      "board": 15,
+      "data": "flash log",
+      "file": "board15.csv",
+      "boot": 1,
+      "firmware": "V2.6 flight software 1.7.0",
+      "settings": {
+        "spreading_factor": 11,
+        "tx_power_dbm": 22,
+        "radio_module": "HP",
+        "air_transmit_gap_ms": 0
+      },
+      "battery_byte": "percent",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "release": {
+        "uptime_ms": 364892,
+        "utc": "2026-12-06T16:28:53.463Z",
+        "uncertainty_s": 0.025,
+        "how": "first record turning at 100 deg/s or more that keeps turning"
+      },
+      "landing": {
+        "uptime_ms": 370553,
+        "time_s": 5.661,
+        "utc": "2026-12-06T16:28:59.136Z",
+        "uncertainty_s": 0.05,
+        "how": "last record at 100 deg/s or 10 m/s2 or more before the first 2 s at rest"
+      },
+      "clock": {
+        "gps_time_anchors": 130,
+        "heard_packets_used": 0,
+        "nearest_point_to_release_s": 2.5,
+        "utc_uncertainty_s": 0.06
+      },
+      "records": 2503,
+      "records_release_to_landing": 114,
+      "longest_gap_release_to_landing_ms": 51,
+      "known_faults": [
+        "barometer readings taken during a transmission are metres to tens of metres off"
+      ]
+    },
+    {
+      "board": 17,
+      "data": "flash log",
+      "file": "board17.csv",
+      "boot": 0,
+      "firmware": "V2.6 flight software 1.7.0",
+      "settings": {
+        "spreading_factor": 12,
+        "tx_power_dbm": 22,
+        "radio_module": "HP",
+        "air_transmit_gap_ms": 0
+      },
+      "battery_byte": "percent",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "release": {
+        "uptime_ms": 789841,
+        "utc": "2026-12-06T16:28:53.513Z",
+        "uncertainty_s": 0.026,
+        "how": "first record turning at 100 deg/s or more that keeps turning"
+      },
+      "landing": {
+        "uptime_ms": 795263,
+        "time_s": 5.422,
+        "utc": "2026-12-06T16:28:58.900Z",
+        "uncertainty_s": 0.05,
+        "how": "last record at 100 deg/s or 10 m/s2 or more before the first 2 s at rest"
+      },
+      "clock": {
+        "gps_time_anchors": 144,
+        "heard_packets_used": 0,
+        "nearest_point_to_release_s": 4.5,
+        "utc_uncertainty_s": 0.07
+      },
+      "records": 2034,
+      "records_release_to_landing": 109,
+      "longest_gap_release_to_landing_ms": 53,
+      "known_faults": [
+        "barometer readings taken during a transmission are metres to tens of metres off"
+      ]
+    }
+  ],
+  "receivers": [],
+  "packets_and_crc_errors_heard": 0,
+  "known_faults": [
+    "no receiver log covers the flights of this day, so packets.csv is empty"
+  ]
+}

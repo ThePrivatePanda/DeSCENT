@@ -1,0 +1,76 @@
+{
+  "id": "2026-11-08_drone_1",
+  "date": "2026-11-08",
+  "kind": "drone",
+  "vehicle": "drone",
+  "site": "drop field near 42.46, -76.38",
+  "t0": {
+    "utc": "2026-11-08T16:56:48.659Z",
+    "meaning": "release of the first board"
+  },
+  "boards": [
+    {
+      "board": 15,
+      "data": "flash log",
+      "file": "board15.csv",
+      "boot": 4,
+      "firmware": "V2.6 flight software 1.5.5",
+      "settings": {
+        "spreading_factor": 10,
+        "tx_power_dbm": 22,
+        "radio_module": "HP",
+        "air_transmit_gap_ms": 0
+      },
+      "battery_byte": "volts",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "release": {
+        "uptime_ms": 849216,
+        "utc": "2026-11-08T16:56:48.659Z",
+        "uncertainty_s": 2.524,
+        "how": "half way between the last calm record and the first one turning at 100 deg/s or more"
+      },
+      "landing": {
+        "uptime_ms": 856785,
+        "time_s": 7.569,
+        "utc": "2026-11-08T16:56:56.245Z",
+        "uncertainty_s": 5.014,
+        "how": "last record at 100 deg/s or 10 m/s2 or more before the first 2 s at rest"
+      },
+      "clock": {
+        "gps_time_anchors": 113,
+        "heard_packets_used": 17,
+        "nearest_point_to_release_s": 0.7,
+        "utc_uncertainty_s": 0.05
+      },
+      "records": 25,
+      "records_release_to_landing": 2,
+      "longest_gap_release_to_landing_ms": 5045,
+      "known_faults": [
+        "the firmware was still in its ground phase and kept one record every 5 s, so there is no 20 Hz record of this fall"
+      ]
+    }
+  ],
+  "receivers": [
+    {
+      "receiver": "R2",
+      "station": "A",
+      "type": "LoRa board",
+      "spreading_factors": [
+        12
+      ],
+      "laptop_clock_ahead_of_gps_s": 2.034
+    },
+    {
+      "receiver": "R3",
+      "station": "A",
+      "type": "LoRa board",
+      "spreading_factors": [
+        10
+      ],
+      "laptop_clock_ahead_of_gps_s": 2.034
+    }
+  ],
+  "packets_and_crc_errors_heard": 37,
+  "known_faults": []
+}

@@ -1,8 +1,9 @@
 .claude/
 **/.claude/
 
-# Flight and bench logs stay out: this repo is public and the logs are data, not source
+# Flight and bench logs stay out: this repo is public. The cleaned ones are in data/
 *.log
+!data/**/*.log
 logs/
 
 # Flight software: the toolchain is fetched by ./build.sh setup, and the rest is build output

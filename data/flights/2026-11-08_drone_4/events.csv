@@ -1,0 +1,5 @@
+board,time_s,utc,uptime_ms,source,event,part,reason,count,last_uptime_ms,detail
+17,-29.288,2026-11-08T17:39:07.825Z,593821,phase,to_air,imu,imu_motion,1,593821,0
+17,0.000,2026-11-08T17:39:37.127Z,623109,analysis,release,,,1,,
+17,11.457,2026-11-08T17:39:48.611Z,634566,analysis,landing,,,1,,
+17,12.891,2026-11-08T17:39:50.048Z,636000,phase,descent,barometer,baro_descent,1,636000,0

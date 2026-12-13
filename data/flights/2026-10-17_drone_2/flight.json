@@ -1,0 +1,100 @@
+{
+  "id": "2026-10-17_drone_2",
+  "date": "2026-10-17",
+  "kind": "drone",
+  "vehicle": "drone",
+  "site": "drop field near 42.47, -76.37",
+  "t0": {
+    "utc": "2026-10-17T19:04:49.169Z",
+    "meaning": "release of the first board"
+  },
+  "boards": [
+    {
+      "board": 9,
+      "data": "flash log",
+      "file": "board9.csv",
+      "boot": 32,
+      "firmware": "V2.6 flight software as of commit 3f0d8ec (2026-10-17)",
+      "settings": {
+        "spreading_factor": 10,
+        "tx_power_dbm": 15,
+        "radio_module": "LE",
+        "air_transmit_gap_ms": 0
+      },
+      "battery_byte": "volts",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "release": {
+        "uptime_ms": 382291,
+        "utc": "2026-10-17T19:04:49.599Z",
+        "uncertainty_s": 0.025,
+        "how": "first record turning at 100 deg/s or more that keeps turning"
+      },
+      "landing": {
+        "uptime_ms": 393839,
+        "time_s": 11.548,
+        "utc": "2026-10-17T19:05:01.121Z",
+        "uncertainty_s": 0.05,
+        "how": "last record at 100 deg/s or 10 m/s2 or more before the first 2 s at rest"
+      },
+      "clock": {
+        "gps_time_anchors": 110,
+        "heard_packets_used": 6,
+        "nearest_point_to_release_s": 286.5,
+        "utc_uncertainty_s": 1.48
+      },
+      "records": 1930,
+      "records_release_to_landing": 220,
+      "longest_gap_release_to_landing_ms": 162,
+      "known_faults": [
+        "the loop stalled 100 to 160 ms around each transmission, so one or two records are missing per packet",
+        "no GPS position during the flight"
+      ]
+    },
+    {
+      "board": 13,
+      "data": "radio packets only",
+      "file": "board13_radio.csv",
+      "firmware": "V2.6 flight software as of commit 3f0d8ec (2026-10-17)",
+      "settings": {
+        "spreading_factor": 12,
+        "tx_power_dbm": null,
+        "radio_module": null,
+        "air_transmit_gap_ms": 0
+      },
+      "battery_byte": "volts",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "release": {
+        "utc": "2026-10-17T19:04:49.169Z",
+        "uncertainty_s": 3.29,
+        "how": "between the last calm packet and the first one turning fast"
+      },
+      "landing": {
+        "time_s": 19.753,
+        "utc": "2026-10-17T19:05:08.922Z",
+        "uncertainty_s": 6.59,
+        "how": "half way between the last packet still turning and the first one at rest"
+      },
+      "records": 34,
+      "known_faults": [
+        "barometer never worked on this board"
+      ]
+    }
+  ],
+  "receivers": [
+    {
+      "receiver": "R2",
+      "station": "A",
+      "type": "LoRa board",
+      "spreading_factors": [
+        12
+      ],
+      "laptop_clock_ahead_of_gps_s": 0.211
+    }
+  ],
+  "packets_and_crc_errors_heard": 35,
+  "known_faults": [
+    "nothing was heard from board 9 during its fall"
+  ]
+}

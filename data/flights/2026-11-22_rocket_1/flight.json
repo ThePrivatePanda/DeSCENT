@@ -1,0 +1,97 @@
+{
+  "id": "2026-11-22_rocket_1",
+  "date": "2026-11-22",
+  "kind": "rocket",
+  "vehicle": "rocket",
+  "site": "launch field near 42.70, -77.19",
+  "t0": {
+    "utc": "2026-11-22T15:34:54.651Z",
+    "meaning": "half way between the last packet on the pad and the only one sent in flight"
+  },
+  "boards": [
+    {
+      "board": 15,
+      "data": "radio packets only",
+      "file": "board15_radio.csv",
+      "firmware": "V2.6 flight software 1.6.x (exact version not recorded)",
+      "settings": {
+        "spreading_factor": 11,
+        "tx_power_dbm": null,
+        "radio_module": null,
+        "air_transmit_gap_ms": null
+      },
+      "battery_byte": "volts",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "launch": {
+        "utc": "2026-11-22T15:34:54.651Z",
+        "uncertainty_s": 23.5,
+        "how": "half way between the last packet on the pad and the one at 671 m"
+      },
+      "landing": {
+        "time_s": 47.999,
+        "utc": "2026-11-22T15:35:42.650Z",
+        "uncertainty_s": 24.5,
+        "how": "half way between the one at 671 m and the next, at ground height"
+      },
+      "records": 30,
+      "known_faults": [
+        "a repeated GPS position is an old one sent again with its valid bit set"
+      ]
+    },
+    {
+      "board": 19,
+      "data": "radio packets only",
+      "file": "board19_radio.csv",
+      "firmware": "V2.6 flight software 1.6.x (exact version not recorded)",
+      "settings": {
+        "spreading_factor": 12,
+        "tx_power_dbm": null,
+        "radio_module": null,
+        "air_transmit_gap_ms": null
+      },
+      "battery_byte": "volts",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "launch": {
+        "utc": "2026-11-22T15:34:54.651Z",
+        "uncertainty_s": null,
+        "how": "as board 15, in the same rocket"
+      },
+      "landing": {
+        "utc": null,
+        "how": "not seen: every packet after the launch repeats the position on the pad"
+      },
+      "records": 8,
+      "known_faults": [
+        "all its positions are one old fix on the pad, sent with the valid bit set",
+        "the board was never recovered"
+      ]
+    }
+  ],
+  "receivers": [
+    {
+      "receiver": "R2",
+      "station": "A",
+      "type": "LoRa board",
+      "spreading_factors": [
+        12
+      ],
+      "laptop_clock_ahead_of_gps_s": null
+    },
+    {
+      "receiver": "R7",
+      "station": "A",
+      "type": "LoRa board",
+      "spreading_factors": [
+        11
+      ],
+      "laptop_clock_ahead_of_gps_s": null
+    }
+  ],
+  "packets_and_crc_errors_heard": 149,
+  "known_faults": [
+    "both boards were parked (one packet about every 48 s) and their sensors other than GPS did not work in that state, so there is one packet from the flight itself, and the files run 15 min either side of it instead of 60 s",
+    "receiver times are the laptop clock, not checked against GPS on this day; on other days it was 0.1 to 2 s off"
+  ]
+}

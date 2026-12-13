@@ -1,0 +1,70 @@
+{
+  "id": "2026-11-17_drone_2",
+  "date": "2026-11-17",
+  "kind": "drone",
+  "vehicle": "drone",
+  "site": "drop field near 42.46, -76.38",
+  "t0": {
+    "utc": "2026-11-17T13:20:26.546Z",
+    "meaning": "release of the first board"
+  },
+  "boards": [
+    {
+      "board": 19,
+      "data": "flash log",
+      "file": "board19.csv",
+      "boot": 18,
+      "firmware": "V2.6 flight software 1.6.0",
+      "settings": {
+        "spreading_factor": 11,
+        "tx_power_dbm": 22,
+        "radio_module": "HP",
+        "air_transmit_gap_ms": 0
+      },
+      "battery_byte": "volts",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "release": {
+        "uptime_ms": 249529,
+        "utc": "2026-11-17T13:20:26.546Z",
+        "uncertainty_s": 0.025,
+        "how": "first record turning at 100 deg/s or more that keeps turning"
+      },
+      "landing": {
+        "uptime_ms": 265510,
+        "time_s": 15.981,
+        "utc": "2026-11-17T13:20:42.505Z",
+        "uncertainty_s": 0.05,
+        "how": "last record at 100 deg/s or 10 m/s2 or more before the first 2 s at rest"
+      },
+      "clock": {
+        "gps_time_anchors": 24,
+        "heard_packets_used": 64,
+        "nearest_point_to_release_s": 2.3,
+        "utc_uncertainty_s": 0.06
+      },
+      "records": 2721,
+      "records_release_to_landing": 322,
+      "longest_gap_release_to_landing_ms": 60,
+      "known_faults": [
+        "no GPS position during the flight"
+      ]
+    }
+  ],
+  "receivers": [
+    {
+      "receiver": "R6",
+      "station": "A",
+      "type": "software radio",
+      "spreading_factors": [
+        11,
+        12
+      ],
+      "laptop_clock_ahead_of_gps_s": 0.354
+    }
+  ],
+  "packets_and_crc_errors_heard": 40,
+  "known_faults": [
+    "only the software radio was listening"
+  ]
+}

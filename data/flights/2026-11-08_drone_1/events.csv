@@ -1,0 +1,6 @@
+board,time_s,utc,uptime_ms,source,event,part,reason,count,last_uptime_ms,detail
+15,-44.164,2026-11-08T16:56:04.496Z,805051,phase,imu_slow,imu,quiet,1,805051,0
+15,-15.169,2026-11-08T16:56:33.488Z,834046,phase,imu_fast,imu,moving,1,834046,0
+15,0.000,2026-11-08T16:56:48.659Z,849216,analysis,release,,,1,,
+15,7.569,2026-11-08T16:56:56.245Z,856785,analysis,landing,,,1,,
+15,38.880,2026-11-08T16:57:27.753Z,888095,phase,imu_slow,imu,quiet,1,888095,0

@@ -1,0 +1,13 @@
+board,time_s,utc,uptime_ms,source,event,part,reason,count,last_uptime_ms,detail
+16,-45.831,2026-12-06T16:54:25.167Z,247852,phase,imu_fast,imu,tilted,1,247852,0
+16,-45.457,2026-12-06T16:54:25.543Z,248226,phase,awake,imu,tilted,1,248226,21
+16,-44.204,2026-12-06T16:54:26.810Z,249479,phase,to_air,imu,motion_hint,1,249479,0
+16,0.000,2026-12-06T16:55:11.123Z,293683,analysis,release,,,1,,
+16,2.121,2026-12-06T16:55:13.242Z,295804,phase,descent,barometer,baro_descent,1,295804,0
+16,4.985,2026-12-06T16:55:16.104Z,298668,phase,descent,gps,gps_descent,1,298668,0
+16,12.298,2026-12-06T16:55:23.428Z,305981,analysis,landing,,,1,,
+16,173.247,2026-12-06T16:58:04.100Z,466930,phase,descent,gps,gps_descent,1,466930,0
+16,205.675,2026-12-06T16:58:36.598Z,499358,phase,descent,barometer,baro_descent,1,499358,0
+16,210.180,2026-12-06T16:58:41.114Z,503863,phase,descent,gps,gps_descent,1,503863,0
+16,276.383,2026-12-06T16:59:47.419Z,570066,phase,to_ground,imu,quiet,1,570066,0
+16,309.000,2026-12-06T17:00:20.124Z,602683,phase,asleep,gps,good_fix,1,602683,656

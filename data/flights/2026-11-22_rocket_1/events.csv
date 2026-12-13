@@ -1,0 +1,3 @@
+board,time_s,utc,uptime_ms,source,event,part,reason,count,last_uptime_ms,detail
+15,0.000,2026-11-22T15:34:54.651Z,,analysis,launch,,,1,,
+15,47.999,2026-11-22T15:35:42.650Z,,analysis,landing,,,1,,

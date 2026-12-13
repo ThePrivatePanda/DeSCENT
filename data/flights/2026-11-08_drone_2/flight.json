@@ -1,0 +1,119 @@
+{
+  "id": "2026-11-08_drone_2",
+  "date": "2026-11-08",
+  "kind": "drone",
+  "vehicle": "drone",
+  "site": "drop field near 42.46, -76.38",
+  "t0": {
+    "utc": "2026-11-08T17:19:35.319Z",
+    "meaning": "release of the first board"
+  },
+  "boards": [
+    {
+      "board": 17,
+      "data": "flash log",
+      "file": "board17.csv",
+      "boot": 7,
+      "firmware": "V2.6 flight software 1.5.5",
+      "settings": {
+        "spreading_factor": 10,
+        "tx_power_dbm": 22,
+        "radio_module": "HP",
+        "air_transmit_gap_ms": 0
+      },
+      "battery_byte": "volts",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "release": {
+        "uptime_ms": 223016,
+        "utc": "2026-11-08T17:19:35.319Z",
+        "uncertainty_s": 0.066,
+        "how": "first record turning at 100 deg/s or more that keeps turning"
+      },
+      "landing": {
+        "uptime_ms": 231066,
+        "time_s": 8.05,
+        "utc": "2026-11-08T17:19:43.341Z",
+        "uncertainty_s": 0.05,
+        "how": "last record at 100 deg/s or 10 m/s2 or more before the first 2 s at rest"
+      },
+      "clock": {
+        "gps_time_anchors": 1,
+        "heard_packets_used": 82,
+        "nearest_point_to_release_s": 1.0,
+        "utc_uncertainty_s": 0.06
+      },
+      "records": 1992,
+      "records_release_to_landing": 158,
+      "longest_gap_release_to_landing_ms": 148,
+      "known_faults": [
+        "the loop stalled 100 to 160 ms around each transmission, so one or two records are missing per packet",
+        "barometer readings taken during a transmission are metres to tens of metres off"
+      ]
+    },
+    {
+      "board": 18,
+      "data": "flash log",
+      "file": "board18.csv",
+      "boot": 3,
+      "firmware": "V2.6 flight software 1.5.5",
+      "settings": {
+        "spreading_factor": 12,
+        "tx_power_dbm": 22,
+        "radio_module": "HP",
+        "air_transmit_gap_ms": 0
+      },
+      "battery_byte": "volts",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "release": {
+        "uptime_ms": 738437,
+        "utc": "2026-11-08T17:19:35.340Z",
+        "uncertainty_s": 0.025,
+        "how": "first record turning at 100 deg/s or more that keeps turning"
+      },
+      "landing": {
+        "uptime_ms": 746701,
+        "time_s": 8.264,
+        "utc": "2026-11-08T17:19:43.586Z",
+        "uncertainty_s": 0.049,
+        "how": "last record at 100 deg/s or 10 m/s2 or more before the first 2 s at rest"
+      },
+      "clock": {
+        "gps_time_anchors": 82,
+        "heard_packets_used": 3,
+        "nearest_point_to_release_s": 4.7,
+        "utc_uncertainty_s": 0.07
+      },
+      "records": 2062,
+      "records_release_to_landing": 168,
+      "longest_gap_release_to_landing_ms": 140,
+      "known_faults": [
+        "the loop stalled 100 to 160 ms around each transmission, so one or two records are missing per packet",
+        "barometer readings taken during a transmission are metres to tens of metres off"
+      ]
+    }
+  ],
+  "receivers": [
+    {
+      "receiver": "R2",
+      "station": "A",
+      "type": "LoRa board",
+      "spreading_factors": [
+        12
+      ],
+      "laptop_clock_ahead_of_gps_s": 2.034
+    },
+    {
+      "receiver": "R3",
+      "station": "A",
+      "type": "LoRa board",
+      "spreading_factors": [
+        10
+      ],
+      "laptop_clock_ahead_of_gps_s": 2.034
+    }
+  ],
+  "packets_and_crc_errors_heard": 98,
+  "known_faults": []
+}

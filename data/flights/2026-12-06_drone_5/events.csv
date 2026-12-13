@@ -1,0 +1,9 @@
+board,time_s,utc,uptime_ms,source,event,part,reason,count,last_uptime_ms,detail
+18,0.000,2026-12-06T17:08:21.351Z,231933,analysis,release,,,1,,
+18,12.237,2026-12-06T17:08:33.588Z,244170,analysis,landing,,,1,,
+18,83.620,2026-12-06T17:09:44.971Z,315553,battery,low,gauge,volts,1,315553,3492
+18,113.585,2026-12-06T17:10:14.936Z,345518,phase,to_ground,imu,quiet,1,345518,0
+18,118.541,2026-12-06T17:10:19.892Z,350474,phase,imu_fast,imu,moving,1,350474,0
+18,119.530,2026-12-06T17:10:20.881Z,351463,phase,to_air,imu,motion_hint,1,351463,0
+18,249.168,2026-12-06T17:12:30.519Z,481101,phase,descent,barometer,baro_descent,17,510579,0
+18,280.455,2026-12-06T17:13:01.806Z,512388,phase,descent,barometer,baro_descent,9,536443,0

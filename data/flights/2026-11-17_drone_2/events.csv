@@ -1,0 +1,6 @@
+board,time_s,utc,uptime_ms,source,event,part,reason,count,last_uptime_ms,detail
+19,0.000,2026-11-17T13:20:26.546Z,249529,analysis,release,,,1,,
+19,15.981,2026-11-17T13:20:42.505Z,265510,analysis,landing,,,1,,
+19,201.464,2026-11-17T13:23:47.357Z,450993,phase,to_ground,imu,quiet_no_altitude,1,450993,0
+19,326.757,2026-11-17T13:25:53.216Z,576286,phase,imu_fast,imu,moving,1,576286,0
+19,327.700,2026-11-17T13:25:54.164Z,577229,phase,to_air,imu,motion_hint,1,577229,0

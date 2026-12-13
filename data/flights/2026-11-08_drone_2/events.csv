@@ -1,0 +1,10 @@
+board,time_s,utc,uptime_ms,source,event,part,reason,count,last_uptime_ms,detail
+17,-22.199,2026-11-08T17:19:13.169Z,200817,phase,to_air,imu,imu_motion,1,200817,0
+17,0.000,2026-11-08T17:19:35.319Z,223016,analysis,release,,,1,,
+17,4.989,2026-11-08T17:19:40.291Z,228005,phase,descent,barometer,baro_descent,2,232017,0
+17,8.050,2026-11-08T17:19:43.341Z,231066,analysis,landing,,,1,,
+17,43.083,2026-11-08T17:20:18.298Z,266099,phase,to_ground,imu,quiet,1,266099,0
+18,-36.325,2026-11-08T17:18:59.066Z,702112,phase,imu_fast,imu,moving,1,702112,0
+18,-6.262,2026-11-08T17:19:29.094Z,732175,phase,to_air,imu,imu_motion,1,732175,0
+18,0.000,2026-11-08T17:19:35.340Z,738437,analysis,release,,,1,,
+18,8.264,2026-11-08T17:19:43.586Z,746701,analysis,landing,,,1,,

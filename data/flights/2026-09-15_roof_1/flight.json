@@ -1,0 +1,60 @@
+{
+  "id": "2026-09-15_roof_1",
+  "date": "2026-09-15",
+  "kind": "roof",
+  "vehicle": "thrown off a roof",
+  "site": "campus, position held back",
+  "t0": {
+    "utc": "2026-09-15T22:45:33.003Z",
+    "meaning": "release of the first board"
+  },
+  "boards": [
+    {
+      "board": 9,
+      "data": "radio packets only",
+      "file": "board9_radio.csv",
+      "firmware": "first port of the V2.5 flight software to V2.6 boards, September 2026, 700 ms transmit interval",
+      "settings": {
+        "spreading_factor": null,
+        "tx_power_dbm": null,
+        "radio_module": "LE",
+        "air_transmit_gap_ms": 700
+      },
+      "battery_byte": "percent",
+      "streamer": "unknown",
+      "streamer_source": "not recorded",
+      "release": {
+        "utc": "2026-09-15T22:45:33.003Z",
+        "uncertainty_s": 1.0,
+        "how": "half way between the last packet before the spin and the first one in it"
+      },
+      "landing": {
+        "time_s": 8.002,
+        "utc": "2026-09-15T22:45:41.005Z",
+        "uncertainty_s": 5.0,
+        "how": "half way between the last packet still turning and the first one at rest"
+      },
+      "records": 35,
+      "known_faults": [
+        "packets 85 to 88 were lost around the landing",
+        "gyro at its 2000 deg/s limit on two axes"
+      ]
+    }
+  ],
+  "receivers": [
+    {
+      "receiver": "R1",
+      "station": "A",
+      "type": "LoRa board",
+      "spreading_factors": [],
+      "laptop_clock_ahead_of_gps_s": null
+    }
+  ],
+  "packets_and_crc_errors_heard": 45,
+  "known_faults": [
+    "positions are left out of this flight",
+    "spreading factor and transmit power not recorded",
+    "UTC comes from the file name and is good to about 1 s",
+    "the receiver wrote no time for its 10 CRC errors, so those rows have none"
+  ]
+}

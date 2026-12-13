@@ -9,6 +9,7 @@ halves live together because they are used together, and either builds without t
   `./build.sh flash -DCHIPSAT_ID=12 -DCHIPSAT_SPREADING_FACTOR=9` is a board of its own
 * ground - the dashboard: receives telemetry, configures and flashes ChipSats and T-Beams, pulls a
   board's flash log and runs the sensor bench on a board. `cd ground/app && cargo run --release`
+* data - cleaned logs and radio packets of 18 flights, with a README and a data dictionary
 
 A board built with no `-DCHIPSAT_ID` reports 255, which is not a board, so an unconfigured one says
 so instead of impersonating a real one.
