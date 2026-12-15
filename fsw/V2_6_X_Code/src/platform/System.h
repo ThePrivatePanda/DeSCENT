@@ -47,6 +47,9 @@ public:
   void watchImuInt(bool on);
   bool imuIntLow() const;
 
+  // 2.7.2: the sun sensors' pins to analog, the lowest power a pin has. Nothing on 2.7.1
+  void releaseUnusedPins() const;
+
   // for the GPS port, it only buffers 64 bytes
   void onWait(void (*idle)()) { idle_ = idle; }
 

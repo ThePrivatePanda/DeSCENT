@@ -178,6 +178,7 @@ bool System::imuIntLow() const
   intFalls();
   return world.intLow;
 }
+void System::releaseUnusedPins() const {}
 void System::startWatchdog(uint32_t) {}
 void System::feedWatchdog() const { fed(); }
 ResetCause System::readAndClearResetCause() { return ResetCause(); }

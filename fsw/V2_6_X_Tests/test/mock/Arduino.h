@@ -72,5 +72,6 @@ class HardwareSerial : public Stream {
 // pin modes as in the core; a test that drives a pin defines these two
 #define INPUT 0x0
 #define OUTPUT 0x1
+#define INPUT_ANALOG 0x3
 void pinMode(uint32_t pin, uint32_t mode);
 void digitalWrite(uint32_t pin, uint32_t value);

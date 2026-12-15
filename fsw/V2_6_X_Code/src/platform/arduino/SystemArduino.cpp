@@ -147,6 +147,16 @@ bool System::imuIntLow() const
   return digitalRead(ChipSatConstants::kImuIntPin) == LOW;
 }
 
+// PB4 comes out of reset as NJTRST with its pull-up on (RM0461 GPIO, not measured on our boards). On
+// 2.7.2 it carries the top sun sensor, and the pull-up would feed tens of uA into R36 for good
+void System::releaseUnusedPins() const
+{
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+  pinMode(ChipSatConstants::kSunTopPin, INPUT_ANALOG);
+  pinMode(ChipSatConstants::kSunBottomPin, INPUT_ANALOG);
+#endif
+}
+
 void System::startWatchdog(uint32_t timeoutMs)
 {
   IWatchdog.begin(timeoutMs * 1000UL);

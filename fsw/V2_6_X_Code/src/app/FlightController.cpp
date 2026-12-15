@@ -209,6 +209,7 @@ void FlightController::startBand()
 
 void FlightController::beginSensors()
 {
+  system_.releaseUnusedPins();
   gps_.powerOn();             // 2.7.2: the switch before the port, see Gps.h
   gpsPort_.begin(kGpsBaud);   // before the IMU
 
