@@ -1,0 +1,521 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* A field survey sheet around one instrument view: the scene first, then the readings that built it.
+   Teal is the fitted fall, amber is spin and impact, red marks the board's +X edge. */
+:root {
+  --bg: #eef1f3; --panel: #ffffff; --fg: #14202b; --muted: #5a6875; --rule: #cfd8df;
+  --accent: #0e7484; --hot: #c8781a; --edge: #b8322a;
+  --sky-top: #b9cfdc; --sky-low: #e9eff2; --ground: #d5ddd2; --grid: #b4c1b0;
+  --display: "Big Shoulders Display", "Arial Narrow", Arial, sans-serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0c1319; --panel: #121c24; --fg: #e3eaf0; --muted: #8d9ba7; --rule: #24323d;
+    --accent: #3fb7c6; --hot: #f0a44a; --edge: #e4574c; --sky-top: #0a1620; --sky-low: #1b2c37;
+    --ground: #17241c; --grid: #2b3f31; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 var(--body); padding: 0 16px; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 28px 0 56px; display: grid; gap: 22px; }
+header { display: grid; gap: 6px; }
+.eyebrow { font: 500 12px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+h1 { font: 800 clamp(40px, 7vw, 72px)/.92 var(--display); margin: 0; text-transform: uppercase; }
+.lede { max-width: 70ch; color: var(--muted); margin: 4px 0 0; }
+.lede b { color: var(--fg); font-weight: 600; }
+.stage { position: relative; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--sky-low); }
+#scene { display: block; width: 100%; height: min(62vh, 600px); min-height: 340px; touch-action: none; cursor: grab; }
+.hud { position: absolute; left: 12px; top: 12px; display: grid; grid-template-columns: repeat(5, auto); gap: 8px; pointer-events: none; }
+.chip { background: color-mix(in srgb, var(--panel) 86%, transparent); border: 1px solid var(--rule); border-radius: 4px; padding: 6px 10px; min-width: 92px; }
+.chip span { display: block; font: 500 10.5px/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.chip b { display: block; font: 500 20px/1.25 var(--mono); font-variant-numeric: tabular-nums; }
+.legend { position: absolute; right: 12px; top: 12px; display: grid; gap: 4px; font: 11px/1.2 var(--mono); color: var(--muted); background: color-mix(in srgb, var(--panel) 86%, transparent); border: 1px solid var(--rule); border-radius: 4px; padding: 8px 10px; }
+.ramp { width: 130px; height: 8px; border-radius: 2px; background: linear-gradient(90deg, var(--accent), var(--hot)); }
+.ramp-l { display: flex; justify-content: space-between; }
+.swatch { display: inline-block; width: 18px; height: 4px; background: var(--edge); vertical-align: middle; margin-right: 6px; }
+.scale-note { position: absolute; right: 12px; bottom: 10px; font: 11px/1.3 var(--mono); color: var(--muted); background: color-mix(in srgb, var(--panel) 80%, transparent); padding: 3px 7px; border-radius: 3px; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+button { font: 500 13px/1 var(--body); color: var(--fg); background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; padding: 8px 12px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button[aria-pressed="true"] { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+#play { min-width: 84px; font-weight: 600; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 4px 4px 0; }
+.scrub { flex: 1 1 260px; display: flex; align-items: center; gap: 10px; min-width: 0; }
+#t { flex: 1; min-width: 0; accent-color: var(--accent); }
+#tlabel { font: 500 13px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); min-width: 7ch; text-align: right; }
+.label { font: 500 11px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.charts { display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 14px; }
+.card { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 14px 14px 10px; min-width: 0; }
+.card h2 { font: 600 13px/1.2 var(--body); margin: 0 0 2px; }
+.card p.sub { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
+.card svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { font: 10.5px var(--mono); fill: var(--muted); }
+.facts { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--rule); border-radius: 6px; background: var(--panel); }
+.fact { padding: 14px 16px; border-left: 1px solid var(--rule); min-width: 0; }
+.fact:nth-child(4n+1) { border-left: 0; }
+.fact:nth-child(n+5) { border-top: 1px solid var(--rule); }
+.fact span { display: block; font: 500 10.5px/1.3 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.fact b { display: block; font: 600 26px/1.2 var(--display); letter-spacing: .02em; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.fact small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.notes { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 28px; }
+.notes h2 { font: 800 22px/1 var(--display); text-transform: uppercase; letter-spacing: .03em; margin: 0 0 8px; grid-column: 1 / -1; }
+.notes p { margin: 0; max-width: 62ch; }
+.notes p b { font-weight: 600; }
+.tag { font: 500 10.5px/1 var(--mono); color: var(--accent); letter-spacing: .06em; text-transform: uppercase; margin-left: 4px; }
+@media (max-width: 860px) {
+  .charts, .notes { grid-template-columns: 1fr; }
+  .facts { grid-template-columns: repeat(2, 1fr); }
+  .fact:nth-child(4n+1) { border-left: 1px solid var(--rule); }
+  .fact:nth-child(2n+1) { border-left: 0; }
+  .fact:nth-child(n+3) { border-top: 1px solid var(--rule); }
+  .hud { grid-template-columns: repeat(3, auto); }
+  .chip:nth-child(n+4), .legend { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="eyebrow" id="eyebrow"></div>
+    <h1 id="title"></h1>
+    <p class="lede" id="lede"></p>
+  </header>
+
+  <div class="stage">
+    <canvas id="scene" aria-label="Reconstruction of the board falling from the drone to the ground"></canvas>
+    <div class="hud">
+      <div class="chip"><span>Since release</span><b id="h-t"></b></div>
+      <div class="chip"><span>Height</span><b id="h-h"></b></div>
+      <div class="chip"><span>Falling at</span><b id="h-v"></b></div>
+      <div class="chip"><span>Spin</span><b id="h-w"></b></div>
+      <div class="chip"><span>Drift</span><b id="h-d"></b></div>
+    </div>
+    <div class="legend" aria-hidden="true">
+      <div>Path coloured by spin</div>
+      <div class="ramp"></div>
+      <div class="ramp-l"><span>0</span><span>2000 °/s</span></div>
+      <div><span class="swatch"></span>board +X edge</div>
+      <div>arrow: board +Z</div>
+    </div>
+    <div class="scale-note">Board drawn 100× its 50 mm size · grid 10 m · drag to turn, scroll to zoom</div>
+  </div>
+
+  <div class="controls">
+    <button id="play" type="button">Pause</button>
+    <div class="seg" role="group" aria-label="Playback speed">
+      <button type="button" data-speed="0.25">¼×</button>
+      <button type="button" data-speed="0.5">½×</button>
+      <button type="button" data-speed="1" aria-pressed="true">1×</button>
+    </div>
+    <div class="scrub">
+      <span class="label">Time</span>
+      <input id="t" type="range" step="0.01" aria-label="Time since release, seconds">
+      <span id="tlabel"></span>
+    </div>
+    <div class="seg" role="group" aria-label="Camera">
+      <button type="button" data-cam="side" aria-pressed="true">Side</button>
+      <button type="button" data-cam="above">Above</button>
+      <button type="button" data-cam="follow">Follow</button>
+    </div>
+  </div>
+
+  <div class="charts">
+    <section class="card">
+      <h2>Height above where it landed</h2>
+      <p class="sub">Line: a drag-limited fall from rest, through the measured height and fall time. Dots: the barometer; amber crosses are readings flagged as transmit offsets.</p>
+      <svg id="c-h" viewBox="0 0 420 210" role="img" aria-label="Height against time"></svg>
+    </section>
+    <section class="card">
+      <h2>Spin rate</h2>
+      <p class="sub">Length of the gyroscope's three axes. Each axis stops at 2000 °/s.</p>
+      <svg id="c-w" viewBox="0 0 320 210" role="img" aria-label="Spin rate against time"></svg>
+    </section>
+    <section class="card">
+      <h2>Seen from above</h2>
+      <p class="sub">GPS, metres from the settled landing fix. North is up.</p>
+      <svg id="c-xy" viewBox="0 0 320 210" role="img" aria-label="Track seen from above"></svg>
+    </section>
+  </div>
+
+  <div class="facts" id="facts"></div>
+
+  <section class="notes" id="notes"></section>
+</div>
+
+<script>
+const DATA = __DATA__;
+const M = DATA.meta, rows = DATA.rows;
+const T = M.fall_s, H = M.height_m, VT = M.vt, G = 9.81;
+const T0 = rows[0].t, T1 = rows[rows.length - 1].t;
+const el = (id) => document.getElementById(id);
+const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fmt = (v, d) => v === null || v === undefined ? '–' : Number(v).toFixed(d);
+const signed = (t) => (t < 0 ? '−' : '') + Math.abs(t).toFixed(2) + ' s';
+
+const heightAt = (t) => t <= 0 ? H : t >= T ? 0 : Math.max(0, H - VT * VT / G * Math.log(Math.cosh(G * t / VT)));
+const speedAt = (t) => t <= 0 || t >= T ? 0 : VT * Math.tanh(G * t / VT);
+
+function rowAt(t) {
+  let lo = 0, hi = rows.length - 1;
+  if (t <= rows[0].t) return [0, 0, 0];
+  if (t >= rows[hi].t) return [hi, hi, 0];
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (rows[m].t <= t) lo = m; else hi = m; }
+  return [lo, hi, (t - rows[lo].t) / (rows[hi].t - rows[lo].t)];
+}
+// a record without a valid quaternion keeps the last one that was
+const quats = [];
+rows.forEach((r, i) => { quats[i] = r.q || (i ? quats[i - 1] : null); });
+for (let i = rows.length - 1; i >= 0; i--) if (!quats[i]) quats[i] = quats[i + 1] || [0, 0, 0, 1];
+function slerp(a, b, f) {
+  let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+  const s = d < 0 ? -1 : 1; d *= s;
+  if (d > 0.9995) {
+    const q = a.map((v, k) => v + (s * b[k] - v) * f), n = Math.hypot(...q);
+    return q.map((v) => v / n);
+  }
+  const th = Math.acos(d), wa = Math.sin((1 - f) * th) / Math.sin(th), wb = s * Math.sin(f * th) / Math.sin(th);
+  return a.map((v, k) => wa * v + wb * b[k]);
+}
+// q is (i, j, k, real), the board's frame into the IMU's world frame, z up
+function rot(q, v) {
+  const [x, y, z, w] = q;
+  const tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+  return [v[0] + w * tx + (y * tz - z * ty), v[1] + w * ty + (z * tx - x * tz), v[2] + w * tz + (x * ty - y * tx)];
+}
+// The GPS gives a new position once a second and the log runs at 20 Hz, so only the record where
+// a fix changes is a new position; between those the path is a straight line
+const fixes = rows.filter((r, i) => r.x !== null && (i === 0 || r.x !== rows[i - 1].x || r.y !== rows[i - 1].y));
+const release = fixes.length ? fixes.reduce((p, r) => (r.t <= 0 ? r : p), fixes[0]) : { x: 0, y: 0 };
+function posAt(t) {
+  if (!fixes.length) return { x: 0, y: 0 };
+  const tt = Math.max(0, t);
+  if (tt <= fixes[0].t) return { x: fixes[0].x, y: fixes[0].y };
+  for (let i = 1; i < fixes.length; i++) {
+    if (fixes[i].t >= tt) {
+      const a = fixes[i - 1], b = fixes[i], f = (tt - a.t) / (b.t - a.t);
+      return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+    }
+  }
+  const last = fixes[fixes.length - 1];
+  return { x: last.x, y: last.y };
+}
+function stateAt(t) {
+  const [a, b, f] = rowAt(t);
+  const p = posAt(t);
+  return { x: p.x, y: p.y, h: heightAt(t), w: rows[a].w + (rows[b].w - rows[a].w) * f, q: slerp(quats[a], quats[b], f) };
+}
+
+const canvas = el('scene'), ctx = canvas.getContext('2d');
+let W = 0, Hc = 0, F = 0, colors = {};
+const cam = { yaw: -Math.PI / 2, pitch: 0.16, dist: 160, tx: 0, ty: 0, tz: 0, mode: 'side' };
+const centre = { x: release.x / 2, y: release.y / 2 };
+let basis;
+function setBasis() {
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch), cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+  basis = {
+    eye: [cam.tx + cam.dist * cp * cy, cam.ty + cam.dist * cp * sy, cam.tz + cam.dist * sp],
+    f: [-cp * cy, -cp * sy, -sp], r: [-sy, cy, 0], u: [-sp * cy, -sp * sy, cp],
+  };
+}
+function project(p) {
+  const d = [p[0] - basis.eye[0], p[1] - basis.eye[1], p[2] - basis.eye[2]];
+  const zc = d[0] * basis.f[0] + d[1] * basis.f[1] + d[2] * basis.f[2];
+  if (zc < 0.5) return null;
+  const xc = d[0] * basis.r[0] + d[1] * basis.r[1], yc = d[0] * basis.u[0] + d[1] * basis.u[1] + d[2] * basis.u[2];
+  return [W / 2 + F * xc / zc, Hc / 2 - F * yc / zc, zc];
+}
+function seg(a, b, color, width, dash) {
+  const pa = project(a), pb = project(b);
+  if (!pa || !pb) return;
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash || []);
+  ctx.beginPath(); ctx.moveTo(pa[0], pa[1]); ctx.lineTo(pb[0], pb[1]); ctx.stroke();
+  ctx.setLineDash([]);
+}
+const hex = (c) => { const n = parseInt(c.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
+const mix = (a, b, f) => a.map((v, k) => Math.round(v + (b[k] - v) * f));
+const rgb = (c, alpha) => `rgba(${c[0]},${c[1]},${c[2]},${alpha === undefined ? 1 : alpha})`;
+const spinColor = (w) => mix(hex(colors.accent), hex(colors.hot), Math.min(1, w / 2000));
+
+const S = 100, BX = 0.025 * S, BZ = 0.002 * S;
+const corners = [];
+for (const z of [-BZ, BZ]) for (const y of [-BX, BX]) for (const x of [-BX, BX]) corners.push([x, y, z]);
+const faces = [
+  { idx: [4, 5, 7, 6], n: [0, 0, 1], c: '#1f6b3a' }, { idx: [0, 2, 3, 1], n: [0, 0, -1], c: '#174f2b' },
+  { idx: [1, 3, 7, 5], n: [1, 0, 0], c: 'edge' }, { idx: [0, 4, 6, 2], n: [-1, 0, 0], c: '#2a3a30' },
+  { idx: [2, 6, 7, 3], n: [0, 1, 0], c: '#2a3a30' }, { idx: [0, 1, 5, 4], n: [0, -1, 0], c: '#2a3a30' },
+];
+const light = (() => { const v = [-0.4, 0.5, 0.8], n = Math.hypot(...v); return v.map((x) => x / n); })();
+function drawBoard(st, alpha) {
+  const pos = [st.x, st.y, st.h];
+  const world = corners.map((c) => { const r = rot(st.q, c); return [r[0] + pos[0], r[1] + pos[1], r[2] + pos[2]]; });
+  for (const face of faces) {
+    const n = rot(st.q, face.n);
+    const cen = face.idx.reduce((s, i) => s.map((v, k) => v + world[i][k] / 4), [0, 0, 0]);
+    const toEye = basis.eye.map((v, k) => v - cen[k]);
+    if (n[0] * toEye[0] + n[1] * toEye[1] + n[2] * toEye[2] <= 0) continue;
+    const pts = face.idx.map((i) => project(world[i]));
+    if (pts.some((p) => !p)) continue;
+    const shade = 0.55 + 0.45 * Math.max(0, n[0] * light[0] + n[1] * light[1] + n[2] * light[2]);
+    const base = hex(face.c === 'edge' ? colors.edge : face.c).map((v) => Math.min(255, Math.round(v * shade)));
+    ctx.fillStyle = rgb(base, alpha);
+    ctx.beginPath(); pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.closePath(); ctx.fill();
+  }
+  if (alpha === 1) {
+    const tip = rot(st.q, [0, 0, 6]);
+    const end = [pos[0] + tip[0], pos[1] + tip[1], pos[2] + tip[2]];
+    seg(pos, end, colors.fg, 2.5);
+    const a = project(pos), b = project(end);
+    if (a && b) {
+      const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+      ctx.fillStyle = colors.fg; ctx.beginPath(); ctx.moveTo(b[0], b[1]);
+      ctx.lineTo(b[0] - 10 * Math.cos(ang - 0.4), b[1] - 10 * Math.sin(ang - 0.4));
+      ctx.lineTo(b[0] - 10 * Math.cos(ang + 0.4), b[1] - 10 * Math.sin(ang + 0.4)); ctx.fill();
+    }
+  }
+}
+
+const fallRows = rows.filter((r) => r.t >= 0 && r.t <= T);
+const ghosts = [];
+for (let s = 1; s < T; s += 1) ghosts.push(stateAt(s));
+function render(t) {
+  setBasis();
+  const horizon = Hc / 2 - F * Math.tan(cam.pitch);
+  const sky = ctx.createLinearGradient(0, 0, 0, Math.max(1, horizon));
+  sky.addColorStop(0, colors.skyTop); sky.addColorStop(1, colors.skyLow);
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, Hc);
+  ctx.fillStyle = colors.ground; ctx.fillRect(0, Math.max(0, horizon), W, Hc);
+  for (let g = -150; g <= 150; g += 10) {
+    for (let s = -150; s < 150; s += 10) {
+      seg([centre.x + g, centre.y + s, 0], [centre.x + g, centre.y + s + 10, 0], colors.grid, 1);
+      seg([centre.x + s, centre.y + g, 0], [centre.x + s + 10, centre.y + g, 0], colors.grid, 1);
+    }
+  }
+  for (let i = 1; i < fallRows.length; i++) {
+    const a = posAt(fallRows[i - 1].t), b = posAt(fallRows[i].t);
+    seg([a.x, a.y, 0.1], [b.x, b.y, 0.1], rgb(hex(colors.muted), 0.4), 1.5);
+  }
+  seg([release.x, release.y, H], [release.x, release.y, 0], colors.muted, 1, [4, 4]);
+  seg([0, 0, 0], [0, 0, 9], colors.hot, 2);
+  const pin = project([0, 0, 9.5]);
+  if (pin) { ctx.fillStyle = colors.hot; ctx.beginPath(); ctx.arc(pin[0], pin[1], Math.max(3, 1.4 * F / pin[2]), 0, 7); ctx.fill(); }
+  for (const [dx, dy] of [[1, 1], [1, -1]]) seg([release.x - 2.4 * dx, release.y - 2.4 * dy, H + 1.6], [release.x + 2.4 * dx, release.y + 2.4 * dy, H + 1.6], colors.muted, 2.5);
+  for (let i = 1; i < fallRows.length; i++) {
+    const r0 = fallRows[i - 1], r1 = fallRows[i], a = posAt(r0.t), b = posAt(r1.t);
+    seg([a.x, a.y, heightAt(r0.t)], [b.x, b.y, heightAt(r1.t)], rgb(spinColor(r1.w)), 2.5);
+  }
+  for (const g of ghosts) drawBoard(g, 0.22);
+  const st = stateAt(t);
+  seg([st.x, st.y, st.h], [st.x, st.y, 0], colors.accent, 1, [3, 3]);
+  drawBoard(st, 1);
+  return st;
+}
+
+function placeCamera(kind) {
+  cam.mode = kind;
+  const span = Math.max(H, Math.hypot(release.x, release.y));
+  Object.assign(cam, { tx: centre.x, ty: centre.y, tz: kind === 'above' ? 0 : H / 2 });
+  if (kind === 'side') Object.assign(cam, { yaw: -Math.PI / 2, pitch: 0.16, dist: span * 1.9 + 30 });
+  if (kind === 'above') Object.assign(cam, { yaw: -Math.PI / 2, pitch: 1.45, dist: span * 2.2 + 40 });
+  if (kind === 'follow') Object.assign(cam, { pitch: 0.3, dist: 28 });
+}
+let drag = null;
+canvas.addEventListener('pointerdown', (e) => { drag = [e.clientX, e.clientY]; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  cam.yaw -= (e.clientX - drag[0]) * 0.006;
+  cam.pitch = Math.min(1.5, Math.max(0.03, cam.pitch + (e.clientY - drag[1]) * 0.005));
+  drag = [e.clientX, e.clientY];
+  if (!playing) show(t);
+});
+canvas.addEventListener('pointerup', () => { drag = null; });
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  cam.dist = Math.min(1500, Math.max(8, cam.dist * Math.exp(e.deltaY * 0.001)));
+  if (!playing) show(t);
+}, { passive: false });
+
+const NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs, parent) { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; }
+const markers = [];
+function axes(svg, Wd, Ht, pad, xs, ys, xt, yt, ylabel) {
+  svg.innerHTML = '';
+  for (const v of yt) {
+    svgEl('line', { x1: pad.l, x2: Wd - pad.r, y1: ys(v), y2: ys(v), stroke: colors.rule }, svg);
+    svgEl('text', { x: pad.l - 6, y: ys(v) + 3.5, 'text-anchor': 'end' }, svg).textContent = v;
+  }
+  for (const v of xt) svgEl('text', { x: xs(v), y: Ht - pad.b + 15, 'text-anchor': 'middle' }, svg).textContent = v;
+  svgEl('text', { x: Wd - pad.r, y: Ht - pad.b + 28, 'text-anchor': 'end' }, svg).textContent = 'seconds since release';
+  svgEl('text', { x: pad.l, y: pad.t - 6 }, svg).textContent = ylabel;
+  for (const v of [0, T]) svgEl('line', { x1: xs(v), x2: xs(v), y1: pad.t, y2: Ht - pad.b, stroke: colors.muted, 'stroke-dasharray': '3 3' }, svg);
+  return svgEl('line', { x1: 0, x2: 0, y1: pad.t, y2: Ht - pad.b, stroke: colors.fg, 'stroke-width': 1.2 }, svg);
+}
+const ticks = (lo, hi, step) => { const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) out.push(Math.round(v)); return out; };
+function drawCharts() {
+  markers.length = 0;
+  {
+    const svg = el('c-h'), Wd = 420, Ht = 210, pad = { l: 34, r: 8, t: 16, b: 34 }, top = H + 30;
+    const xs = (v) => pad.l + (v - T0) / (T1 - T0) * (Wd - pad.l - pad.r);
+    const ys = (v) => Ht - pad.b - (Math.min(top, Math.max(-10, v)) + 10) / (top + 10) * (Ht - pad.t - pad.b);
+    const cur = axes(svg, Wd, Ht, pad, xs, ys, ticks(T0, T1, 5), ticks(0, top, H > 60 ? 40 : 20), 'm');
+    for (const r of rows) {
+      if (r.h === null) continue;
+      if (r.f) {
+        const x = xs(r.t), y = ys(r.h);
+        svgEl('path', { d: `M${x - 2.5} ${y - 2.5}L${x + 2.5} ${y + 2.5}M${x - 2.5} ${y + 2.5}L${x + 2.5} ${y - 2.5}`, stroke: colors.hot, 'stroke-width': 1.2 }, svg);
+      } else svgEl('circle', { cx: xs(r.t), cy: ys(r.h), r: 1.8, fill: colors.muted, 'fill-opacity': 0.7 }, svg);
+    }
+    let d = '';
+    for (let s = T0; s <= T1; s += 0.05) d += (d ? 'L' : 'M') + xs(s).toFixed(1) + ' ' + ys(heightAt(s)).toFixed(1);
+    svgEl('path', { d, fill: 'none', stroke: colors.accent, 'stroke-width': 2.2 }, svg);
+    svgEl('text', { x: xs(T) + 4, y: ys(top * 0.85) }, svg).textContent = 'impact';
+    markers.push((time) => { cur.setAttribute('x1', xs(time)); cur.setAttribute('x2', xs(time)); });
+  }
+  {
+    const svg = el('c-w'), Wd = 320, Ht = 210, pad = { l: 38, r: 8, t: 16, b: 34 };
+    const top = Math.max(500, Math.ceil(M.spin_peak / 500) * 500);
+    const xs = (v) => pad.l + (v - T0) / (T1 - T0) * (Wd - pad.l - pad.r);
+    const ys = (v) => Ht - pad.b - Math.min(top, v) / top * (Ht - pad.t - pad.b);
+    const cur = axes(svg, Wd, Ht, pad, xs, ys, ticks(T0, T1, 5), ticks(0, top, top > 1500 ? 1000 : 250), '°/s');
+    let d = 'M' + xs(rows[0].t) + ' ' + ys(0);
+    for (const r of rows) d += 'L' + xs(r.t).toFixed(1) + ' ' + ys(r.w).toFixed(1);
+    d += 'L' + xs(rows[rows.length - 1].t) + ' ' + ys(0) + 'Z';
+    const defs = svgEl('defs', {}, svg), lg = svgEl('linearGradient', { id: 'spin', x1: 0, y1: 1, x2: 0, y2: 0 }, defs);
+    svgEl('stop', { offset: '0%', 'stop-color': colors.accent, 'stop-opacity': 0.55 }, lg);
+    svgEl('stop', { offset: '100%', 'stop-color': colors.hot, 'stop-opacity': 0.9 }, lg);
+    svgEl('path', { d, fill: 'url(#spin)' }, svg);
+    if (top >= 2000) {
+      svgEl('line', { x1: pad.l, x2: Wd - pad.r, y1: ys(2000), y2: ys(2000), stroke: colors.fg, 'stroke-dasharray': '2 3' }, svg);
+      svgEl('text', { x: Wd - pad.r, y: ys(2000) - 4, 'text-anchor': 'end' }, svg).textContent = 'one axis at its limit';
+    }
+    markers.push((time) => { cur.setAttribute('x1', xs(time)); cur.setAttribute('x2', xs(time)); });
+  }
+  {
+    const svg = el('c-xy'); svg.innerHTML = '';
+    const Wd = 320, Ht = 210, m = 16;
+    if (!fixes.length) {
+      svgEl('text', { x: Wd / 2, y: Ht / 2, 'text-anchor': 'middle' }, svg).textContent = 'no GPS fix around this drop';
+      return;
+    }
+    const pts = fallRows.map((r) => posAt(r.t));
+    const xsAll = pts.map((p) => p.x).concat([0, release.x]), ysAll = pts.map((p) => p.y).concat([0, release.y]);
+    const minX = Math.min(...xsAll) - 8, maxX = Math.max(...xsAll) + 8, minY = Math.min(...ysAll) - 8, maxY = Math.max(...ysAll) + 8;
+    const k = Math.min((Wd - 2 * m) / (maxX - minX), (Ht - 2 * m - 14) / (maxY - minY));
+    const X = (x) => m + (x - minX) * k, Y = (y) => Ht - m - 14 - (y - minY) * k;
+    for (let i = 1; i < pts.length; i++) {
+      svgEl('line', { x1: X(pts[i - 1].x), y1: Y(pts[i - 1].y), x2: X(pts[i].x), y2: Y(pts[i].y), stroke: rgb(spinColor(fallRows[i].w)), 'stroke-width': 2.4, 'stroke-linecap': 'round' }, svg);
+    }
+    svgEl('circle', { cx: X(release.x), cy: Y(release.y), r: 4, fill: colors.panel, stroke: colors.fg, 'stroke-width': 1.5 }, svg);
+    svgEl('text', { x: X(release.x), y: Y(release.y) - 8, 'text-anchor': 'middle' }, svg).textContent = 'release';
+    svgEl('circle', { cx: X(0), cy: Y(0), r: 4.5, fill: colors.hot }, svg);
+    svgEl('text', { x: X(0), y: Y(0) + 15, 'text-anchor': 'middle' }, svg).textContent = 'landed';
+    const bar = 10 * k;
+    svgEl('line', { x1: m, x2: m + bar, y1: Ht - 6, y2: Ht - 6, stroke: colors.fg, 'stroke-width': 1.5 }, svg);
+    svgEl('text', { x: m + bar + 5, y: Ht - 2.5 }, svg).textContent = '10 m';
+    const dot = svgEl('circle', { r: 4, fill: colors.fg }, svg);
+    markers.push((time) => { const p = posAt(Math.min(T, time)); dot.setAttribute('cx', X(p.x)); dot.setAttribute('cy', Y(p.y)); });
+  }
+}
+
+function paintTheme() {
+  colors = {
+    fg: css('--fg'), muted: css('--muted'), rule: css('--rule'), panel: css('--panel'), accent: css('--accent'),
+    hot: css('--hot'), edge: css('--edge'), skyTop: css('--sky-top'), skyLow: css('--sky-low'), ground: css('--ground'), grid: css('--grid'),
+  };
+  drawCharts();
+}
+function resize() {
+  const dpr = Math.min(devicePixelRatio, 2);
+  W = canvas.clientWidth; Hc = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = Hc * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  F = Hc / 2 / Math.tan(21 * Math.PI / 180);
+}
+
+let t = 0, speed = 1, playing = !matchMedia('(prefers-reduced-motion: reduce)').matches, last = performance.now(), hold = 0;
+const slider = el('t');
+slider.min = T0; slider.max = T1;
+function show(time) {
+  if (cam.mode === 'follow') { const st = stateAt(time); Object.assign(cam, { tx: st.x, ty: st.y, tz: st.h }); }
+  const st = render(time);
+  const drift = Math.hypot(st.x - release.x, st.y - release.y);
+  el('h-t').textContent = signed(time);
+  el('h-h').textContent = st.h.toFixed(1) + ' m';
+  el('h-v').textContent = speedAt(time).toFixed(1) + ' m/s';
+  el('h-w').textContent = Math.round(st.w) + ' °/s';
+  el('h-d').textContent = fixes.length ? Math.round(time <= 0 ? 0 : drift) + ' m' : '–';
+  el('tlabel').textContent = signed(time);
+  slider.value = time;
+  for (const f of markers) f(time);
+}
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (playing) {
+    if (hold > 0) { hold -= dt; if (hold <= 0) t = T0; }
+    else { t += dt * speed; if (t >= T1) { t = T1; hold = 1.5; } }
+    show(t);
+  }
+  requestAnimationFrame(frame);
+}
+const playBtn = el('play');
+const setPlaying = (v) => { playing = v; playBtn.textContent = v ? 'Pause' : 'Play'; };
+playBtn.addEventListener('click', () => { if (!playing && t >= T1) t = T0; setPlaying(!playing); });
+slider.addEventListener('input', () => { setPlaying(false); t = Number(slider.value); show(t); });
+for (const b of document.querySelectorAll('[data-speed]')) b.addEventListener('click', () => {
+  speed = Number(b.dataset.speed);
+  for (const o of document.querySelectorAll('[data-speed]')) o.setAttribute('aria-pressed', String(o === b));
+});
+for (const b of document.querySelectorAll('[data-cam]')) b.addEventListener('click', () => {
+  for (const o of document.querySelectorAll('[data-cam]')) o.setAttribute('aria-pressed', String(o === b));
+  placeCamera(b.dataset.cam);
+  if (!playing) show(t);
+});
+
+function fact(label, value, note) {
+  const d = document.createElement('div'); d.className = 'fact';
+  d.innerHTML = '<span></span><b></b><small></small>';
+  d.children[0].textContent = label; d.children[1].textContent = value; d.children[2].textContent = note;
+  el('facts').appendChild(d);
+}
+function note(html) { const p = document.createElement('p'); p.innerHTML = html; el('notes').appendChild(p); }
+el('eyebrow').textContent = `DeSCENT ChipSat · board ${M.board} · drone drop · 6 December 2026 · ${M.flight}`;
+el('title').textContent = `Board ${M.board}, drop ${M.n}`;
+el('lede').innerHTML = `Released at <b>${M.release_hms} UTC</b> from <b>${fmt(H, 1)} m</b> above where it landed, it fell for <b>${fmt(T, 2)} s</b>, spinning at up to <b>${Math.round(M.spin_peak)} °/s</b>. ${M.partner} Everything here comes from the board's own flash log, 20 records a second.`;
+fact('Released from', fmt(H, 1) + ' m', 'barometer: hovering vs settled on the ground');
+fact('Fall time', fmt(T, 2) + ' s', 'IMU: free-fall onset to the impact spike');
+fact('Terminal speed', fmt(VT, 1) + ' m/s', `fitted from height and time; ${fmt(M.mean_speed, 1)} m/s on average`);
+fact('Impact speed', fmt(M.impact_speed, 1) + ' m/s', 'from the fitted fall');
+fact('Peak spin', Math.round(M.spin_peak) + ' °/s', `median ${Math.round(M.spin_median)} °/s; an axis at its 2000 °/s limit in ${Math.round(M.gyro_saturated * 100)}% of records`);
+fact('Records in the fall', String(M.records), `${fmt(M.records / T, 1)} a second; ${M.flagged} of ${M.conversions} barometer readings flagged`);
+fact('Barometer check', fmt(M.check_rms_m, 1) + ' m', `rms of the clean readings in the fall against the line; mid-fall ${fmt(M.baro_rate, 1)} m/s`);
+fact('Carried sideways', M.drift_m === null ? 'no fix' : '≈' + Math.round(M.drift_m) + ' m', M.landing ? `GPS release fix to settled fix; the fix in flight lags and wanders. Landed at ${M.landing[0].toFixed(6)}, ${M.landing[1].toFixed(6)}` : 'no settled GPS fix');
+el('notes').innerHTML = '<h2>How this was rebuilt</h2>';
+note(`<b>Attitude</b> is the IMU's own orientation quaternion, logged with every record (valid in ${Math.round(M.quat_valid * 100)}% of the fall), drawn as reported and interpolated between records. When an axis of the gyroscope sits at its 2000 °/s limit the fusion behind it falls behind the real spin, so at those moments the drawn attitude is the IMU's estimate, not the board's. <span class="tag">flash log</span>`);
+note(`<b>Height</b> is measured at its ends and fitted between them. The barometer read ${fmt(H, 1)} m more while the drone hovered than once the board lay still, and the IMU times the fall at ${fmt(T, 2)} s. A fall from rest against air drag covers that in that time at a terminal speed of ${fmt(VT, 1)} m/s; that line is the height drawn here. <span class="tag">measured ends, fitted curve</span>`);
+note(`<b>The barometer reads high while the board transmits</b> (22 dBm), by 8 to 80 m depending on the board, and the record has no bit that says so. Readings that jump above the clean track are flagged and kept out of the height; they are drawn as amber crosses. The clean readings inside the fall are only a check on the line. <span class="tag">flash log, flagged</span>`);
+note(`<b>Position</b> is the GPS fix, new once a second and a couple of seconds late, drawn as straight lines between fixes, relative to the fix it settled on after landing. ${M.gps_note} <span class="tag">flash log</span>`);
+
+addEventListener('resize', () => { resize(); show(t); });
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { paintTheme(); show(t); });
+resize();
+paintTheme();
+placeCamera('side');
+setPlaying(playing);
+t = playing ? T0 : T / 2;
+show(t);
+requestAnimationFrame((now) => { last = now; frame(now); });
+</script>
+</body>
+</html>
