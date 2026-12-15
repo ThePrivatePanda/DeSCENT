@@ -157,6 +157,16 @@ void System::releaseUnusedPins() const
 #endif
 }
 
+// The IWDG was never started in this image: started, it can't be stopped and would end the sleep
+void System::sleepForever() const
+{
+  detachInterrupt(digitalPinToInterrupt(ChipSatConstants::kImuIntPin));
+  HAL_SuspendTick();
+  while (true) {
+    HAL_PWREx_EnterSTOP1Mode(PWR_STOPENTRY_WFI);
+  }
+}
+
 void System::startWatchdog(uint32_t timeoutMs)
 {
   IWatchdog.begin(timeoutMs * 1000UL);

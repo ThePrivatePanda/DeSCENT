@@ -68,6 +68,13 @@
 #define CHIPSAT_BENCH_NO_CELL 0
 #endif
 
+// A bench image for measuring the floor with a shunt: parks as BENCH_PARKED does, then Stop1 for good,
+// with no watchdog, no timed wake, no motion wake, no barometer check and no LED. Only a reset ends it.
+// NEVER IN A FLIGHT IMAGE
+#ifndef CHIPSAT_BENCH_SLEEP
+#define CHIPSAT_BENCH_SLEEP 0
+#endif
+
 namespace ChipSatConfig
 {
 
@@ -467,7 +474,8 @@ constexpr bool kDeepSleepWhenLanded = true;
 // the Stop1; a wake that doesn't reach the air parks again keeping its fix (docs/phases.md). Only our
 // IMU driver arms it, so it follows the driver; false turns it off and leaves the tilt check at each wake
 constexpr bool kWakeOnMotion = CHIPSAT_IMU_DRIVER == CHIPSAT_DRIVER_OWN;
-constexpr bool kBenchParked = CHIPSAT_BENCH_PARKED != 0;
+constexpr bool kBenchSleep = CHIPSAT_BENCH_SLEEP != 0;
+constexpr bool kBenchParked = CHIPSAT_BENCH_PARKED != 0 || kBenchSleep;
 constexpr bool kBenchNoCell = CHIPSAT_BENCH_NO_CELL != 0;
 constexpr uint32_t kSleepMaxMs = 4000;   // one Stop1 at most: the IWDG (kWatchdogTimeoutMs) keeps counting through it
 

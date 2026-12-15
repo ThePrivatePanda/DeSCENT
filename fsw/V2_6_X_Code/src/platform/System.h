@@ -50,6 +50,9 @@ public:
   // 2.7.2: the sun sensors' pins to analog, the lowest power a pin has. Nothing on 2.7.1
   void releaseUnusedPins() const;
 
+  // Stop1 with every wake source off, for the BENCH_SLEEP image. Only a reset ends it
+  [[noreturn]] void sleepForever() const;
+
   // for the GPS port, it only buffers 64 bytes
   void onWait(void (*idle)()) { idle_ = idle; }
 

@@ -120,7 +120,9 @@ void FlightController::setup()
     }
   }
   logResetCause();
-  system_.startWatchdog(kWatchdogTimeoutMs);
+  if (!kBenchSleep) {
+    system_.startWatchdog(kWatchdogTimeoutMs);
+  }
 
   // A reflash or a reset of the MCU leaves the IMU as it was, and twice (boards 15 and 18) that was
   // holding SCL low. Before Wire, so Wire starts on a free bus, and the hub has its ~94 ms to start
@@ -409,6 +411,12 @@ bool FlightController::configRadio()
 void FlightController::loop()
 {
   system_.feedWatchdog();
+  if (kBenchSleep && asleep_ && !(flashLog_.ready() && (flashLog_.waiting() > 0 || flashLog_.busy()))) {
+    flash_.pause();
+    LOG_I(Boot, "bench") { line.field("sleep", true); }
+    console_.flush();
+    system_.sleepForever();
+  }
   if (system_.nowMs() - ledBlinkMs_ >= kLedBlinkEveryMs) {
     ledBlinkMs_ = system_.nowMs();
     led_.blink();
