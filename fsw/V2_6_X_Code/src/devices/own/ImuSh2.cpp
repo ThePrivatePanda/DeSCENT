@@ -517,6 +517,8 @@ Imu::Imu(ChipSatPlatform::I2cBus &bus, ChipSatPlatform::System &system)
 
 Status Imu::begin(uint16_t reportIntervalMs)
 {
+  // H_INTN read as it is: PA3 (2.7.2) comes out of reset as analog, which always reads low
+  pinMode(kImuIntPin, INPUT);
   reportIntervalMs_ = reportIntervalMs;
   sleeping_ = false;
   ready_ = false;
