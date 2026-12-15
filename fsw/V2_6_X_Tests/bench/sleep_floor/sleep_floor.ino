@@ -78,12 +78,8 @@ void setup()
   step("baro", envSensor.begin());   // forced mode, asleep between conversions
   step("imu", imu.begin(1000));      // 1 Hz, the quiet ground rate, never the 20 Hz stream here
   step("imusleep", imu.sleep());     // arms the stability detector as a parked board does
-  // At the firmware's 32 ms the detector reported every 62 ms on the wake channel, and the hub ran at
-  // about 6 mA (found 2026-12-15: the current fell only with the IMU held in reset). Once a second
-  // instead, still a wake sensor
-  step("detector1s", ChipSatDevices::sendSetFeature(i2cBus, kSh2StabilityDetector, kSh2FeatureWake | kSh2FeatureAlwaysOn, 1000000));
 
-  // Each detector report pulls INT low: about three in these 3 s at 1 s, about 50 at 32 ms
+  // Each motion detector report pulls INT low: about three in these 3 s at its 1 s, about 50 at 32 ms
   uint16_t lows = 0;
   bool wasLow = false;
   for (const uint32_t until = millis() + 3000; static_cast<int32_t>(millis() - until) < 0;) {

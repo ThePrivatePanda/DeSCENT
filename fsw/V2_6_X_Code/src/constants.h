@@ -133,14 +133,16 @@ constexpr uint8_t kSh2Magnetometer = 0x03;      // calibrated
 constexpr uint8_t kSh2RotationVector = 0x05;
 constexpr uint8_t kSh2ReportLength = 10;        // id, sequence, status, delay, x y z
 constexpr uint8_t kSh2RotationVectorLength = 14;   // plus real and accuracy
-// Stability detector: stable entered or exited, accelerometer only, 0.12 + 0.01 mA at 31.25 Hz (BNO08X
-// datasheet Figure 6-17). Threshold 0.784 m/s2 for 500 ms by default (2.4.1, FRS 0xED85, left alone).
+// Stability detector: stable entered or exited, accelerometer only. The datasheet gives 0.12 + 0.01 mA at
+// 31.25 Hz (BNO08X Figure 6-17), but as a wake sensor at that rate it reported every 62 ms and the hub
+// drew about 6 mA (2.7.2 on a supply, 2026-12-15). Once a second the current fell away, and a move is
+// seen within about a second. Threshold 0.784 m/s2 for 500 ms by default (2.4.1, FRS 0xED85, left alone).
 // Its report is a 16 bit flag field after the usual four bytes (sh2_SensorValue.h); the length is
 // checked against the advertisement at boot
 constexpr uint8_t  kSh2StabilityDetector = 0x1C;
 constexpr uint8_t  kSh2StabilityReportLength = 6;
 constexpr uint16_t kSh2StabilityExited = 2;
-constexpr uint32_t kSh2StabilityIntervalUs = 32000;
+constexpr uint32_t kSh2StabilityIntervalUs = 1000000;
 // Set Feature flags byte (sh2.c FEAT_*): a wake sensor asserts H_INTN while the host sleeps, an
 // always-on one keeps running after the sleep command
 constexpr uint8_t kSh2FeatureWake = 0x04;

@@ -354,7 +354,7 @@ int main()
   // reports come on the wake channel, which only drainAsleep() reads while asleep
   hub.stabilityArms = 0;
   check(imu.sleep() == Status::Ok && hub.stabilityArms == 1 && hub.stabilityFlags == (kSh2FeatureWake | kSh2FeatureAlwaysOn) &&
-        hub.stabilityUs == kSh2StabilityIntervalUs && !hub.awake, "sleep: Set Feature 0x1C first, wake and always-on, 31.25 Hz, then the sleep");
+        hub.stabilityUs == kSh2StabilityIntervalUs && !hub.awake, "sleep: Set Feature 0x1C first, wake and always-on, 1 Hz, then the sleep");
   check(!imu.drainAsleep() && hub.out.empty(), "asleep: its 0xFC reply read out, no movement");
   hub.send(kShtpChannelWake, {kSh2StabilityDetector, 0, 0, 0, 1, 0});
   check(!imu.drainAsleep() && hub.out.empty(), "stable entered on the wake channel: read, no movement");
