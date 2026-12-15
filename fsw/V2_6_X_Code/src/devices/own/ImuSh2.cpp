@@ -55,6 +55,9 @@ static uint8_t outSeq[kShtpChannelReports + 1] = {0, 0, 0, 0};
 // The advertisement after a reset is the biggest thing the IMU sends. It fitted SparkFun's 384 bytes
 static uint8_t packet[kShtpPacketMax];
 static uint16_t packetLength = 0;
+// The Imu's system, for H_INTN: every caller of readPacket has one, the bench sketches too
+static const System *intSystem = nullptr;
+static uint32_t lastReadMs = 0;
 
 static uint32_t u32(const uint8_t *p)
 {
@@ -74,6 +77,16 @@ static float fixedPoint(const uint8_t *p, uint8_t q)
 static Status readPacket(I2cBus &bus)
 {
   packetLength = 0;
+  // Only when H_INTN says the hub has something: low about 94 ms after a reset (BNO08X datasheet
+  // 6.5.3) and while a packet waits, released once the read starts. A read during its boot is what
+  // may hold the bus, not shown yet. A pin that never goes low still gets a read every kImuIntFallbackMs
+  if (intSystem != nullptr) {
+    const uint32_t now = intSystem->nowMs();
+    if (!intSystem->imuIntLow() && now - lastReadMs < kImuIntFallbackMs) {
+      return Status::Ok;
+    }
+    lastReadMs = now;
+  }
   uint8_t header[kShtpHeaderLength];
   Status status = bus.read(kImuAddress, header, sizeof header);
   if (status != Status::Ok) {
@@ -499,6 +512,7 @@ static void restartFailed(uint32_t now, uint8_t why, const char *step)
 Imu::Imu(ChipSatPlatform::I2cBus &bus, ChipSatPlatform::System &system)
   : bus_(bus), system_(system)
 {
+  intSystem = &system;
 }
 
 Status Imu::begin(uint16_t reportIntervalMs)
@@ -1031,6 +1045,7 @@ void Imu::pinReset(uint8_t reason)
   digitalWrite(kImuResetPin, LOW);
   system_.waitMs(kImuResetHoldMs);
   pinMode(kImuResetPin, INPUT);   // never left driven, so nothing that stops after this can hold the IMU in reset
+  lastReadMs = system_.nowMs();   // the fallback read waits a full kImuIntFallbackMs past its boot
   noteSystem(kSourceSensor, kSensorPinReset, kPartImu, reason, restartFailures, system_.nowMs());
   LOG_W(Imu, "pinreset") { line.field("failures", static_cast<unsigned int>(restartFailures)); }
   resetSeen = false;

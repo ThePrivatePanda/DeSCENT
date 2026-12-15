@@ -43,6 +43,17 @@ struct Hub
   size_t offset = 0;
 
   bool acks() const { return !dead && !wedged && !(pinDriven && pinLow) && fakeNow >= bootedAtMs; }
+  int readsBooting = 0;   // reads while it was still starting after a pin reset
+
+  // H_INTN: low once booted and while something waits for the host
+  bool intLow()
+  {
+    if (!acks() || !answering) {
+      return false;
+    }
+    maybeReport();
+    return bootPending || !out.empty();
+  }
 
   // 90 + 4 ms from NRST high to H_INTN, BNO08X datasheet 6.5.3
   void setPin(bool driven, bool low)
@@ -189,6 +200,7 @@ void Uart::flush() {}
 Stream &Uart::arduinoStream() { static Stream s; return s; }
 uint32_t System::nowMs() const { return fakeNow; }
 void System::waitMs(uint32_t ms) const { fakeNow += ms; }
+bool System::imuIntLow() const { return hub.intLow(); }
 
 static int busCalls = 0;
 
@@ -206,6 +218,9 @@ Status I2cBus::write(uint8_t, const uint8_t *data, size_t length)
 }
 Status I2cBus::read(uint8_t, uint8_t *buffer, size_t length)
 {
+  if (fakeNow < hub.bootedAtMs) {
+    ++hub.readsBooting;
+  }
   ++busCalls;
   ++fakeNow;
   if (!hub.acks()) {
@@ -431,6 +446,7 @@ int main()
           return e.what == kSensorDriverRestart && e.reason == kWhyNoReset && e.detail == 0;
         }) == static_cast<long>(pins), "each pin reset that got no answer is a failure event");
   setSystemSink(nullptr, nullptr);
+  check(hub.readsBooting == 0, "no read of the hub while it boots after a pin reset: H_INTN high");
   printf("%s: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);
   return failures == 0 ? 0 : 1;
 }

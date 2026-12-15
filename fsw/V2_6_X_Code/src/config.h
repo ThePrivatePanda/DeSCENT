@@ -325,6 +325,7 @@ constexpr uint32_t kImuFreshPollMs = 2;          // between checks while waiting
 // Own driver only. It waits for the IMU's own answers instead of fixed settles
 constexpr uint16_t kImuResetWaitMs = 1500;    // for reset complete. The library waited 300 + 200 + our 1000
 constexpr uint16_t kImuReplyWaitMs = 250;     // product id and each enable's reply, the first took 170 ms on the bench
+constexpr uint32_t kImuIntFallbackMs = 2000;  // a read anyway when H_INTN stays high this long, a cut INT line; over the 1 s quiet report interval
 constexpr uint16_t kImuPollMs = 5;            // between reads while waiting for an answer
 
 // IMU health checks
