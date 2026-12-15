@@ -409,6 +409,10 @@ bool FlightController::configRadio()
 void FlightController::loop()
 {
   system_.feedWatchdog();
+  if (system_.nowMs() - ledBlinkMs_ >= kLedBlinkEveryMs) {
+    ledBlinkMs_ = system_.nowMs();
+    led_.blink();
+  }
   if (asleep_) {
     if (transmitDue()) {
       cycleAsleep();

@@ -10,6 +10,7 @@ public:
   void begin();   // first thing in setup
   void transmitStarted();
   void transmitEnded();
+  void blink();   // lit for kLedBlinkUs, blocking
 };
 
 } // namespace ChipSatDevices

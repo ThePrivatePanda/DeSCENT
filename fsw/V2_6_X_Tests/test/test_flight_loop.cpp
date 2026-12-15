@@ -431,6 +431,7 @@ Status Radio::sleep()
 void Led::begin() {}
 void Led::transmitStarted() {}
 void Led::transmitEnded() {}
+void Led::blink() {}
 
 Flash::Flash(ChipSatPlatform::System &system) : system_(system) {}
 Status Flash::begin() { ready_ = true; paused_ = false; return Status::Ok; }

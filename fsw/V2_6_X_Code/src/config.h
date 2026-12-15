@@ -88,11 +88,15 @@ constexpr uint32_t kConsoleBaud = 115200;
 constexpr size_t   kConsoleTxBufferBytes = 2048;
 
 // LED pin levels. PA9 drives the LED through 1.6k to ground, so HIGH lights it (V2.5/V2.6 and V2.7.1
-// schematics, read 2026-11-24, not seen on a board). Lit it is 0.3 to 0.8 mA, and it stays lit while parked
-// (decided 2026-11-30)
+// schematics, read 2026-11-24, not seen on a board). Lit it is 0.3 to 0.8 mA, most of a parked board's
+// current once the GPS is switched off, so it stays dark and only blinks (decided 2026-12-15)
 constexpr uint8_t kLedLevelAtBoot = LOW;
 constexpr uint8_t kLedLevelDuringTx = LOW;
-constexpr uint8_t kLedLevelAfterTx = HIGH;
+constexpr uint8_t kLedLevelAfterTx = LOW;
+// One blink when the watchdog is fed, at most once per Stop1 stretch (kSleepMaxMs). The blink waits
+// with the chip awake: lit through the next Stop1 it would cost what it saves
+constexpr uint32_t kLedBlinkEveryMs = 4000;
+constexpr uint32_t kLedBlinkUs = 3000;
 
 // How the loop runs. Sensors keep their own pace, a packet takes the newest reading each one has as
 // long as it is younger than its limit here, and anything older goes out with its validity bit clear
