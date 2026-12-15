@@ -1,6 +1,6 @@
 // GpsMaxM10s.cpp against a fake receiver on the UART: hAcc out of NAV-PVT, software standby that
 // nothing is written to after, the wake, and the time of day before the date (step C1)
-//   g++ -std=gnu++17 -Wall -Wextra -Itest/mock test/test_gps.cpp ../V2_6_X_Code/src/log/Log.cpp -o /tmp/gps && /tmp/gps
+//   for b in 1 2; do g++ -std=gnu++17 -Wall -Wextra -Itest/mock -DCHIPSAT_BOARD=$b test/test_gps.cpp ../V2_6_X_Code/src/log/Log.cpp -o /tmp/gps$b && /tmp/gps$b; done
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -11,6 +11,10 @@ using ChipSatPlatform::Status;
 using namespace ChipSatConstants;
 
 static uint32_t fakeNow = 0;
+static uint32_t pinLevel[64];
+static uint32_t pinModeOf[64];
+void pinMode(uint32_t pin, uint32_t mode) { pinModeOf[pin] = mode; }
+void digitalWrite(uint32_t pin, uint32_t value) { pinLevel[pin] = value; }
 
 // Acks every CFG-VALSET while awake. PMREQ puts it in standby, where the first byte it gets wakes it
 // and is lost
@@ -184,22 +188,32 @@ int main()
   const size_t before = rx.written.size();
   gps.standby();
   const std::vector<uint8_t> sent(rx.written.begin() + static_cast<long>(before), rx.written.end());
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+  check(sent.empty(), "standby: nothing sent, the switch turns it off");
+  check(pinLevel[kGpsPowerPin] == LOW && pinModeOf[kGpsTxPin] == INPUT && pinModeOf[kGpsRxPin] == INPUT,
+        "standby: both port pins let go, then the switch opens");
+#else
   const uint8_t want[24] = {0xB5, 0x62, 0x02, 0x41, 0x10, 0x00, 0, 0, 0, 0, 0, 0, 0, 0,
                             0x06, 0, 0, 0, 0x08, 0, 0, 0, 0x61, 0x6B};
   check(sent.size() == sizeof want && memcmp(sent.data(), want, sizeof want) == 0,
         "standby: one UBX-RXM-PMREQ, duration 0, backup and force, woken by UART RX");
   check(rx.pmreqs == 1 && rx.asleep, "the receiver is in standby");
+#endif
   check(!gps.data().valid && !gps.utcValid() && !gps.timeOfDayValid(), "standby: position and time invalid");
 
   const size_t asleepAt = rx.written.size();
   runFor(gps, 60000, false);
-  check(rx.written.size() == asleepAt && rx.asleep, "a minute in standby with nothing coming in: nothing written, no poll, no reconfig");
+  check(rx.written.size() == asleepAt, "a minute in standby with nothing coming in: nothing written, no poll, no reconfig");
   check(gps.read() == Status::NotReady, "read() in standby says not ready");
 
   const int valsetsBefore = rx.valsets;
   const Status woke = gps.wake();
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+  check(pinLevel[kGpsPowerPin] == HIGH, "wake: the switch closed");
+#else
   check(rx.written[asleepAt] == 0xFF, "wake: a byte first, which the receiver loses");
-  check(woke == Status::Ok && !rx.asleep, "wake: Ok once the receiver acked a setting");
+#endif
+  check(woke == Status::Ok, "wake: Ok once the receiver acked a setting");
   check(rx.valsets - valsetsBefore == 7, "then all six settings sent again");
 
   const int pollsBefore = rx.polls;

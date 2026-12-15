@@ -58,12 +58,17 @@ public:
   void restartPort();   // UART closed and opened, settings resent without waiting for acks
   void hotStart();      // UBX-CFG-RST, nothing cleared, not acknowledged
 
-  // UBX-RXM-PMREQ: software standby until a byte on its RX. From then on nothing is written to it,
-  // read() only listens, until wake(). Positions and time go invalid
+  // 2.7.2: closes the GPS power switch. Called before the port opens, because an open port holds
+  // its TX high and would feed an unpowered receiver through its RX pin. Does nothing on 2.7.1
+  void powerOn();
+
+  // 2.7.1: UBX-RXM-PMREQ, software standby until a byte on its RX. 2.7.2: the port closed and the
+  // power switched off. Either way nothing is written to it until wake(), and positions and time
+  // go invalid
   void standby();
   bool inStandby() const { return standby_; }
-  // A byte to wake it, then one setting until it is acked, then all of them. Ok once it answered,
-  // and back to normal either way
+  // 2.7.1: a byte to wake it. 2.7.2: power and the port back on. Then one setting until it is acked,
+  // then all of them. Ok once it answered, and back to normal either way
   ChipSatPlatform::Status wake();
 
 private:

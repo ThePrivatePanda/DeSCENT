@@ -461,13 +461,31 @@ void Gps::hotStart()
   sendUbx(kUbxClassCfg, kUbxIdReset, payload, sizeof payload);
 }
 
-// Duration 0 is until woken. V_BCKP is tied to VCC, so it keeps its ephemeris for a hot start. Not
-// acknowledged. Flushed so a Stop1 straight after can't cut the frame off
+void Gps::powerOn()
+{
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+  pinMode(kGpsPowerPin, OUTPUT);
+  digitalWrite(kGpsPowerPin, HIGH);
+#endif
+}
+
+// 2.7.1: duration 0 is until woken. V_BCKP is tied to VCC, so it keeps its ephemeris for a hot
+// start. Not acknowledged. Flushed so a Stop1 straight after can't cut the frame off.
+// 2.7.2: the switch cuts VCC, V_IO and the antenna's LNA. V_BCKP stays on the 3.3 V rail, so the
+// receiver still keeps time and ephemeris. Both port pins go to inputs first, so nothing feeds it
 void Gps::standby()
 {
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+  port_.flush();
+  port_.end();
+  pinMode(kGpsTxPin, INPUT);
+  pinMode(kGpsRxPin, INPUT);
+  digitalWrite(kGpsPowerPin, LOW);
+#else
   const uint8_t payload[16] = {0, 0, 0, 0, 0, 0, 0, 0, kUbxPmreqBackupForce, 0, 0, 0, kUbxPmreqWakeUartRx, 0, 0, 0};
   sendUbx(kUbxClassRxm, kUbxIdPmreq, payload, sizeof payload);
   port_.flush();
+#endif
   standby_ = true;
   data_.valid = false;
   utcValid_ = false;
@@ -475,13 +493,20 @@ void Gps::standby()
   LOG_I(Gps, "standby");
 }
 
-// The byte that wakes it is probably lost and the receiver takes a while to come up (not measured),
-// so the setting after it, acked, is what shows it is up
+// 2.7.1: the byte that wakes it is probably lost. 2.7.2: the receiver boots after power-on and has
+// lost its RAM settings. How long either takes is not measured, so the setting after it, acked, is
+// what shows it is up. If none is acked, read() sends the settings again later
 Status Gps::wake()
 {
   standby_ = false;
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+  powerOn();
+  port_.begin(kGpsBaud);
+  dropQueued(port_);
+#else
   const uint8_t poke = 0xFF;
   port_.write(&poke, 1);
+#endif
   bool answered = false;
   for (uint8_t attempt = 0; attempt < kGpsWakeAttempts && !answered; ++attempt) {
     answered = setKey(kUbxCfgPmOperateMode, kGpsOperateModeFull, 1);

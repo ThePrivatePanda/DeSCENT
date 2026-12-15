@@ -299,6 +299,7 @@ void Gps::service()
   utcUptimeMs_ = second;
   utcEpoch_ = 1794800000 + second / 1000;
 }
+void Gps::powerOn() {}
 void Gps::restartPort() { world.gpsTouchedAsleep += standby_ ? 1 : 0; }
 void Gps::hotStart() { world.gpsTouchedAsleep += standby_ ? 1 : 0; }
 void Gps::standby()

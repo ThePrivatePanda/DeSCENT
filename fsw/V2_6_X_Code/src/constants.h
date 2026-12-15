@@ -21,6 +21,7 @@ constexpr uint32_t kGpsTxPin = PC0;
 #if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
 constexpr uint32_t kImuResetPin = PA2;   // BNO085 NRST, R15 pulls it up. Driven only during a pin reset
 constexpr uint32_t kImuIntPin = PA3;     // BNO085 H_INTN, a 10k pull-up
+constexpr uint32_t kGpsPowerPin = PB10;  // TPS22919 ON, R34 pulls it low: the GPS is off until this goes high
 #elif CHIPSAT_BOARD == CHIPSAT_BOARD_V271
 constexpr uint32_t kImuResetPin = PB4;   // BNO085 NRST, R15 pulls it up. Driven only during a pin reset
 constexpr uint32_t kImuIntPin = PB3;     // BNO085 H_INTN, a 10k pull-up
