@@ -42,6 +42,14 @@
 #define CHIPSAT_RADIO_MODULE    CHIPSAT_RADIO_MODULE_LE
 #endif
 
+// Choose board generation
+#define CHIPSAT_BOARD_V271 1
+#define CHIPSAT_BOARD_V272 2
+#ifndef CHIPSAT_BOARD
+#define CHIPSAT_BOARD CHIPSAT_BOARD_V272
+#endif
+
+
 // Console log level: 0 off, 1 error, 2 warn, 3 info, 4 debug
 #ifndef CHIPSAT_LOG_LEVEL
 #define CHIPSAT_LOG_LEVEL 4

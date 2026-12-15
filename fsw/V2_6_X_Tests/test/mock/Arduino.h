@@ -50,6 +50,8 @@ class HardwareSerial : public Stream {
 // port only: pin names and levels config.h mentions. values dont matter on the laptop
 #define LOW 0
 #define HIGH 1
+#define PA2 2
+#define PA3 3
 #define PA4 4
 #define PA5 5
 #define PA9 9

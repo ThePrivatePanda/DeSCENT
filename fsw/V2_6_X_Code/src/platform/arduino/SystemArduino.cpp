@@ -126,8 +126,8 @@ Slept System::sleepFor(uint32_t ms) const
   return Slept{slept, fell};
 }
 
-// attachInterrupt makes PB3 an input, its pull as it was (none: the board has the pull-up), and maps
-// EXTI3 to port B. An EXTI line wakes Stop1 by itself
+// attachInterrupt makes the IMU's INT pin an input, its pull as it was (none: the board has the pull-up), and maps
+// EXTI3 to its own port. An EXTI line wakes Stop1 by itself
 void System::watchImuInt(bool on)
 {
   if (on == imuIntWatched) {

@@ -17,8 +17,16 @@ constexpr uint32_t kI2cSdaPin = PA15;
 constexpr uint32_t kI2cSclPin = PB15;
 constexpr uint32_t kGpsRxPin = PC1;   // (rx, tx) is right, the core swaps the LPUART pins itself
 constexpr uint32_t kGpsTxPin = PC0;
+
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+constexpr uint32_t kImuResetPin = PA2;   // BNO085 NRST, R15 pulls it up. Driven only during a pin reset
+constexpr uint32_t kImuIntPin = PA3;     // BNO085 H_INTN, a 10k pull-up
+#elif CHIPSAT_BOARD == CHIPSAT_BOARD_V271
 constexpr uint32_t kImuResetPin = PB4;   // BNO085 NRST, R15 pulls it up. Driven only during a pin reset
-constexpr uint32_t kImuIntPin = PB3;     // BNO085 H_INTN, a 10k pull-up. JTDO at reset, free with SWD only. On V2.5.0's schematic, not checked on V2.6.x
+constexpr uint32_t kImuIntPin = PB3;     // BNO085 H_INTN, a 10k pull-up
+#else
+#error "CHIPSAT_BOARD must be CHIPSAT_BOARD_V271 or CHIPSAT_BOARD_V272"
+#endif
 
 // failed probes in a row before the bench scan gives up
 constexpr uint8_t kI2cStuckTransfers = 3;
