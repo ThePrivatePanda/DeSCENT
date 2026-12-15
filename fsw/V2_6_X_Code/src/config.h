@@ -103,7 +103,7 @@ constexpr uint8_t kLedLevelAfterTx = LOW;
 // One blink when the watchdog is fed, at most once per Stop1 stretch (kSleepMaxMs). The blink waits
 // with the chip awake: lit through the next Stop1 it would cost what it saves
 constexpr uint32_t kLedBlinkEveryMs = 4000;
-constexpr uint32_t kLedBlinkUs = 3000;
+constexpr uint32_t kLedBlinkUs = 300000;   // shorter can't be seen (the user, 2026-12-15)
 
 // How the loop runs. Sensors keep their own pace, a packet takes the newest reading each one has as
 // long as it is younger than its limit here, and anything older goes out with its validity bit clear
