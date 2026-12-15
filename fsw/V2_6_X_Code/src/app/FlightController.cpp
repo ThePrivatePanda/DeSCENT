@@ -203,6 +203,9 @@ void FlightController::startBand()
     line.field("v", volts, 3);
     line.field("vl", latched);
     line.field("reset", reset);
+    if (kBenchNoCell) {
+      line.field("nocell", true);   // so a bench image can't pass for a flight one in a log
+    }
     line.field("ms", system_.nowMs() - fromMs);
   }
 }
@@ -331,7 +334,7 @@ FlightController::Send FlightController::sendHow() const
     return Send::LogOnly;
   }
   if (isnan(quietVolts_)) {
-    return Send::LowPower;
+    return kBenchNoCell ? Send::Configured : Send::LowPower;
   }
   const float sag = isnan(sagV_) ? kSagDefaultV : sagV_;
   if (band_ != Band::Critical && quietVolts_ - sag >= kTxFloorV) {

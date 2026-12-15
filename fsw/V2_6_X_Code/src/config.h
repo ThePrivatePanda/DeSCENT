@@ -61,6 +61,13 @@
 #define CHIPSAT_BENCH_PARKED 0
 #endif
 
+// A bench image for a board without a cell. The fuel gauge runs off the cell, so it can't answer, and
+// a start without a gauge reading counts as Low: no packets, parked after 10 s. This takes a missing
+// reading as a full cell instead, full power included. NEVER IN A FLIGHT IMAGE
+#ifndef CHIPSAT_BENCH_NO_CELL
+#define CHIPSAT_BENCH_NO_CELL 0
+#endif
+
 namespace ChipSatConfig
 {
 
@@ -457,6 +464,7 @@ constexpr bool kDeepSleepWhenLanded = true;
 // IMU driver arms it, so it follows the driver; false turns it off and leaves the tilt check at each wake
 constexpr bool kWakeOnMotion = CHIPSAT_IMU_DRIVER == CHIPSAT_DRIVER_OWN;
 constexpr bool kBenchParked = CHIPSAT_BENCH_PARKED != 0;
+constexpr bool kBenchNoCell = CHIPSAT_BENCH_NO_CELL != 0;
 constexpr uint32_t kSleepMaxMs = 4000;   // one Stop1 at most: the IWDG (kWatchdogTimeoutMs) keeps counting through it
 
 // Sensor watchdogs (app/Health.h), all ms

@@ -9,7 +9,7 @@ using namespace ChipSatConfig;
 
 Band bandFor(float volts, Band previous, bool diedUnderLoad, bool air)
 {
-  const Band plain = isnan(volts) ? Band::Low
+  const Band plain = isnan(volts) ? (kBenchNoCell ? Band::Nominal : Band::Low)
                    : volts < kBandLowV ? Band::Critical
                    : volts <= kBandNominalV ? Band::Low
                    : Band::Nominal;
