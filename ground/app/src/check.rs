@@ -1529,7 +1529,7 @@ impl PullCheck {
             line(
                 out,
                 format!(
-                    "log: {} slots read {}, {} failed their check, {} missing, {}",
+                    "log: {} records read {}, {} failed their check, {} missing, {}",
                     self.read,
                     of,
                     self.failed,

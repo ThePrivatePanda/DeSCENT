@@ -29,6 +29,15 @@
 // Both end with a line saying how many it found, which is how we know a dump finished
 // rather than stopped halfway.
 //
+// Since 2026-12-15 the board writes its records in 256 byte pages, four slots, and the sketch
+// prints every slot of a page, FF ones included. A page starts at a slot index that is a multiple
+// of 4 with type 0xA8: 1-2 the boot, 3-6 the first entry's ms, then entries back to back, FF to 253,
+// a CRC16 over 0-253 in 254-255. An entry is a head, the ms since the entry before (one byte) and a
+// payload: head 0x80 a time anchor's bytes 7-19, 0x81 an event's bytes 7-61, below 0x80 a packet
+// with only the groups the head's bits name, the rest as in the page's packet before. Each entry is
+// rebuilt into the slot it was made from and read like one, so the log is the same as from slots.
+// The found line then also says how many slots it printed, records counting a page's entries.
+//
 // Since 2026-10-22 the log is a ring, so on a full chip the newest records can be at a lower
 // address than the oldest. Sectors are sorted by the boot and ms of their first good record,
 // same rule as headOlder in FlashLog.cpp, so a printing in address order reads right too.
@@ -53,6 +62,15 @@ const SLOT_CRC_AT: usize = 62;
 const SLOT_PACKET: u8 = 0xA5;
 const SLOT_TIME: u8 = 0xA6;
 const SLOT_EVENT: u8 = 0xA7;
+const PAGE_TYPE: u8 = 0xA8;
+const PAGE_SLOTS: u64 = 4;
+const PAGE_CRC_AT: usize = 254;
+const ENTRY_TIME: u8 = 0x80;
+const ENTRY_EVENT: u8 = 0x81;
+const PACKET_STORED: usize = 53;   // a packet less its CRC
+// Packet bytes of each group of a packet entry, in the order of the head's bits, from the flight
+// repo's FlashLog.cpp kGroups
+const GROUPS: [&[(usize, usize)]; 7] = [&[(0, 12)], &[(12, 4), (42, 6)], &[(16, 6)], &[(22, 6)], &[(28, 6)], &[(34, 8)], &[(48, 5)]];
 // byte 7 of an event slot, from FlashLog.h
 const EVENT_BOOT: u8 = 1;
 const EVENT_LOCK: u8 = 2;
@@ -247,7 +265,7 @@ pub struct Dump {
     pub anchors: Vec<Anchor>,
     pub events: Vec<Event>,
     pub wrapped: bool,          // the sectors' own order was not their order on the chip
-    pub read_slots: usize,      // slots that passed, lock events included, as the board counts them
+    pub read_slots: usize,      // records that passed, a page's entries each, lock events included, as the board counts them
     pub found: Option<usize>,   // the board's own count, when it said
     pub good: Option<usize>,    // how many of those passed their check on the board
     pub bad: Option<usize>,
@@ -352,19 +370,20 @@ fn crc_passes(b: &[u8; SLOT_BYTES]) -> bool {
     u16::from_le_bytes([b[SLOT_CRC_AT], b[SLOT_CRC_AT + 1]]) == crc16(&b[..SLOT_CRC_AT])
 }
 
-// None for anything decodeRecord in FlashLog.cpp would also turn down, or that did not
-// arrive as 64 whole bytes.
-fn slot(text: &str) -> Option<Slot> {
-    let b = slot_bytes(text)?;
-    if !crc_passes(&b) {
+fn erased(b: &[u8]) -> bool {
+    b.iter().all(|v| *v == 0xFF)
+}
+
+// None for anything decodeRecord in FlashLog.cpp would also turn down.
+fn slot(b: &[u8; SLOT_BYTES]) -> Option<Slot> {
+    if !crc_passes(b) {
         return None;
     }
     let boot = u16::from_le_bytes([b[1], b[2]]) as u32;
     let ms = u32::from_le_bytes([b[3], b[4], b[5], b[6]]) as u64;
     match b[0] {
         SLOT_PACKET => {
-            // Every character was a hex digit, so cutting by bytes cannot split one.
-            let hex = text[7 * 2..(7 + PACKET_BYTES) * 2].to_ascii_uppercase();
+            let hex = b[7..7 + PACKET_BYTES].iter().map(|v| format!("{:02X}", v)).collect();
             Some(Slot::Packet { boot, ms, hex })
         }
         SLOT_TIME => {
@@ -400,7 +419,64 @@ fn slot(text: &str) -> Option<Slot> {
     }
 }
 
-#[derive(Debug, PartialEq)]
+// A page's entries rebuilt into the slots they were made from, as LogPageReader in FlashLog.cpp
+// does. None when it fails its CRC, or holds an entry this build does not know.
+fn page_slots(b: &[u8]) -> Option<Vec<[u8; SLOT_BYTES]>> {
+    if b.len() != PAGE_SLOTS as usize * SLOT_BYTES || b[0] != PAGE_TYPE || u16::from_le_bytes([b[PAGE_CRC_AT], b[PAGE_CRC_AT + 1]]) != crc16(&b[..PAGE_CRC_AT]) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut ms = u32::from_le_bytes([b[3], b[4], b[5], b[6]]);
+    let mut packet: Option<[u8; PACKET_STORED]> = None;
+    let mut at = 7;
+    while at < PAGE_CRC_AT && b[at] != 0xFF {
+        let head = b[at];
+        ms = ms.wrapping_add(*b.get(at + 1)? as u32);
+        at += 2;
+        let mut s = [0u8; SLOT_BYTES];
+        s[1..3].copy_from_slice(&b[1..3]);
+        s[3..7].copy_from_slice(&ms.to_le_bytes());
+        match head {
+            ENTRY_TIME | ENTRY_EVENT => {
+                let size = if head == ENTRY_TIME { 13 } else { SLOT_CRC_AT - 7 };
+                s[0] = if head == ENTRY_TIME { SLOT_TIME } else { SLOT_EVENT };
+                s[7..7 + size].copy_from_slice(b.get(at..at + size)?);
+                at += size;
+            }
+            h if h < 0x80 => {
+                // the page's first packet carries every group
+                let mut p = match packet {
+                    Some(p) => p,
+                    None if h == 0x7F => [0; PACKET_STORED],
+                    None => return None,
+                };
+                for (bit, pieces) in GROUPS.iter().enumerate() {
+                    if h & 1 << bit == 0 {
+                        continue;
+                    }
+                    for (from, size) in pieces.iter() {
+                        p[*from..from + size].copy_from_slice(b.get(at..at + size)?);
+                        at += size;
+                    }
+                }
+                packet = Some(p);
+                s[0] = SLOT_PACKET;
+                s[7..7 + PACKET_STORED].copy_from_slice(&p);
+                s[7 + PACKET_STORED..SLOT_CRC_AT].copy_from_slice(&crc16(&p).to_le_bytes());
+            }
+            _ => return None,
+        }
+        if at > PAGE_CRC_AT {
+            return None;
+        }
+        let crc = crc16(&s[..SLOT_CRC_AT]);
+        s[SLOT_CRC_AT..].copy_from_slice(&crc.to_le_bytes());
+        out.push(s);
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LineKind {
     Good,      // a raw line whose 64 bytes pass their CRC
     BadCrc,    // a whole raw line whose bytes do not
@@ -409,15 +485,15 @@ pub enum LineKind {
 }
 
 // One line as a printing would read it, for counting while the dump is still arriving. A
-// slot is judged on its CRC alone, before its type is looked at. A wrong or marginal baud
-// rate shows up here: a hex digit turned into another is a bad CRC, one turned into
-// something else or a lost line end is garbled. Noise on a line that was never a raw line,
-// like the byte a reset leaves before the boot line, is not counted.
+// slot is judged on its CRC alone, before its type is looked at, and an erased one arrived
+// whole. A wrong or marginal baud rate shows up here: a hex digit turned into another is a bad
+// CRC, one turned into something else or a lost line end is garbled. Noise on a line that was
+// never a raw line, like the byte a reset leaves before the boot line, is not counted.
 pub fn line_kind(line: &str) -> LineKind {
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.first() == Some(&"raw") && parts.len() == 4 && parts[1].parse::<u64>().is_ok() {
         if let Some(b) = slot_bytes(parts[3]) {
-            return if crc_passes(&b) { LineKind::Good } else { LineKind::BadCrc };
+            return if crc_passes(&b) || erased(&b) { LineKind::Good } else { LineKind::BadCrc };
         }
     }
     let hex_run = |p: &&str| p.len() >= 32 && p.chars().all(|c| c.is_ascii_hexdigit());
@@ -425,6 +501,45 @@ pub fn line_kind(line: &str) -> LineKind {
         LineKind::Garbled
     } else {
         LineKind::Other
+    }
+}
+
+// line_kind for lines as they arrive, pages and all. Only a page has a check, so its four lines
+// are judged together when the last one comes, and as bad if anything else comes first.
+#[derive(Clone, Default)]
+pub struct LineJudge {
+    first: u64,
+    page: Vec<u8>,
+}
+
+impl LineJudge {
+    pub fn judge(&mut self, line: &str) -> Vec<LineKind> {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let raw = if parts.first() == Some(&"raw") && parts.len() == 4 { parts[1].parse::<u64>().ok().zip(slot_bytes(parts[3])) } else { None };
+        let held = self.page.len() / SLOT_BYTES;
+        if let Some((_, b)) = raw.filter(|(n, _)| held > 0 && *n == self.first + held as u64) {
+            self.page.extend_from_slice(&b);
+            if held + 1 < PAGE_SLOTS as usize {
+                return Vec::new();
+            }
+            let kind = if page_slots(&self.page).is_some() { LineKind::Good } else { LineKind::BadCrc };
+            self.page.clear();
+            return vec![kind; PAGE_SLOTS as usize];
+        }
+        let kind = line_kind(line);
+        if kind == LineKind::Other {
+            return vec![kind];
+        }
+        let mut out = vec![LineKind::BadCrc; held];
+        self.page.clear();
+        match raw {
+            Some((n, b)) if n % PAGE_SLOTS == 0 && b[0] == PAGE_TYPE => {
+                self.first = n;
+                self.page.extend_from_slice(&b);
+            }
+            _ => out.push(kind),
+        }
+        out
     }
 }
 
@@ -447,6 +562,10 @@ struct Printing {
     old_records: Vec<Record>,
     old_anchors: Vec<Anchor>,
     old_seen: BTreeSet<u64>,
+    read: usize,             // records that passed, as the board counts them
+    slots: Option<usize>,    // what the found line says it printed, since pages
+    // a page still arriving: its first index, address and bytes so far
+    page: Option<(u64, Option<u32>, Vec<u8>)>,
 }
 
 impl Printing {
@@ -462,42 +581,68 @@ impl Printing {
         // The index and address are outside the slot's check. An address that does not
         // read is no reason to drop a slot that passed.
         let addr = u32::from_str_radix(parts[2], 16).ok();
-        let read = slot(parts[3]);
-        if let Some(s) = &read {
-            if !self.kept.contains(&n) {
-                let (boot, ms) = s.when();
-                let at = n % SECTOR_SLOTS;
-                let head = self.heads.entry(n / SECTOR_SLOTS).or_insert((at, boot, ms));
-                if at < head.0 {
-                    *head = (at, boot, ms);
+        let bytes = slot_bytes(parts[3]);
+        if let Some((first, _, held)) = &mut self.page {
+            if let Some(b) = bytes.filter(|_| n == *first + (held.len() / SLOT_BYTES) as u64) {
+                held.extend_from_slice(&b);
+                if held.len() == PAGE_SLOTS as usize * SLOT_BYTES {
+                    self.take_page();
+                }
+                return;
+            }
+            self.take_page();   // cut short, so its slots failed
+        }
+        let Some(b) = bytes else {
+            self.failed.insert(n);
+            return;
+        };
+        if self.kept.contains(&n) {
+            return;   // a second line for an index already read: the first one passed
+        }
+        if n % PAGE_SLOTS == 0 && b[0] == PAGE_TYPE {
+            self.page = Some((n, addr, b.to_vec()));
+        } else if let Some(s) = slot(&b) {
+            self.kept.insert(n);
+            self.keep(n, addr, s);
+        } else if !erased(&b) {
+            self.failed.insert(n);
+        }
+    }
+
+    // A whole page gives its entries, one short of four lines or failing its CRC fails them all
+    fn take_page(&mut self) {
+        let Some((first, addr, bytes)) = self.page.take() else { return };
+        let lines = first..first + (bytes.len() / SLOT_BYTES) as u64;
+        match page_slots(&bytes) {
+            Some(rebuilt) => {
+                self.kept.extend(lines);
+                for s in rebuilt.iter().filter_map(slot) {
+                    self.keep(first, addr, s);
                 }
             }
+            None => self.failed.extend(lines),
         }
-        match read {
-            // A second line for an index already read is left alone: the first one passed.
-            Some(_) if self.kept.contains(&n) => {}
-            Some(Slot::Packet { boot, ms, hex }) => {
-                self.kept.insert(n);
-                self.dump.records.push(Record { n, addr, boot, ms, hex });
-            }
-            Some(Slot::Time(anchor)) => {
-                self.kept.insert(n);
-                self.dump.anchors.push(anchor);
-            }
-            Some(Slot::Event(event)) => {
-                self.kept.insert(n);
-                self.dump.events.push(event);
-            }
-            Some(Slot::Lock { .. }) => {
-                self.kept.insert(n);
-            }
-            None => {
-                self.failed.insert(n);
-            }
+    }
+
+    // A page's entries all keep the index of its first slot
+    fn keep(&mut self, n: u64, addr: Option<u32>, s: Slot) {
+        let (boot, ms) = s.when();
+        let at = n % SECTOR_SLOTS;
+        let head = self.heads.entry(n / SECTOR_SLOTS).or_insert((at, boot, ms));
+        if at < head.0 {
+            *head = (at, boot, ms);
+        }
+        self.read += 1;
+        match s {
+            Slot::Packet { boot, ms, hex } => self.dump.records.push(Record { n, addr, boot, ms, hex }),
+            Slot::Time(anchor) => self.dump.anchors.push(anchor),
+            Slot::Event(event) => self.dump.events.push(event),
+            Slot::Lock { .. } => {}
         }
     }
 
     fn close(mut self) -> Dump {
+        self.take_page();
         if self.dump.raw {
             self.dump.ignored_old = self.old_records.len() + self.old_anchors.len();
         } else {
@@ -507,7 +652,7 @@ impl Printing {
         }
         self.dump.failed = self.blind + self.failed.difference(&self.kept).count();
         self.dump.read_slots = if self.dump.raw {
-            self.kept.len()
+            self.read
         } else {
             self.dump.records.len() + self.dump.anchors.len()
         };
@@ -521,16 +666,18 @@ impl Printing {
         let place = |n: u64| (if wrapped { rank.get(&(n / SECTOR_SLOTS)).copied().unwrap_or(0) } else { 0 }, n);
         self.dump.records.sort_by_key(|r| place(r.n));
         let top = self.seen.iter().next_back().map(|n| n + 1).unwrap_or(0);
+        // before pages the board's record count was its slot count
+        let printed = self.slots.or(self.dump.found).unwrap_or(0) as u64;
         let expected = if wrapped {
-            // the board skips erased sectors and stops each one at its first erased slot
+            // the board skips erased sectors and stops each one at its first erased page
             let mut ends: BTreeMap<u64, u64> = BTreeMap::new();
             for n in &self.seen {
                 ends.insert(n / SECTOR_SLOTS, n % SECTOR_SLOTS + 1);
             }
-            (ends.values().sum::<u64>()).max(self.dump.found.unwrap_or(0) as u64)
+            (ends.values().sum::<u64>()).max(printed)
         } else {
             // board's count is one past the last index. Without it, use the highest index seen
-            top.max(self.dump.found.unwrap_or(0) as u64)
+            top.max(printed)
         };
         self.dump.missing = (expected - self.seen.len() as u64) as usize;
         self.dump
@@ -583,6 +730,7 @@ fn printings(text: &str) -> Vec<Dump> {
                 run.dump.found = parts.get(1).and_then(|v| v.parse().ok());
                 run.dump.good = before(&parts, "good").and_then(|v| v.parse().ok());
                 run.dump.bad = before(&parts, "bad").and_then(|v| v.parse().ok());
+                run.slots = before(&parts, "slots").and_then(|v| v.parse().ok());
                 runs.push(Printing::default());   // anything after this belongs to the next printing
             }
             _ => {}
@@ -1994,6 +2142,230 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
         assert_eq!(r.boots[0].system_events, 2);
         assert_eq!(r.boots[0].other_events, 0);
         assert!(r.json().ends_with(",\"resetCsr\":0,\"reset\":\"none\",\"systemEvents\":2}]}"), "{}", r.json());
+    }
+
+    // A packet as the board builds it, its own CRC in 53-54, the IMU moving with n
+    fn moving(n: u64) -> Vec<u8> {
+        let mut p: Vec<u8> = (0..PACKET_STORED as u8).map(|i| i.wrapping_mul(3)).collect();
+        for b in &mut p[16..42] {
+            *b = b.wrapping_add(n as u8);
+        }
+        p[48..50].copy_from_slice(&(n as u16).to_le_bytes());
+        p[PACKET_CSID_AT] = 13;
+        let crc = crc16(&p);
+        p.extend_from_slice(&crc.to_le_bytes());
+        p
+    }
+
+    // 40 packets 50 ms apart, an anchor carrying an earlier uptime after the 10th, a system event
+    // after the 20th and 400 ms of nothing after the 30th
+    fn flight(boot: u16, from_ms: u32) -> Vec<[u8; SLOT_BYTES]> {
+        let mut out = Vec::new();
+        let mut ms = from_ms;
+        for n in 0..40u64 {
+            out.push(slot(SLOT_PACKET, boot, ms, &moving(n)));
+            if n == 10 {
+                let mut a = Vec::new();
+                a.extend_from_slice(&1790441150u32.to_le_bytes());
+                a.extend_from_slice(&(-250_000_000i32).to_le_bytes());
+                a.push(0x37);
+                a.extend_from_slice(&25u32.to_le_bytes());
+                out.push(slot(SLOT_TIME, boot, ms - 700, &a));
+            }
+            if n == 20 {
+                let mut e = vec![EVENT_SYSTEM, SYSTEM_LAYOUT, 1, 1, 1, 2];
+                e.extend_from_slice(&3u16.to_le_bytes());
+                e.extend_from_slice(&[0x50, 0, 0, 0, 0x60, 0, 0, 0, 0x0F, 0, 0, 0]);
+                out.push(slot(SLOT_EVENT, boot, ms, &e));
+            }
+            ms += if n == 30 { 400 } else { 50 };
+        }
+        out
+    }
+
+    // LogPageWriter in FlashLog.cpp, for slots as encodeRecord lays them out
+    fn pages_of(slots: &[[u8; SLOT_BYTES]]) -> Vec<[u8; 256]> {
+        let finish = |page: &mut Vec<u8>, pages: &mut Vec<[u8; 256]>| {
+            page.resize(PAGE_CRC_AT, 0xFF);
+            let crc = crc16(page);
+            page.extend_from_slice(&crc.to_le_bytes());
+            pages.push(page.as_slice().try_into().unwrap());
+            page.clear();
+        };
+        let (mut pages, mut page) = (Vec::new(), Vec::new());
+        let (mut last_ms, mut packet) = (0u32, None::<Vec<u8>>);
+        for s in slots {
+            let ms = u32::from_le_bytes([s[3], s[4], s[5], s[6]]);
+            if !page.is_empty() && (s[1..3] != page[1..3] || ms.wrapping_sub(last_ms) > 255) {
+                finish(&mut page, &mut pages);
+            }
+            loop {
+                if page.is_empty() {
+                    page.push(PAGE_TYPE);
+                    page.extend_from_slice(&s[1..7]);
+                    last_ms = ms;
+                    packet = None;
+                }
+                let mut entry = vec![0, (ms - last_ms) as u8];
+                match s[0] {
+                    SLOT_TIME => {
+                        entry[0] = ENTRY_TIME;
+                        entry.extend_from_slice(&s[7..20]);
+                    }
+                    SLOT_EVENT => {
+                        entry[0] = ENTRY_EVENT;
+                        entry.extend_from_slice(&s[7..SLOT_CRC_AT]);
+                    }
+                    _ => {
+                        let p = &s[7..7 + PACKET_STORED];
+                        for (bit, pieces) in GROUPS.iter().enumerate() {
+                            if packet.as_ref().is_none_or(|was| pieces.iter().any(|(at, size)| was[*at..at + size] != p[*at..at + size])) {
+                                entry[0] |= 1 << bit;
+                                for (at, size) in pieces.iter() {
+                                    entry.extend_from_slice(&p[*at..at + size]);
+                                }
+                            }
+                        }
+                    }
+                }
+                if page.len() + entry.len() > PAGE_CRC_AT {
+                    finish(&mut page, &mut pages);
+                    continue;
+                }
+                page.extend_from_slice(&entry);
+                if s[0] == SLOT_PACKET {
+                    packet = Some(s[7..7 + PACKET_STORED].to_vec());
+                }
+                last_ms = ms;
+                break;
+            }
+        }
+        finish(&mut page, &mut pages);
+        pages
+    }
+
+    // every slot of the pages, as the sketch prints them from index first on
+    fn page_lines(first: u64, pages: &[[u8; 256]]) -> Vec<String> {
+        let mut out = Vec::new();
+        for (i, p) in pages.iter().enumerate() {
+            for (j, chunk) in p.chunks(SLOT_BYTES).enumerate() {
+                out.push(raw_line(first + PAGE_SLOTS * i as u64 + j as u64, chunk.try_into().unwrap()));
+            }
+        }
+        out
+    }
+
+    fn found_in(records: usize, slots: usize, bad: usize, anchors: usize, boots: usize) -> String {
+        format!(
+            "found {} records in {} slots, {} good ({} time anchors), {} bad, from {} boots, log ends at address 0x{:06X}\r\n",
+            records,
+            slots,
+            records - bad,
+            anchors,
+            bad,
+            boots,
+            slots * 64
+        )
+    }
+
+    // ground.log without each row's index on the chip, which is the page's first slot for its entries
+    fn without_n(log: &str) -> Vec<String> {
+        log.lines().map(|l| l.rsplit_once(",n=").map_or(l, |(row, _)| row).to_string()).collect()
+    }
+
+    #[test]
+    fn a_page_reads_as_the_slots_it_was_made_from() {
+        let slots = [flight(4, 1000), flight(5, 300)].concat();
+        let pages = pages_of(&slots);
+        assert!(pages.len() > 4 && pages.len() * 4 < slots.len(), "{} pages", pages.len());
+        let as_slots: String = slots.iter().enumerate().map(|(i, s)| raw_line(i as u64, s)).collect::<String>() + &found(slots.len(), slots.len(), 2, 2);
+        let lines = page_lines(0, &pages);
+        let as_pages = lines.concat() + &found_in(slots.len(), lines.len(), 0, 2, 2);
+        let (old, new) = (parse(&as_slots), parse(&as_pages));
+        let rows = |d: &Dump| d.records.iter().map(|r| (r.boot, r.ms, r.hex.clone())).collect::<Vec<_>>();
+        assert_eq!(rows(&new), rows(&old));
+        assert_eq!((new.anchors.clone(), new.events.clone()), (old.anchors.clone(), old.events.clone()));
+        assert_eq!((new.read_slots, new.failed, new.missing), (slots.len(), 0, 0));
+        assert!(report(&new, 0, 0).complete, "{}", report(&new, 0, 0).json());
+        assert_eq!(without_n(&to_log(&new, "x")), without_n(&to_log(&old, "x")));
+        assert!(new.records.iter().all(|r| r.n % PAGE_SLOTS == 0));
+
+        let mut judge = LineJudge::default();
+        let kinds: Vec<LineKind> = as_pages.lines().flat_map(|l| judge.judge(l)).collect();
+        assert_eq!(kinds.iter().filter(|k| **k == LineKind::Good).count(), lines.len());
+        assert!(!kinds.iter().any(|k| matches!(k, LineKind::BadCrc | LineKind::Garbled)));
+    }
+
+    #[test]
+    fn old_slots_then_pages_on_one_chip() {
+        // a board on the old firmware stopped after slot 5; the new one goes on at the next whole
+        // page, and the sketch prints the two FF slots between
+        let old: Vec<[u8; SLOT_BYTES]> = (0..6u64).map(|n| slot(SLOT_PACKET, 3, 1000 + 50 * n as u32, &moving(n))).collect();
+        let new = flight(4, 500);
+        let pages = pages_of(&new);
+        let mut text: String = old.iter().enumerate().map(|(i, s)| raw_line(i as u64, s)).collect();
+        text += &raw_line(6, &[0xFF; SLOT_BYTES]);
+        text += &raw_line(7, &[0xFF; SLOT_BYTES]);
+        text += &page_lines(8, &pages).concat();
+        text += &found_in(old.len() + new.len(), 8 + pages.len() * 4, 0, 1, 2);
+        let d = parse(&text);
+        assert_eq!(d.records.len(), 6 + 40);
+        assert_eq!(d.records.iter().take(6).map(|r| r.n).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(d.boots(), vec![3, 4]);
+        assert_eq!((d.failed, d.missing, d.read_slots), (0, 0, 6 + new.len()));
+        assert!(report(&d, 0, 0).complete, "{}", report(&d, 0, 0).json());
+        let both = without_n(&to_log(&d, "x"));
+        let apart = without_n(&to_log(&parse(&[old.iter().chain(new.iter()).enumerate().map(|(i, s)| raw_line(i as u64, s)).collect::<String>(), found(46 + 2, 48, 1, 2)].concat()), "x"));
+        assert_eq!(both, apart, "the same log as from slots alone");
+    }
+
+    #[test]
+    fn a_damaged_page_costs_its_own_entries_and_a_cut_one_is_counted() {
+        let slots = flight(4, 1000);
+        let mut pages = pages_of(&slots);
+        let in_second = page_slots(&pages[1]).unwrap().len();
+        pages[1][40] ^= 0x04;
+        let lines = page_lines(0, &pages);
+        let text = lines.concat() + &found_in(slots.len() - in_second + 4, lines.len(), 4, 1, 1);
+        let d = parse(&text);
+        assert_eq!((d.failed, d.missing, d.read_slots), (4, 0, slots.len() - in_second));
+        let r = report(&d, 0, 0);
+        assert!(r.complete, "the board called that page bad too: {}", r.json());
+        let mut judge = LineJudge::default();
+        let kinds: Vec<LineKind> = text.lines().flat_map(|l| judge.judge(l)).collect();
+        assert_eq!(kinds.iter().filter(|k| **k == LineKind::BadCrc).count(), 4);
+
+        // a line of the first page lost on the way: the three that came fail, one is missing
+        let pages = pages_of(&slots);
+        let mut lines = page_lines(0, &pages);
+        lines.remove(2);
+        let text = lines.concat() + &found_in(slots.len(), lines.len() + 1, 0, 1, 1);
+        let d = parse(&text);
+        let first = page_slots(&pages[0]).unwrap().len();
+        assert_eq!((d.failed, d.missing, d.read_slots), (3, 1, slots.len() - first));
+        assert!(!report(&d, 0, 0).complete);
+        let mut judge = LineJudge::default();
+        let bad = text.lines().flat_map(|l| judge.judge(l)).filter(|k| *k == LineKind::BadCrc).count();
+        assert_eq!(bad, 3);
+
+        // a good CRC over a head this build does not know
+        let mut odd = pages_of(&slots)[0];
+        odd[7] = 0x82;
+        let crc = crc16(&odd[..PAGE_CRC_AT]);
+        odd[PAGE_CRC_AT..].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(page_slots(&odd), None);
+    }
+
+    // Not a fixture: the same pull printed by the sketch as slots and, re-encoded by the flight
+    // repo's LogPageWriter, as pages. DG_REAL_DUMP=dump.txt DG_PAGE_DUMP=pages.txt cargo test -- from_pages
+    #[test]
+    fn a_real_dump_reads_the_same_from_pages() {
+        let (Ok(slots), Ok(pages)) = (std::env::var("DG_REAL_DUMP"), std::env::var("DG_PAGE_DUMP")) else { return };
+        let read = |path: &str| String::from_utf8_lossy(&std::fs::read(path).unwrap_or_else(|e| panic!("{}: {}", path, e))).to_string();
+        let (old, new) = (parse(&read(&slots)), parse(&read(&pages)));
+        println!("{} records from slots, {} from pages, {} failed, {} missing", old.records.len(), new.records.len(), new.failed, new.missing);
+        assert!(report(&new, 0, 0).complete, "{}", report(&new, 0, 0).json());
+        assert_eq!(without_n(&to_log(&new, "x")), without_n(&to_log(&old, "x")));
     }
 
     // The words are the flight repo's own names for the codes, and the numbers are its numbers:

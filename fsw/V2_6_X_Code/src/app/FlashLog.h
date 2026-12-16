@@ -25,6 +25,25 @@ namespace ChipSatApp
 //          event record: its kind (u8), then 54 bytes that kind lays out, zeros where unused
 //   62-63  ChipSatTelemetry::calculateCRC16 over bytes 0-61
 // The first 7 bytes and the CRC are in the same place whatever the type, so one reader handles all
+//
+// Since 2026-12-15 records reach the chip packed into 256 byte pages, the W25Q16's page, each
+// programmed once and whole. A chip can still hold slot records from before, and readers take both.
+// A page, little endian:
+//   0        kLogTypePage, never FF
+//   1-2      boot count
+//   3-6      ms since boot of the first entry
+//   7..      entries back to back: head, ms since the entry before (u8, 0 for the first), payload
+//            head 0x00-0x7F a packet record. Bits 0-6 say which groups of the packet follow, in bit
+//                  order (kLogPacketGroups), each written only where it differs from the page's
+//                  previous packet, all seven for the page's first. The packet's own CRC isn't
+//                  stored, the reader computes it
+//            head 0x80 a time record, its bytes 7-19
+//            head 0x81 an event record, its bytes 7-61
+//            any other head is a damaged page
+//   ..253    FF after the last entry
+//   254-255  ChipSatTelemetry::calculateCRC16 over bytes 0-253
+// A record that would be more than 255 ms after the one before, or earlier (an anchor carries the
+// fix's uptime), or that doesn't fit, starts the next page
 constexpr uint8_t kLogRecordSize = 64;
 constexpr uint8_t kLogTypePacket = 0xA5;
 constexpr uint8_t kLogTypeTime = 0xA6;
@@ -40,6 +59,17 @@ constexpr uint8_t kLogUtcAccOffset = 16;
 constexpr uint8_t kLogEventKindOffset = 7;
 constexpr uint8_t kLogEventDataOffset = 8;
 constexpr uint8_t kLogEventDataBytes = kLogCrcOffset - kLogEventDataOffset;   // 54
+constexpr uint8_t kLogTypePage = 0xA8;
+constexpr uint16_t kLogPageSize = ChipSatConstants::kFlashPageSize;
+constexpr uint8_t kLogPageSlots = kLogPageSize / kLogRecordSize;
+constexpr uint8_t kLogPageEntriesOffset = 7;
+constexpr uint8_t kLogPageCrcOffset = 254;
+constexpr uint8_t kLogEntryTime = 0x80;
+constexpr uint8_t kLogEntryEvent = 0x81;
+constexpr uint8_t kLogPacketGroups = 7;
+constexpr uint8_t kLogPacketStored = 53;   // the packet less its CRC
+constexpr uint8_t kLogTimeBytes = kLogUtcAccOffset + 4 - kLogUtcEpochOffset;   // 13
+constexpr uint32_t kLogPagesPerSector = ChipSatConstants::kFlashSectorSize / kLogPageSize;
 constexpr uint32_t kLogRecordsPerSector = ChipSatConstants::kFlashSectorSize / kLogRecordSize;
 constexpr uint32_t kLogSectorCount = ChipSatConstants::kFlashSize / ChipSatConstants::kFlashSectorSize;
 constexpr uint32_t kLogRecordCount = ChipSatConstants::kFlashSize / kLogRecordSize;
@@ -83,10 +113,48 @@ void encodeRecord(const LogRecord &record, uint8_t *bytes);
 bool decodeRecord(const uint8_t *bytes, LogRecord &record);   // false on a bad CRC or unknown type
 bool recordErased(const uint8_t *bytes);
 
+// Packs records, as encodeRecord lays them out, into one page
+class LogPageWriter
+{
+public:
+  bool add(const uint8_t *record);   // false when it has to go in the next page instead
+  const uint8_t *finish();           // the page as it goes on the chip
+  void clear() { used_ = 0; entries_ = 0; }
+  bool empty() const { return entries_ == 0; }
+  uint8_t entries() const { return entries_; }
+
+private:
+  uint8_t bytes_[kLogPageSize];
+  uint8_t used_ = 0;
+  uint8_t entries_ = 0;
+  uint32_t lastMs_ = 0;
+  bool packetIn_ = false;
+  uint8_t packet_[kLogPacketStored];   // the page's last packet
+};
+
+// One 256 byte page of the chip, either layout, given back a 64 byte record at a time: a page's
+// entries rebuilt byte for byte, or old slots that pass decodeRecord
+class LogPageReader
+{
+public:
+  explicit LogPageReader(const uint8_t *page);
+  bool next(uint8_t *record);   // false after the last
+  bool erased() const { return erased_; }
+  uint8_t badSlots() const { return bad_; }   // neither erased nor good, all 4 of a damaged page
+
+private:
+  const uint8_t *page_;
+  bool erased_ = true;
+  uint8_t bad_ = 0;
+  uint8_t at_;   // the next entry, or the next slot of old ones
+  uint32_t ms_;
+  uint8_t packet_[kLogPacketStored];
+};
+
 // A sector's age is that of its first record that decodes, so a cut off first write doesn't lose it
 struct SectorHead
 {
-  bool erased = true;      // its first record is all FF
+  bool erased = true;      // its first page is all FF
   bool dated = false;      // a record in it decodes, and boot and ms are the first such one's
   uint16_t boot = 0;
   uint32_t ms = 0;
@@ -104,12 +172,16 @@ bool headOlder(const SectorHead &a, const SectorHead &b);   // by boot, then ms.
 // whenever the chip is free, transmissions included, so an erase only loses records if the ring
 // laps. On the ground only one packet per ground gap gets written (all of them with a gap of 0),
 // and the ring still holds the last 30 s when the take-off comes and all of it goes onto the chip then
+//
+// Records leave the ring, only while the chip could take a write, into one page in RAM. The page is
+// programmed when the next record doesn't fit, kLogPageMaxWaitMs after its first entry, and at once
+// when landed or when the air has caught up on the ground. A reset loses that page on top of the ring
 class FlashLog
 {
 public:
   FlashLog(ChipSatDevices::Flash &flash, ChipSatPlatform::System &system);
 
-  // Only reads, about 580 reads of 64 bytes. Empties the ring
+  // Only reads, about 530 reads of 256 bytes. Empties the ring
   ChipSatPlatform::Status begin();
 
   // Also Ok when it only went into the ring (erasing, paused, on the ground). A failed write is
@@ -150,11 +222,11 @@ public:
   bool ready() const { return ready_; }
   bool stopped() const { return began_ && !ready_; }   // stuck chip or failed writes
   bool air() const { return air_; }
-  bool holding() const;                                // records in the ring still to be written
+  bool holding() const;                                // records in the ring or the page still to be written
   bool airWritten() const { return !air_ && dragging_; }   // on the ground, and everything from the air is on the chip
-  uint32_t waiting() const { return ringPending_; }    // records from the cursor on, kept or not
+  uint32_t waiting() const { return ringPending_ + page_.entries(); }   // records from the cursor on, kept or not, and the page's
   bool wrapped() const { return wrapped_; }            // a sector with records in it has been reused
-  uint32_t records() const { return used_; }           // slots holding something, bad ones included
+  uint32_t records() const { return used_; }           // 64 byte slots holding something, bad ones included
   uint16_t bootCount() const { return bootCount_; }    // counts boots that logged something, 0 on an empty chip
   uint32_t dropped() const { return dropped_; }
 
@@ -172,7 +244,7 @@ private:
   bool kept(uint16_t slot) const { return (keep_[slot / 8] >> (slot % 8)) & 1; }
   void push(const uint8_t *bytes);
   ChipSatPlatform::Status drain();
-  ChipSatPlatform::Status writeRecord(const uint8_t *bytes);
+  ChipSatPlatform::Status writePage();
   ChipSatPlatform::Status appendBytes(const uint8_t *bytes);
   void eventBytes(uint8_t kind, uint32_t uptimeMs, const uint8_t *data, uint8_t length, uint8_t *bytes) const;
 
@@ -212,11 +284,13 @@ private:
   uint16_t ringPending_ = 0;             // from the cursor to the newest
   bool air_ = true;
   bool landed_ = false;
-  bool dragging_ = false;                // on the ground and caught up, only kept records get written
+  bool dragging_ = false;                // on the ground and caught up, page included, only kept records get written
   uint32_t groundGapMs_ = 0;
   bool keptAny_ = false;
   uint32_t keptMs_ = 0;                  // the uptime of the last packet record kept
   SystemRun runs_[ChipSatConfig::kLogSystemRuns] = {};
+  LogPageWriter page_;
+  uint32_t pageStartMs_ = 0;             // when the page took its first entry
 };
 
 } // namespace ChipSatApp

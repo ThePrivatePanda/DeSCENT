@@ -124,8 +124,9 @@ constexpr uint32_t kGaugeIntervalMs = 1000;
 // How often the uptime is tied to GPS time in the log and on the console, once the receiver has it
 constexpr uint32_t kUtcAnchorIntervalMs = 10000;
 
-// Flash log. Every record is 64 bytes, so 20 Hz fills the 2 MB chip in about 27 minutes, which is
-// why only the air is logged at that rate by default. Records go into a RAM ring first; on the ground
+// Flash log. Records go onto the chip packed into pages, about 36 bytes each at 20 Hz (the 2026-12-12
+// pulls, 64 before), so 20 Hz fills the 2 MB chip in about 48 minutes, which is why only the air is
+// logged at that rate by default. Records go into a RAM ring first; on the ground
 // only one per ground gap reaches the chip, so a take-off still writes the 30 s before it. The ring
 // only moves at 580 pending on the ground, so while the board doesn't log as air the records come at
 // the faster of the ground gap and the air's gap.
@@ -133,7 +134,7 @@ constexpr uint32_t kUtcAnchorIntervalMs = 10000;
 // block's battery tables are still written but ignored: the log runs at its fixed gap in every battery
 // band (app/Battery.h, 2026-12-05). A gap of 0 is
 // every IMU reading (20 Hz) in either phase, all of it kept. On the ground that fills the 2 MB chip
-// in about 27 minutes and then overwrites the oldest sectors, older flights included (decided
+// in about 48 minutes and then overwrites the oldest sectors, older flights included (decided
 // 2026-11-06; from 2026-10-22 a ground 0 wrote nothing, before that it was every reading too).
 // The ground's is the ground transmit gap: the page writes one ground rate to both (2026-11-16)
 constexpr uint32_t kLogFixedMsDefault[2] = {60000, 50};
@@ -143,6 +144,9 @@ constexpr uint32_t kLogFixedMsDefault[2] = {60000, 50};
 constexpr uint32_t kLogRingRecords = 600;
 constexpr uint8_t  kLogDrainPerCall = 4;    // per call, so sampling and the radio keep going
 constexpr uint32_t kLogRingSlackRecords = 20;   // 1 s of margin on the ground for an erase
+// ms a page of records (app/FlashLog.h) waits in RAM for more before it's programmed half full. At
+// 20 Hz a page fills well before this; slower, a reset loses at most this much more than the ring
+constexpr uint32_t kLogPageMaxWaitMs = 2000;
 
 // System events (log/SystemEvent.h) pool in RAM, one run per source, what, part and reason. A repeat
 // within kLogSystemQuietMs of the last one is counted, not written again. A run is written once it

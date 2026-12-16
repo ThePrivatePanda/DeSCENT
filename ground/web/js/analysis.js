@@ -476,7 +476,7 @@
     } else if (check.format === 'none') {
       lines.push('Nothing in this pull reads as a record: dump.txt is ' + D.bytes(check.bytes) + '.');
     } else {
-      lines.push(fmt.format(check.read) + ' slots read' + (Number.isFinite(check.found) ? ' of ' + fmt.format(check.found) + ' the board counted' : ', the board never gave its count') +
+      lines.push(fmt.format(check.read) + ' records read' + (Number.isFinite(check.found) ? ' of ' + fmt.format(check.found) + ' the board counted' : ', the board never gave its count') +
         ', ' + fmt.format(check.failedCheck) + ' failed their check, ' + fmt.format(check.missing) + ' missing' +
         (check.boardBad ? ', ' + fmt.format(check.boardBad) + ' the board itself called bad' : '') + '.');
     }

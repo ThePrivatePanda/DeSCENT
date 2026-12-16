@@ -1,10 +1,12 @@
 // Ground only. Prints the flash log as the raw 64 byte slots: "raw <index> <addr> <128 hex>", one a line.
-// Bytes 62-63 of a slot are its own CRC16 over 0-61, so the index, boot count and uptime are checked by the
-// number the flight software wrote - the readable lines this replaced had them outside any check, and a
-// character lost on the wire read as a real timestamp. Slots the CRC rejects are printed too, so a reader can
-// compare its own count against the "found" line. The log is a ring, so sectors print oldest first by their
-// first good record (FlashLog's headOlder) and erased ones are skipped. A chip that never wrapped prints in
-// address order as before. Send D to print it again, E then Y to erase the whole chip before a flight.
+// Bytes 62-63 of an old slot record are its own CRC16 over 0-61, and a page of records (FlashLog.h) is four
+// slots with its CRC at the end of the last, so the index, boot count and uptime are checked by the number
+// the flight software wrote - the readable lines this replaced had them outside any check, and a character
+// lost on the wire read as a real timestamp. Every slot of a page that isn't erased is printed, the CRC's
+// failures and the FF ones in it too, so a reader can put pages back together and compare its own count
+// against the "found" line. The log is a ring, so sectors print oldest first by their first good record
+// (FlashLog's headOlder) and erased ones are skipped. A chip that never wrapped prints in address order as
+// before. Send D to print it again, E then Y to erase the whole chip before a flight.
 // Console PB7/PB6 at 115200 unless the image says otherwise, see consoleBaud. The ground software puts this
 // sketch on a board and reads it back itself: the ChipSats screen's pull
 
@@ -17,6 +19,9 @@
 #include "../../../V2_6_X_Code/src/devices/own/FlashW25Q.cpp"
 
 using ChipSatPlatform::Status;
+using ChipSatApp::kLogPageSize;
+using ChipSatApp::kLogPagesPerSector;
+using ChipSatApp::kLogPageSlots;
 using ChipSatApp::kLogRecordSize;
 using ChipSatApp::kLogRecordsPerSector;
 using ChipSatApp::kLogSectorCount;
@@ -106,13 +111,13 @@ void printHex(const uint8_t *bytes, size_t length)
 // minutes before the E was read
 bool dump()
 {
-  char text[160];   // the found line is 120 with a full chip, and a short buffer cuts it off
+  char text[176];   // the found line is 136 with a full chip, and a short buffer cuts it off
   uint32_t good = 0;
   uint32_t anchors = 0;
   uint32_t bad = 0;
   uint32_t boots = 0;
   int32_t lastBoot = -1;
-  uint32_t end = 0;   // one past the last slot printed, the newest record's end
+  uint32_t end = 0;   // one past the last slot printed, the newest page's end
   uint32_t sectors = 0;
   const bool ordered = orderSectors(sectors);
   // undated sectors sort first, only the dated ones show a wrap
@@ -128,8 +133,8 @@ bool dump()
   bool stop = !ordered;
   uint32_t printed = 0;
   for (uint32_t s = 0; s < sectors && !stop; ++s) {
-    for (uint32_t slot = 0; slot < kLogRecordsPerSector; ++slot) {
-      const uint32_t index = order[s] * kLogRecordsPerSector + slot;
+    for (uint32_t page = 0; page < kLogPagesPerSector; ++page) {
+      const uint32_t first = order[s] * kLogRecordsPerSector + page * kLogPageSlots;
       if ((printed & 31) == 0) {
         const int c = console.read();
         if (c == 'E' || c == 'e') {
@@ -137,45 +142,51 @@ bool dump()
           return true;
         }
       }
-      uint8_t bytes[kLogRecordSize];
-      const Status status = flash.read(index * kLogRecordSize, bytes, sizeof bytes);
+      uint8_t bytes[kLogPageSize];
+      const Status status = flash.read(first * kLogRecordSize, bytes, sizeof bytes);
       if (status != Status::Ok) {
-        snprintf(text, sizeof text, "read failed at record %lu (%s), stopping here\r\n", static_cast<unsigned long>(index),
+        snprintf(text, sizeof text, "read failed at record %lu (%s), stopping here\r\n", static_cast<unsigned long>(first),
                  ChipSatPlatform::statusName(status));
         console.write(text);
         stop = true;
         break;
       }
-      if (ChipSatApp::recordErased(bytes)) {
+      ChipSatApp::LogPageReader reader(bytes);
+      if (reader.erased()) {
         break;   // erased from here to the end of the sector
       }
 
-      // The whole 64 byte slot, as it sits on the chip. Bytes 62-63 are the record's own CRC16 over
-      // 0-61, so the index, boot count and uptime are checked by the same number the flight software
-      // wrote. The readable lines this replaced put those three fields outside any check, and a digit
-      // lost on the way up the wire then read as a real timestamp - one 9 digit uptime in the 09-29
-      // pull dated a boot 152 hours long. Anchors and events come up the same path, so there is one format
-      ChipSatApp::LogRecord record;
-      const bool okay = ChipSatApp::decodeRecord(bytes, record);
-      if (okay) {
+      // A page's records all carry its boot. A bad page or slot was cut off by a reset while it was
+      // being written, or damaged on the way here
+      uint8_t record[kLogRecordSize];
+      while (reader.next(record)) {
         ++good;
-        if (record.bootCount != lastBoot) {
+        const uint16_t boot = static_cast<uint16_t>(record[ChipSatApp::kLogBootOffset] | record[ChipSatApp::kLogBootOffset + 1] << 8);
+        if (boot != lastBoot) {
           ++boots;
-          lastBoot = record.bootCount;
+          lastBoot = boot;
         }
-        if (record.type == ChipSatApp::kLogTypeTime) {
+        if (record[0] == ChipSatApp::kLogTypeTime) {
           ++anchors;
         }
-      } else {
-        ++bad;   // cut off by a reset while it was being written, or damaged on the way here
       }
-      snprintf(text, sizeof text, "raw %lu %06lX ", static_cast<unsigned long>(index),
-               static_cast<unsigned long>(index * kLogRecordSize));
-      console.write(text);
-      printHex(bytes, sizeof bytes);
-      console.write("\r\n");
-      ++printed;
-      end = index + 1;
+      bad += reader.badSlots();
+
+      // The whole 64 byte slots, as they sit on the chip, checked by the same CRC the flight software
+      // wrote. The readable lines this replaced put the index, boot count and uptime outside any check,
+      // and a digit lost on the way up the wire then read as a real timestamp - one 9 digit uptime in
+      // the 09-29 pull dated a boot 152 hours long. Anchors and events come up the same path, so there
+      // is one format
+      for (uint32_t slot = 0; slot < kLogPageSlots; ++slot) {
+        const uint32_t index = first + slot;
+        snprintf(text, sizeof text, "raw %lu %06lX ", static_cast<unsigned long>(index),
+                 static_cast<unsigned long>(index * kLogRecordSize));
+        console.write(text);
+        printHex(&bytes[slot * kLogRecordSize], kLogRecordSize);
+        console.write("\r\n");
+        ++printed;
+      }
+      end = first + kLogPageSlots;
     }
   }
 
@@ -185,12 +196,13 @@ bool dump()
     console.write(text);
   }
   // changes of boot along the printing, so a boot split by the wrap still counts once
-  snprintf(text, sizeof text, "found %lu records, %lu good (%lu time anchors), %lu bad, from %lu boots, log ends at address 0x%06lX\r\n",
-           static_cast<unsigned long>(good + bad), static_cast<unsigned long>(good),
+  // records count a page's entries, slots every line printed
+  snprintf(text, sizeof text, "found %lu records in %lu slots, %lu good (%lu time anchors), %lu bad, from %lu boots, log ends at address 0x%06lX\r\n",
+           static_cast<unsigned long>(good + bad), static_cast<unsigned long>(printed), static_cast<unsigned long>(good),
            static_cast<unsigned long>(anchors), static_cast<unsigned long>(bad),
            static_cast<unsigned long>(boots), static_cast<unsigned long>(end * kLogRecordSize));
   console.write(text);
-  if (good + bad == ChipSatApp::kLogRecordCount) {
+  if (printed == ChipSatApp::kLogRecordCount) {
     console.write("the chip is full\r\n");
   }
   return false;

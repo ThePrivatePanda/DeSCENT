@@ -69,6 +69,7 @@ pub struct Stats {
     pub garbled: u64,    // dump::LineKind::Garbled
     pub bytes_per_s: u64,
     scanned: usize,      // where the next count starts
+    judge: crate::dump::LineJudge,
 }
 
 impl Stats {
@@ -79,11 +80,13 @@ impl Stats {
             if line.trim_start().starts_with("raw") {
                 self.raw_lines += 1;
             }
-            match crate::dump::line_kind(line) {
-                crate::dump::LineKind::Good => self.good += 1,
-                crate::dump::LineKind::BadCrc => self.bad_crc += 1,
-                crate::dump::LineKind::Garbled => self.garbled += 1,
-                crate::dump::LineKind::Other => {}
+            for kind in self.judge.judge(line) {
+                match kind {
+                    crate::dump::LineKind::Good => self.good += 1,
+                    crate::dump::LineKind::BadCrc => self.bad_crc += 1,
+                    crate::dump::LineKind::Garbled => self.garbled += 1,
+                    crate::dump::LineKind::Other => {}
+                }
             }
         }
         self.scanned = at + end + 1;

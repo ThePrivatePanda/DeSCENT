@@ -12,6 +12,10 @@ using ChipSatApp::LogRecord;
 using ChipSatApp::kLogRecordCount;
 using ChipSatApp::kLogRecordSize;
 using ChipSatApp::kLogRecordsPerSector;
+using ChipSatApp::kLogPageSize;
+using ChipSatApp::kLogPageSlots;
+using ChipSatApp::kLogPagesPerSector;
+using ChipSatConfig::kLogPageMaxWaitMs;
 using ChipSatPlatform::Status;
 using ChipSatTelemetry::TelemetryPacket;
 
@@ -116,6 +120,21 @@ static TelemetryPacket packetNumbered(uint16_t counter)
   return packet;
 }
 
+// The IMU moves every reading in flight, so a page holds about as few as it does with real packets
+static TelemetryPacket packetMoving(uint16_t counter)
+{
+  TelemetryPacket packet = packetNumbered(counter);
+  for (int i = 0; i < 3; ++i) {
+    packet.accelerationCentiMps2[i] = static_cast<int16_t>(counter * 7);
+    packet.gyroDeciDegPerSec[i] = static_cast<int16_t>(counter * 5);
+    packet.magneticFieldDeciMicroTesla[i] = static_cast<int16_t>(counter * 3);
+  }
+  for (int i = 0; i < 4; ++i) {
+    packet.orientationQ15[i] = static_cast<int16_t>(counter);
+  }
+  return packet;
+}
+
 // A record written straight into memory, the way an earlier boot would have left it
 static void putRecord(uint32_t index, uint16_t boot, uint16_t counter)
 {
@@ -135,39 +154,61 @@ static void run(FlashLog &log, uint16_t count, uint16_t firstCounter, uint32_t s
     log.ensureSpace();
     fakeNow += spacingMs;
   }
-  // let the last erase finish
-  fakeNow += 1000;
+  // let the last erase finish and the last page go
+  fakeNow += kLogPageMaxWaitMs;
   log.busy();
 }
 
-// What flash_dump does: walk from record 0 to the first erased one
+// The records a reader gets from these pages, in order, and the slots that fail. With toErased it
+// stops at the first erased page, as flash_dump does in a sector
+static uint32_t readPages(uint32_t firstPage, uint32_t pages, bool toErased, std::vector<LogRecord> &records)
+{
+  uint32_t bad = 0;
+  for (uint32_t page = firstPage; page < firstPage + pages; ++page) {
+    ChipSatApp::LogPageReader reader(&memory[page * kLogPageSize]);
+    if (toErased && reader.erased()) {
+      break;
+    }
+    bad += reader.badSlots();
+    uint8_t bytes[kLogRecordSize];
+    while (reader.next(bytes)) {
+      records.emplace_back();
+      ChipSatApp::decodeRecord(bytes, records.back());
+    }
+  }
+  return bad;
+}
+
+static std::vector<LogRecord> chipRecords()
+{
+  std::vector<LogRecord> records;
+  readPages(0, kLogRecordCount / kLogPageSlots, false, records);
+  return records;
+}
+
+// What flash_dump does: walk from page 0 to the first erased one
 struct Walk
 {
   uint32_t good = 0;
   uint32_t bad = 0;
   bool inOrder = true;
+  uint16_t lastBoot = 0;
 };
 
 static Walk walk()
 {
   Walk result;
+  std::vector<LogRecord> records;
+  result.bad = readPages(0, kLogRecordCount / kLogPageSlots, true, records);
   int32_t last = -1;
-  for (uint32_t index = 0; index < kLogRecordCount; ++index) {
-    const uint8_t *bytes = &memory[index * kLogRecordSize];
-    if (ChipSatApp::recordErased(bytes)) {
-      break;
-    }
-    LogRecord record;
-    if (!ChipSatApp::decodeRecord(bytes, record)) {
-      ++result.bad;
-      continue;
-    }
+  for (const LogRecord &record : records) {
     ++result.good;
     const int32_t order = record.bootCount * 65536 + record.packet.packetCounter;
     if (order <= last) {
       result.inOrder = false;
     }
     last = order;
+    result.lastBoot = record.bootCount;
   }
   return result;
 }
@@ -190,16 +231,9 @@ static Walk ringWalk(uint32_t *packets = nullptr)
   uint64_t last = 0;
   uint32_t count = 0;
   for (const auto &h : heads) {
-    for (uint32_t slot = 0; slot < kLogRecordsPerSector; ++slot) {
-      const uint8_t *bytes = &memory[(h.second * kLogRecordsPerSector + slot) * kLogRecordSize];
-      if (ChipSatApp::recordErased(bytes)) {
-        break;
-      }
-      LogRecord record;
-      if (!ChipSatApp::decodeRecord(bytes, record)) {
-        ++result.bad;
-        continue;
-      }
+    std::vector<LogRecord> records;
+    result.bad += readPages(h.second * kLogPagesPerSector, kLogPagesPerSector, true, records);
+    for (const LogRecord &record : records) {
       ++result.good;
       const uint64_t order = static_cast<uint64_t>(record.bootCount) << 32 | record.uptimeMs;
       if (order < last) {
@@ -218,11 +252,8 @@ static Walk ringWalk(uint32_t *packets = nullptr)
 // Whether a packet with this boot and counter is still somewhere on the chip
 static bool onChip(uint16_t boot, uint16_t counter)
 {
-  for (uint32_t index = 0; index < kLogRecordCount; ++index) {
-    LogRecord record;
-    if (ChipSatApp::decodeRecord(&memory[index * kLogRecordSize], record) &&
-        record.type == ChipSatApp::kLogTypePacket && record.bootCount == boot &&
-        record.packet.packetCounter == counter) {
+  for (const LogRecord &record : chipRecords()) {
+    if (record.type == ChipSatApp::kLogTypePacket && record.bootCount == boot && record.packet.packetCounter == counter) {
       return true;
     }
   }
@@ -290,7 +321,10 @@ static void testEmptyChip()
         "empty chip: ensureSpace starts erasing sector 0 and returns");
   check(log.ensureSpace() == Status::Ok && erased.size() == 1, "empty chip: no second erase while one runs");
   fakeNow += 40;
-  check(!log.busy() && !log.holding() && log.records() == 1, "empty chip: the waiting record goes in once the erase is done");
+  check(!log.busy() && log.waiting() == 1 && log.records() == 0, "empty chip: the waiting record goes into the page once the erase is done");
+  fakeNow += kLogPageMaxWaitMs;
+  check(!log.busy() && !log.holding() && log.records() == kLogPageSlots,
+        "empty chip: the page is programmed once its record has waited kLogPageMaxWaitMs");
   log.ensureSpace();
   check(erased.size() == 2 && erased[1] == 4096, "empty chip: then sector 1 gets erased ahead");
 }
@@ -308,9 +342,11 @@ static void testFlightRun()
   }
   run(log, 1000, 0, 50);
   const Walk result = walk();
-  check(log.records() == 1000 && log.dropped() == 0, "flight run, 50 ms apart: 1000 records, none dropped");
+  printf("     flight run: 1000 records in %u slots\n", static_cast<unsigned int>(log.records()));
+  check(log.records() % kLogPageSlots == 0 && log.records() < 1000 && log.dropped() == 0 && !log.holding(),
+        "flight run, 50 ms apart: 1000 records in whole pages, none dropped");
   check(result.good == 1000 && result.bad == 0 && result.inOrder, "flight run: all 1000 read back good and in order");
-  check(erased.size() == 1000 / kLogRecordsPerSector + 2, "flight run: one erase per sector, one sector ahead");
+  check(erased.size() == log.records() / kLogRecordsPerSector + 2, "flight run: one erase per sector, one sector ahead");
   bool neverAhead = true;
   for (size_t i = 0; i < erased.size(); ++i) {
     if (erased[i] != i * 4096) {
@@ -323,15 +359,14 @@ static void testFlightRun()
   const std::vector<uint8_t> before = memory;
   const size_t erases = erased.size();
   FlashLog again(flash, chipSystem);
-  check(again.begin() == Status::Ok && again.records() == 1000 && again.bootCount() == 1,
-        "reboot: end found at 1000, boot count 1");
+  check(again.begin() == Status::Ok && again.records() == log.records() && again.bootCount() == 1,
+        "reboot: end found after the last page, boot count 1");
   check(memory == before && erased.size() == erases, "reboot: begin wrote and erased nothing");
   run(again, 100, 0, 50);
   const Walk after = walk();
-  check(again.records() == 1100 && after.good == 1100 && after.inOrder, "reboot: 100 more go after the old ones");
-  LogRecord last;
-  ChipSatApp::decodeRecord(&memory[1099 * kLogRecordSize], last);
-  check(last.bootCount == 1, "reboot: new records carry boot 1");
+  check(again.records() > log.records() && after.good == 1100 && after.bad == 0 && after.inOrder,
+        "reboot: 100 more go after the old ones");
+  check(after.lastBoot == 1, "reboot: new records carry boot 1");
 }
 
 // Every 50 ms against a slow chip, the ring waits through every erase so none is lost
@@ -346,8 +381,7 @@ static void testSlowErase()
   const Walk result = ringWalk(&packets);
   check(log.dropped() == 0 && packets == 300 && !log.holding(),
         "slow erase: the ring waits through every erase, all 300 written, none dropped");
-  check(result.good == log.records() && result.good == packets && result.inOrder,
-        "slow erase: what's written is good and in order");
+  check(result.good == packets && result.bad == 0 && result.inOrder, "slow erase: what's written is good and in order");
 }
 
 static void testBoundary()
@@ -371,12 +405,24 @@ static void testBoundary()
   }
   FlashLog mid(flash, chipSystem);
   mid.begin();
-  check(mid.records() == 70, "mid sector: end at 70");
+  check(mid.records() == 72, "mid sector: end at 72, the first whole page after the old records");
   check(mid.bootCount() == 5, "mid sector: boot count from the last record, not the sector's first one");
-  check(mid.append(packetNumbered(70), 0) == Status::Ok && mid.records() == 71 && erased.empty(),
-        "mid sector: the rest of sector 1 is used without erasing it");
+  check(mid.append(packetNumbered(70), 0) == Status::Ok && erased.empty(), "mid sector: append needs no erase");
   mid.ensureSpace();
   check(erased.size() == 1 && erased[0] == 2 * 4096, "mid sector: sector 2 erased ahead");
+
+  // old slot records, then pages, on one chip
+  fakeNow += kLogPageMaxWaitMs;
+  mid.busy();
+  const Walk mixed = walk();
+  check(mid.records() == 76 && memory[72 * kLogRecordSize] == ChipSatApp::kLogTypePage &&
+        ChipSatApp::recordErased(&memory[70 * kLogRecordSize]) && ChipSatApp::recordErased(&memory[71 * kLogRecordSize]),
+        "old slots then a page: it goes in at slot 72, slots 70 and 71 stay erased");
+  check(mixed.good == 71 && mixed.bad == 0 && mixed.inOrder && mixed.lastBoot == 5,
+        "old slots then a page: readers get all 70 old records and the new one, in order");
+  FlashLog after(flash, chipSystem);
+  check(after.begin() == Status::Ok && after.records() == 76 && after.bootCount() == 6,
+        "old slots then a page: after a reset the end is after the page, boot 6");
 }
 
 static void testTornRecord()
@@ -388,8 +434,8 @@ static void testTornRecord()
   // a reset halfway through a program: part of record 10 is there
   memset(&memory[10 * kLogRecordSize], 0x00, 20);
   FlashLog log(flash, chipSystem);
-  check(log.begin() == Status::Ok && log.records() == 11 && log.bootCount() == 3,
-        "torn record: counted as used, end after it, boot count from the last good one");
+  check(log.begin() == Status::Ok && log.records() == 12 && log.bootCount() == 3,
+        "torn record: its page counted as used, end at the next page, boot count from the last good one");
   run(log, 5, 0, 50);
   const Walk result = walk();
   check(result.good == 15 && result.bad == 1, "torn record: the reader skips it and finds all 15 good ones");
@@ -432,7 +478,7 @@ static void testFull()
   check(log.wrapped() && full.good == kLogRecordCount - erased.size() * kLogRecordsPerSector + 100 - log.dropped() &&
         fullPackets == full.good && full.inOrder &&
         erased[1] == 0x1000,
-        "full chip: 100 new records go round into sectors 0 and 1, read back in order after the old ones");
+        "full chip: 100 new records go round into sector 0, 1 erased ahead, read back in order after the old ones");
 
   // filling up during a run
   wipe();
@@ -441,11 +487,12 @@ static void testFull()
   }
   FlashLog nearly(flash, chipSystem);
   nearly.begin();
-  run(nearly, 200, 0, 50);
+  run(nearly, 1000, 0, 50);   // 36 pages: the rest of sector 510, 511, then into sector 0
   check(erased.size() >= 3 && erased[0] == 0x1FF000 && erased[1] == 0 && erased[2] == 0x1000,
         "filling up: the last sector, then round to sector 0 and on");
   const Walk filling = ringWalk();
-  check(filling.inOrder && filling.good == nearly.records() && nearly.records() <= kLogRecordCount,
+  check(filling.inOrder && filling.bad == 0 && filling.good == kLogRecordCount - 100 - 2 * kLogRecordsPerSector + 1000 &&
+        nearly.records() <= kLogRecordCount,
         "filling up: every record still on the chip reads back in order");
 }
 
@@ -458,21 +505,25 @@ static void testWrapSeam()
   }
   FlashLog log(flash, chipSystem);
   log.begin();
-  run(log, 70, 0, 50);   // sector 0 full and 6 into sector 1, boot 4
+  run(log, 500, 0, 50);   // 18 pages: sector 0 full and 8 slots into sector 1, boot 4
   const std::vector<uint8_t> before = memory;
   const size_t erases = erased.size();
   FlashLog again(flash, chipSystem);
-  check(again.begin() == Status::Ok && again.bootCount() == 5 && again.wrapped(),
+  check(again.begin() == Status::Ok && again.bootCount() == 5 && again.wrapped() && again.records() == log.records(),
         "seam: after a reset the boot count is the highest on the chip plus one");
   check(memory == before && erased.size() == erases, "seam: begin wrote and erased nothing");
-  check(again.append(packetNumbered(100), fakeNow) == Status::Ok && !again.holding() && erased.size() == erases,
-        "seam: the next record goes straight in after the 70th, mid sector 1");
-  fakeNow += 50;
+  const uint32_t end = log.records() % kLogRecordsPerSector + kLogRecordsPerSector;
+  check(again.append(packetNumbered(100), fakeNow) == Status::Ok && erased.size() == erases,
+        "seam: the next record needs no erase");
+  fakeNow += kLogPageMaxWaitMs;
+  again.busy();
+  check(!again.holding() && memory[end * kLogRecordSize] == ChipSatApp::kLogTypePage && erased.size() == erases,
+        "seam: its page goes straight in after the last one, mid sector 1");
   run(again, 9, 101, 50);
   uint32_t packets = 0;
   const Walk result = ringWalk(&packets);
   check(result.inOrder && result.bad == 0, "seam: boots 3, 4 and 5 read back in order across the wrap");
-  check(onChip(4, 0) && onChip(4, 69) && onChip(5, 100) && onChip(5, 109) && !onChip(3, 0) && onChip(3, 32767),
+  check(onChip(4, 0) && onChip(4, 499) && onChip(5, 100) && onChip(5, 109) && !onChip(3, 0) && onChip(3, 32767),
         "seam: sector 0's old records went, the newest old ones stayed");
 }
 
@@ -498,6 +549,8 @@ static void testPowerCuts()
         erased.size() == 1 && erased[0] == 10 * 4096,
         "cut mid-erase: the half erased sector is erased again before anything goes in");
   fakeNow = 2000;
+  log.busy();
+  fakeNow += kLogPageMaxWaitMs;
   log.busy();
   check(!log.holding() && ringWalk().inOrder, "cut mid-erase: the record went into it, in order");
 
@@ -526,8 +579,10 @@ static void testEvents()
   log.ensureSpace();
   fakeNow = 1000;
   log.busy();
-  LogRecord record;
-  check(ChipSatApp::decodeRecord(&memory[0], record) && record.type == ChipSatApp::kLogTypeEvent &&
+  fakeNow += kLogPageMaxWaitMs;
+  log.busy();
+  LogRecord record = chipRecords().front();
+  check(record.type == ChipSatApp::kLogTypeEvent &&
         record.eventKind == ChipSatApp::kLogEventBoot && record.uptimeMs == 5 && record.eventData[3] == 0x0C,
         "events: it reads back as an event, kind and data as written");
   // The ring only loses records when it goes all the way round before the chip takes them: 40 s
@@ -545,10 +600,9 @@ static void testEvents()
     log.busy();
   }
   bool said = false;
-  for (uint32_t index = 0; index < 2 * kLogRecordsPerSector * 8; ++index) {
-    if (ChipSatApp::decodeRecord(&memory[index * kLogRecordSize], record) &&
-        record.type == ChipSatApp::kLogTypeEvent && record.eventKind == ChipSatApp::kLogEventDropped) {
-      said = record.eventData[0] | record.eventData[1] << 8;
+  for (const LogRecord &r : chipRecords()) {
+    if (r.type == ChipSatApp::kLogTypeEvent && r.eventKind == ChipSatApp::kLogEventDropped) {
+      said = r.eventData[0] | r.eventData[1] << 8;
     }
   }
   check(log.dropped() > 0 && said, "events: a dropped event follows the drops");
@@ -577,13 +631,10 @@ static Packets packetsRead(uint16_t boot)
   uint64_t last = 0;
   bool any = false;
   for (const auto &h : heads) {
-    for (uint32_t slot = 0; slot < kLogRecordsPerSector; ++slot) {
-      const uint8_t *bytes = &memory[(h.second * kLogRecordsPerSector + slot) * kLogRecordSize];
-      if (ChipSatApp::recordErased(bytes)) {
-        break;
-      }
-      LogRecord record;
-      if (!ChipSatApp::decodeRecord(bytes, record) || record.type != ChipSatApp::kLogTypePacket) {
+    std::vector<LogRecord> records;
+    readPages(h.second * kLogPagesPerSector, kLogPagesPerSector, true, records);
+    for (const LogRecord &record : records) {
+      if (record.type != ChipSatApp::kLogTypePacket) {
         continue;
       }
       const uint64_t order = static_cast<uint64_t>(record.bootCount) << 32 | record.uptimeMs;
@@ -612,11 +663,7 @@ struct OnChip
 static OnChip onChipByType()
 {
   OnChip seen;
-  for (uint32_t index = 0; index < kLogRecordCount; ++index) {
-    LogRecord record;
-    if (!ChipSatApp::decodeRecord(&memory[index * kLogRecordSize], record)) {
-      continue;
-    }
+  for (const LogRecord &record : chipRecords()) {
     if (record.type == ChipSatApp::kLogTypePacket) {
       ++seen.packets;
     } else if (record.type == ChipSatApp::kLogTypeTime) {
@@ -637,13 +684,20 @@ static void fly(FlashLog &log, uint32_t forMs, uint16_t &counter)
 {
   const uint32_t until = fakeNow + forMs;
   while (fakeNow < until) {
-    log.append(packetNumbered(counter++), fakeNow);
+    log.append(packetMoving(counter++), fakeNow);
     for (int i = 0; i < 5; ++i) {
       log.ensureSpace();
       fakeNow += 10;
       log.busy();
     }
   }
+}
+
+// The page in RAM goes once it has waited kLogPageMaxWaitMs
+static void settle(FlashLog &log)
+{
+  fakeNow += kLogPageMaxWaitMs;
+  log.busy();
 }
 
 static FlashLog *booted(FlashLog &log)
@@ -669,7 +723,7 @@ static void testRingFlush()
   uint16_t counter = 0;
   fly(log, 120000, counter);   // two minutes on the ground
   const uint32_t takeoffMs = fakeNow;
-  const uint32_t groundOnChip = log.records();
+  const uint32_t groundOnChip = log.records() / kLogPageSlots;   // a page each, 10 s apart
   check(groundOnChip >= 8 && groundOnChip <= 10 && log.waiting() >= ChipSatConfig::kLogRingRecords - ChipSatConfig::kLogRingSlackRecords - 1,
         "ring: two minutes on the ground put a record per 10 s on the chip, the last 30 s wait in the ring");
   log.setAir(true);
@@ -685,7 +739,8 @@ static void testRingFlush()
     before += read.ms[i] < takeoffMs && read.ms[i] >= takeoffMs - 28000 ? 1 : 0;
   }
   check(every && before >= 28000 / 50 - 1, "ring flush: every 50 ms from 28 s before the take-off on");
-  check(log.dropped() == 0 && log.waiting() < 10, "ring flush: nothing dropped and the cursor caught up in the air");
+  check(log.dropped() == 0 && log.waiting() < 10 + kLogPageMaxWaitMs / 50,
+        "ring flush: nothing dropped and the cursor caught up in the air, up to a page's 2 s still in RAM");
 
   // A reset after it: the end is after the flush, and the next boot goes on from there
   const std::vector<uint8_t> chip = memory;
@@ -806,9 +861,9 @@ static void testBootEvent()
       log.appendTime(fakeNow, 1790000100u + i * 10, 0, 0x37, 20);
       fly(log, 10000, counter);
     }
+    settle(log);
     const OnChip seen = onChipByType();
-    LogRecord first;
-    ChipSatApp::decodeRecord(&memory[0], first);
+    const LogRecord first = chipRecords().front();
     const bool firstIsBoot = first.type == ChipSatApp::kLogTypeEvent && first.eventKind == ChipSatApp::kLogEventBoot &&
                              first.eventData[3] == 0x24;
     if (gap == 0) {
@@ -837,8 +892,7 @@ static void testBootEvent()
   uint16_t counter = 0;
   fly(slow, 120000, counter);
   const OnChip seen = onChipByType();
-  LogRecord first;
-  ChipSatApp::decodeRecord(&memory[0], first);
+  const LogRecord first = chipRecords().front();
   check(seen.boot == 1 && first.type == ChipSatApp::kLogTypeEvent && first.eventKind == ChipSatApp::kLogEventBoot &&
         seen.packets >= 2400 - ChipSatConfig::kLogRingRecords && slow.dropped() == 0,
         "boot event behind a slow erase, gap 0 on the ground: it still reaches the chip first, every reading after it");
@@ -861,7 +915,7 @@ static void testCatchUp()
   fly(log, 2000, counter);
   check(log.waiting() > 0, "catch up: two seconds after the take-off the flush is still going");
   fly(log, 30000, counter);
-  check(erased.size() - erasesBefore >= 10 && log.dropped() == 0 && log.waiting() < 10,
+  check(erased.size() - erasesBefore >= 10 && log.dropped() == 0 && log.waiting() < 10 + kLogPageMaxWaitMs / 50,
         "catch up: through ten 400 ms erases the ring caught up, nothing dropped");
   const uint32_t landMs = fakeNow;
   // landed with records still waiting: they are all written before the ground lets any go
@@ -898,6 +952,7 @@ static void testRingOverrun()
   check(log.dropped() == 1000 - ChipSatConfig::kLogRingRecords, "overrun: 1000 into a ring of 600 in the air drops 400, counted");
   uint16_t counter = 1000;
   fly(log, 5000, counter);
+  settle(log);
   check(!onChip(0, 399) && onChip(0, 400) && onChip(0, 999) && onChip(0, 1099) && packetsRead(0).strict,
         "overrun: the newest 600 are written, in order, after the gap");
 }
@@ -940,7 +995,58 @@ static void testFullChipFlush()
   counter = 0;
   again.setAir(true);
   fly(again, 10000, counter);
+  settle(again);
   check(packetsRead(8).strict && packetsRead(8).ms.size() == 200, "full chip reboot: boot 8 reads after boot 7, in order");
+}
+
+// A reset halfway through programming a page leaves part of it: that page's records are lost, the
+// rest stay, and the next boot goes on after it. A page damaged later costs only its own records,
+// and so does one with a good CRC and a head this build doesn't know
+static void testPages()
+{
+  wipe();
+  FlashLog log(flash, chipSystem);
+  booted(log);
+  uint16_t counter = 0;
+  fly(log, 10000, counter);
+  settle(log);
+  const uint32_t end = log.records();
+  const Walk first = walk();
+  check(first.good == 200 && first.bad == 0 && end == 4 * (end / 4), "pages: 10 s at 20 Hz, all 200 read back");
+
+  memcpy(&memory[end * kLogRecordSize], &memory[kLogPageSize], 100);   // the cut page
+  FlashLog again(flash, chipSystem);
+  check(again.begin() == Status::Ok && again.records() == end + kLogPageSlots && again.bootCount() == 1,
+        "cut page: counted as used, the end is the page after it, boot 1 next");
+  const Walk cut = walk();
+  check(cut.good == 200 && cut.bad == kLogPageSlots, "cut page: its 4 slots fail, the 200 before it all read");
+  booted(again);
+  counter = 0;
+  fly(again, 10000, counter);
+  settle(again);
+  const Walk after = walk();
+  check(after.good == 400 && after.bad == kLogPageSlots && after.inOrder && after.lastBoot == 1,
+        "cut page: boot 1's records go after it and read back in order");
+
+  ChipSatApp::LogPageReader second(&memory[kLogPageSize]);
+  uint8_t bytes[kLogRecordSize];
+  uint32_t inSecond = 0;
+  while (second.next(bytes)) {
+    ++inSecond;
+  }
+  memory[kLogPageSize + ChipSatApp::kLogPageEntriesOffset] &= 0xFE;   // the first head, 7F
+  const Walk damaged = walk();
+  check(inSecond > 0 && damaged.good == 400 - inSecond && damaged.bad == 2 * kLogPageSlots && damaged.inOrder,
+        "damaged page: a bit cleared costs that page's records and nothing else");
+
+  uint8_t unknown[kLogPageSize];
+  memcpy(unknown, &memory[2 * kLogPageSize], sizeof unknown);
+  unknown[ChipSatApp::kLogPageEntriesOffset] = 0x82;
+  const uint16_t crc = ChipSatTelemetry::calculateCRC16(unknown, ChipSatApp::kLogPageCrcOffset);
+  unknown[ChipSatApp::kLogPageCrcOffset] = static_cast<uint8_t>(crc);
+  unknown[ChipSatApp::kLogPageCrcOffset + 1] = static_cast<uint8_t>(crc >> 8);
+  ChipSatApp::LogPageReader reader(unknown);
+  check(!reader.next(bytes) && reader.badSlots() == kLogPageSlots, "unknown head: a good CRC still reads as a damaged page");
 }
 
 static void testPaused()
@@ -950,11 +1056,13 @@ static void testPaused()
   log.begin();
   run(log, 10, 0, 50);
   flash.pause();
-  check(log.append(packetNumbered(10), fakeNow) == Status::Ok && log.holding() && log.records() == 10,
+  check(log.append(packetNumbered(10), fakeNow) == Status::Ok && log.holding() && log.records() == kLogPageSlots,
         "paused: the record waits in RAM");
   flash.resume();
   log.ensureSpace();
-  check(!log.holding() && log.records() == 11 && walk().good == 11, "paused: written after resume");
+  fakeNow += kLogPageMaxWaitMs;
+  log.ensureSpace();
+  check(!log.holding() && log.records() == 2 * kLogPageSlots && walk().good == 11, "paused: written after resume");
 }
 
 static void testWriteFailures()
@@ -964,16 +1072,19 @@ static void testWriteFailures()
   log.begin();
   run(log, 10, 0, 50);
   programsToFail = 1;
-  check(log.append(packetNumbered(10), fakeNow) != Status::Ok && log.records() == 10,
-        "failed write: nothing written, the slot is used again");
-  // The failed record stays in the ring and goes first next time
-  check(log.append(packetNumbered(11), fakeNow) == Status::Ok && log.records() == 12 && walk().good == 12 &&
-        walk().inOrder && log.dropped() == 0,
-        "failed write: tried again on the next call, into the same slot, no gap of FF and nothing lost");
+  log.append(packetNumbered(10), fakeNow);
+  fakeNow += kLogPageMaxWaitMs;
+  check(log.ensureSpace() != Status::Ok && log.records() == kLogPageSlots,
+        "failed write: nothing written, the page is used again");
+  // The failed page stays in RAM and goes first next time
+  check(log.append(packetNumbered(11), fakeNow) == Status::Ok && log.records() == 2 * kLogPageSlots && walk().good == 11 &&
+        walk().inOrder && log.waiting() == 1 && log.dropped() == 0,
+        "failed write: tried again on the next call, into the same page, no gap of FF and nothing lost");
 
   programsToFail = 3;
+  fakeNow += kLogPageMaxWaitMs;
   for (int i = 0; i < 3; ++i) {
-    log.append(packetNumbered(12), fakeNow);
+    log.ensureSpace();
   }
   check(!log.ready() && log.append(packetNumbered(13), fakeNow) == Status::NotReady,
         "three failed writes in a row: logging stops for this boot");
@@ -1001,10 +1112,8 @@ struct SystemRecord
 static std::vector<SystemRecord> systemOnChip()
 {
   std::vector<SystemRecord> out;
-  for (uint32_t index = 0; index < kLogRecordCount; ++index) {
-    LogRecord r;
-    if (!ChipSatApp::decodeRecord(&memory[index * kLogRecordSize], r) || r.type != ChipSatApp::kLogTypeEvent ||
-        r.eventKind != ChipSatApp::kLogEventSystem) {
+  for (const LogRecord &r : chipRecords()) {
+    if (r.type != ChipSatApp::kLogTypeEvent || r.eventKind != ChipSatApp::kLogEventSystem) {
       continue;
     }
     const uint8_t *d = r.eventData;
@@ -1121,6 +1230,7 @@ static void testSystemTableFull()
     fakeNow += 10;
   }
   log.ensureSpace();
+  settle(log);
   const std::vector<SystemRecord> early = systemOnChip();
   check(early.size() == 1 && early[0].reason == 1 && early[0].detail == 0x40 && early[0].count == 1,
         "table full: the oldest run is written at once");
@@ -1178,6 +1288,7 @@ int main()
   testFull();
   testWrapSeam();
   testPowerCuts();
+  testPages();
   testEvents();
   testPaused();
   testWriteFailures();

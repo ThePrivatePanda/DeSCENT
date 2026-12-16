@@ -14,6 +14,28 @@ static_assert(sizeof(ChipSatTelemetry::TelemetryPacket) == kLogCrcOffset - kLogP
 static_assert(kFlashPageSize % kLogRecordSize == 0, "a record can't cross a page, the chip would wrap it");
 static_assert(kLogSectorCount < kLogNoSector, "a sector number has to fit beside kLogNoSector");
 
+using ChipSatTelemetry::TelemetryPacket;
+
+// Packet bytes of each group of a packet entry, in the head's bit order. The environment is the
+// pressure altitude and the three readings after the IMU, the last group counter to validity
+struct PacketPiece
+{
+  uint8_t at;
+  uint8_t size;
+};
+static constexpr PacketPiece kGroups[kLogPacketGroups][2] = {
+  {{offsetof(TelemetryPacket, latitudeE7), 12}, {0, 0}},
+  {{offsetof(TelemetryPacket, environmentalAltitudeCm), 4}, {offsetof(TelemetryPacket, temperatureCentiC), 6}},
+  {{offsetof(TelemetryPacket, accelerationCentiMps2), 6}, {0, 0}},
+  {{offsetof(TelemetryPacket, gyroDeciDegPerSec), 6}, {0, 0}},
+  {{offsetof(TelemetryPacket, magneticFieldDeciMicroTesla), 6}, {0, 0}},
+  {{offsetof(TelemetryPacket, orientationQ15), 8}, {0, 0}},
+  {{offsetof(TelemetryPacket, packetCounter), 5}, {0, 0}},
+};
+static_assert(12 + 10 + 6 + 6 + 6 + 8 + 5 == kLogPacketStored && offsetof(TelemetryPacket, crc16) == kLogPacketStored,
+              "the groups cover the packet up to its CRC");
+static constexpr uint8_t kAllGroups = (1U << kLogPacketGroups) - 1;
+
 static void put16(uint8_t *at, uint16_t v)
 {
   at[0] = static_cast<uint8_t>(v);
@@ -82,9 +104,9 @@ bool decodeRecord(const uint8_t *bytes, LogRecord &record)
   return true;
 }
 
-bool recordErased(const uint8_t *bytes)
+static bool allFF(const uint8_t *bytes, uint16_t length)
 {
-  for (uint8_t i = 0; i < kLogRecordSize; ++i) {
+  for (uint16_t i = 0; i < length; ++i) {
     if (bytes[i] != 0xFF) {
       return false;
     }
@@ -92,26 +114,187 @@ bool recordErased(const uint8_t *bytes)
   return true;
 }
 
+bool recordErased(const uint8_t *bytes)
+{
+  return allFF(bytes, kLogRecordSize);
+}
+
+static uint8_t groupBytes(uint8_t head)
+{
+  uint8_t size = 0;
+  for (uint8_t group = 0; group < kLogPacketGroups; ++group) {
+    if ((head >> group) & 1) {
+      size = static_cast<uint8_t>(size + kGroups[group][0].size + kGroups[group][1].size);
+    }
+  }
+  return size;
+}
+
+bool LogPageWriter::add(const uint8_t *record)
+{
+  const uint32_t ms = get32(&record[kLogUptimeOffset]);
+  if (entries_ == 0) {
+    memcpy(bytes_, record, kLogPageEntriesOffset);
+    bytes_[0] = kLogTypePage;
+    used_ = kLogPageEntriesOffset;
+    lastMs_ = ms;
+    packetIn_ = false;
+  } else if (get16(&record[kLogBootOffset]) != get16(&bytes_[kLogBootOffset]) || ms - lastMs_ > 0xFF) {
+    return false;
+  }
+
+  const uint8_t *payload = &record[kLogPacketOffset];
+  uint8_t head = kLogEntryEvent;
+  uint8_t size = kLogCrcOffset - kLogPacketOffset;
+  if (record[0] == kLogTypeTime) {
+    head = kLogEntryTime;
+    size = kLogTimeBytes;
+  } else if (record[0] == kLogTypePacket) {
+    head = 0;
+    for (uint8_t group = 0; group < kLogPacketGroups; ++group) {
+      for (const PacketPiece &piece : kGroups[group]) {
+        if (!packetIn_ || memcmp(&payload[piece.at], &packet_[piece.at], piece.size) != 0) {
+          head = static_cast<uint8_t>(head | 1U << group);
+        }
+      }
+    }
+    size = groupBytes(head);
+  }
+  if (used_ + 2 + size > kLogPageCrcOffset) {
+    return false;
+  }
+
+  bytes_[used_++] = head;
+  bytes_[used_++] = static_cast<uint8_t>(ms - lastMs_);
+  if (head == kLogEntryTime || head == kLogEntryEvent) {
+    memcpy(&bytes_[used_], payload, size);
+    used_ = static_cast<uint8_t>(used_ + size);
+  } else {
+    for (uint8_t group = 0; group < kLogPacketGroups; ++group) {
+      for (const PacketPiece &piece : kGroups[group]) {
+        if ((head >> group) & 1) {
+          memcpy(&bytes_[used_], &payload[piece.at], piece.size);
+          used_ = static_cast<uint8_t>(used_ + piece.size);
+        }
+      }
+    }
+    memcpy(packet_, payload, kLogPacketStored);
+    packetIn_ = true;
+  }
+  lastMs_ = ms;
+  ++entries_;
+  return true;
+}
+
+const uint8_t *LogPageWriter::finish()
+{
+  memset(&bytes_[used_], 0xFF, kLogPageCrcOffset - used_);
+  put16(&bytes_[kLogPageCrcOffset], calculateCRC16(bytes_, kLogPageCrcOffset));
+  return bytes_;
+}
+
+// A page with a good CRC can still be one a later layout wrote, so every head is checked before
+// the first entry is given back
+LogPageReader::LogPageReader(const uint8_t *page)
+  : page_(page), at_(kLogPageEntriesOffset), ms_(get32(&page[kLogUptimeOffset]))
+{
+  erased_ = allFF(page, kLogPageSize);
+  if (page[0] != kLogTypePage) {
+    at_ = 0;
+    LogRecord record;
+    for (uint8_t slot = 0; slot < kLogPageSlots; ++slot) {
+      const uint8_t *bytes = &page[slot * kLogRecordSize];
+      bad_ = static_cast<uint8_t>(bad_ + (!recordErased(bytes) && !decodeRecord(bytes, record) ? 1 : 0));
+    }
+    return;
+  }
+  bool good = get16(&page[kLogPageCrcOffset]) == calculateCRC16(page, kLogPageCrcOffset);
+  bool packet = false;
+  uint16_t at = kLogPageEntriesOffset;
+  while (good && at < kLogPageCrcOffset && page[at] != 0xFF) {
+    const uint8_t head = page[at];
+    if (head == kLogEntryTime) {
+      at = static_cast<uint16_t>(at + 2 + kLogTimeBytes);
+    } else if (head == kLogEntryEvent) {
+      at = static_cast<uint16_t>(at + 2 + kLogCrcOffset - kLogPacketOffset);
+    } else if (head < 0x80 && (packet || head == kAllGroups)) {
+      at = static_cast<uint16_t>(at + 2 + groupBytes(head));
+      packet = true;
+    } else {
+      good = false;
+    }
+  }
+  if (!good || at > kLogPageCrcOffset) {
+    bad_ = kLogPageSlots;
+    at_ = kLogPageCrcOffset;
+  }
+}
+
+bool LogPageReader::next(uint8_t *record)
+{
+  if (page_[0] != kLogTypePage) {
+    LogRecord decoded;
+    while (at_ < kLogPageSlots) {
+      const uint8_t *bytes = &page_[at_++ * kLogRecordSize];
+      if (decodeRecord(bytes, decoded)) {
+        memcpy(record, bytes, kLogRecordSize);
+        return true;
+      }
+    }
+    return false;
+  }
+  if (at_ >= kLogPageCrcOffset || page_[at_] == 0xFF) {
+    return false;
+  }
+  const uint8_t head = page_[at_];
+  ms_ += page_[at_ + 1];
+  at_ = static_cast<uint8_t>(at_ + 2);
+  memset(record, 0, kLogRecordSize);
+  memcpy(&record[kLogBootOffset], &page_[kLogBootOffset], 2);
+  put32(&record[kLogUptimeOffset], ms_);
+  if (head == kLogEntryTime || head == kLogEntryEvent) {
+    const uint8_t size = head == kLogEntryTime ? kLogTimeBytes : kLogCrcOffset - kLogPacketOffset;
+    record[0] = head == kLogEntryTime ? kLogTypeTime : kLogTypeEvent;
+    memcpy(&record[kLogPacketOffset], &page_[at_], size);
+    at_ = static_cast<uint8_t>(at_ + size);
+  } else {
+    for (uint8_t group = 0; group < kLogPacketGroups; ++group) {
+      for (const PacketPiece &piece : kGroups[group]) {
+        if ((head >> group) & 1) {
+          memcpy(&packet_[piece.at], &page_[at_], piece.size);
+          at_ = static_cast<uint8_t>(at_ + piece.size);
+        }
+      }
+    }
+    record[0] = kLogTypePacket;
+    memcpy(&record[kLogPacketOffset], packet_, kLogPacketStored);
+    put16(&record[kLogPacketOffset + kLogPacketStored], calculateCRC16(packet_, kLogPacketStored));
+  }
+  put16(&record[kLogCrcOffset], calculateCRC16(record, kLogCrcOffset));
+  return true;
+}
+
 Status readSectorHead(ChipSatDevices::Flash &flash, uint32_t sector, SectorHead &head)
 {
   head = SectorHead();
-  uint8_t bytes[kLogRecordSize];
-  LogRecord record;
-  for (uint32_t slot = 0; slot < kLogRecordsPerSector; ++slot) {
-    const Status status = flash.read((sector * kLogRecordsPerSector + slot) * kLogRecordSize, bytes, sizeof bytes);
+  uint8_t bytes[kLogPageSize];
+  uint8_t record[kLogRecordSize];
+  for (uint32_t page = 0; page < kLogPagesPerSector; ++page) {
+    const Status status = flash.read((sector * kLogPagesPerSector + page) * kLogPageSize, bytes, sizeof bytes);
     if (status != Status::Ok) {
       return status;
     }
-    if (recordErased(bytes)) {
+    LogPageReader reader(bytes);
+    if (reader.erased()) {
       return Status::Ok;   // the rest of the sector is erased
     }
     head.erased = false;
-    if (!decodeRecord(bytes, record)) {
+    if (!reader.next(record)) {
       continue;
     }
     head.dated = true;
-    head.boot = record.bootCount;
-    head.ms = record.uptimeMs;
+    head.boot = get16(&record[kLogBootOffset]);
+    head.ms = get32(&record[kLogUptimeOffset]);
     return Status::Ok;
   }
   return Status::Ok;
@@ -145,6 +328,7 @@ Status FlashLog::begin()
   ringPending_ = 0;
   dragging_ = !air_;
   keptAny_ = false;
+  page_.clear();
   memset(hasData_, 0, sizeof hasData_);
   if (!flash_.ready()) {
     return Status::NotReady;
@@ -178,23 +362,27 @@ Status FlashLog::begin()
     }
   }
 
-  // A record that isn't all FF but fails its CRC was cut off by a reset, still counts as used
+  // A page that isn't all FF is used up, whatever is in it: one cut off by a reset, or old slot
+  // records that end partway through it. Pages only go into fully erased ones
   if (newestSector != kLogNoSector) {
     current_ = newestSector;
     next_ = (newestSector + 1) * kLogRecordsPerSector;
-    uint8_t bytes[kLogRecordSize];
-    LogRecord record;
-    for (uint32_t index = newestSector * kLogRecordsPerSector; index < next_; ++index) {
+    uint8_t bytes[kLogPageSize];
+    uint8_t record[kLogRecordSize];
+    for (uint32_t index = newestSector * kLogRecordsPerSector; index < next_; index += kLogPageSlots) {
       const Status status = flash_.read(index * kLogRecordSize, bytes, sizeof bytes);
       if (status != Status::Ok) {
         return status;
       }
-      if (recordErased(bytes)) {
+      LogPageReader reader(bytes);
+      if (reader.erased()) {
         next_ = index;
         break;
       }
-      if (decodeRecord(bytes, record) && record.bootCount > lastBoot) {
-        lastBoot = record.bootCount;
+      while (reader.next(record)) {
+        if (get16(&record[kLogBootOffset]) > lastBoot) {
+          lastBoot = get16(&record[kLogBootOffset]);
+        }
       }
     }
     used_ = (dated - 1) * kLogRecordsPerSector + (next_ - newestSector * kLogRecordsPerSector);
@@ -272,25 +460,28 @@ bool FlashLog::slotReady()
   return true;
 }
 
-// A record only counts as written once it reads back as something other than all FF. A gap of FF
-// would end the log early for the next boot and for the ground sketch. A slot left half written
-// is used up, its CRC gives it away. Ok only when it reads back right
-Status FlashLog::writeRecord(const uint8_t *bytes)
+// A page only counts as written once it reads back as something other than all FF. A gap of FF
+// would end the log early for the next boot and for the ground sketch. A page left half written
+// is used up, its CRC gives it away, and the same entries go into the next one. Ok only when it
+// reads back right
+Status FlashLog::writePage()
 {
+  const uint8_t *bytes = page_.finish();
   const uint32_t address = next_ * kLogRecordSize;
-  Status status = flash_.program(address, bytes, kLogRecordSize);
-  uint8_t check[kLogRecordSize];
+  Status status = flash_.program(address, bytes, kLogPageSize);
+  uint8_t check[kLogPageSize];
   const Status readBack = flash_.read(address, check, sizeof check);
-  if (readBack == Status::Ok && !recordErased(check)) {
-    ++next_;
-    ++used_;
+  if (readBack == Status::Ok && !allFF(check, kLogPageSize)) {
+    next_ += kLogPageSlots;
+    used_ += kLogPageSlots;
     hasData_[current_ / 8] |= static_cast<uint8_t>(1U << (current_ % 8));
-    status = memcmp(check, bytes, kLogRecordSize) == 0 ? Status::Ok : Status::BadData;
+    status = memcmp(check, bytes, kLogPageSize) == 0 ? Status::Ok : Status::BadData;
   } else if (status == Status::Ok) {
     status = readBack == Status::Ok ? Status::Failed : readBack;
   }
 
   if (status == Status::Ok) {
+    page_.clear();
     failures_ = 0;
   } else if (status != Status::NotReady && ++failures_ >= kLogMaxFailures) {
     ready_ = false;
@@ -300,6 +491,9 @@ Status FlashLog::writeRecord(const uint8_t *bytes)
 
 bool FlashLog::holding() const
 {
+  if (!page_.empty()) {
+    return true;
+  }
   for (uint16_t i = 0; i < ringPending_; ++i) {
     if (!dragging_ || kept(static_cast<uint16_t>((oldestSlot() + i) % kRing))) {
       return true;
@@ -336,7 +530,7 @@ void FlashLog::push(const uint8_t *bytes)
   ++ringPending_;
 }
 
-// At most kLogDrainPerCall records a call. On the ground it waits until a record is about to leave
+// At most kLogDrainPerCall pages a call. On the ground it waits until a record is about to leave
 // the ring, kLogRingSlackRecords early so an erase doesn't cost a kept one. With a ground gap of 0
 // every record is kept, so there is nothing to wait for: holding them only lost the last 29 s to a
 // reset (board 18, 2026-11-06, pulled 9 s after boot-air ended with nothing on the chip)
@@ -358,14 +552,27 @@ Status FlashLog::drain()
     if (!slotReady()) {
       break;
     }
-    result = writeRecord(ring_[at]);
+    if (page_.empty()) {
+      pageStartMs_ = system_.nowMs();
+    }
+    if (page_.add(ring_[at])) {
+      --ringPending_;
+      continue;
+    }
+    result = writePage();
     ++written;
     if (result != Status::Ok) {
       break;
     }
-    --ringPending_;
   }
-  if (!air_ && ringPending_ == 0) {
+  // Landed, or on the ground with the air's last records just out of the ring: nothing more is
+  // coming soon, so the page goes at once
+  const bool caughtUp = !air_ && ringPending_ == 0;
+  if (result == Status::Ok && !page_.empty() && written < kLogDrainPerCall &&
+      (system_.nowMs() - pageStartMs_ >= kLogPageMaxWaitMs || (caughtUp && (landed_ || !dragging_))) && slotReady()) {
+    result = writePage();
+  }
+  if (caughtUp && page_.empty()) {
     dragging_ = true;   // caught up after the air
   }
   // after the loop, since pooling can push and the loop holds a slot of the ring
@@ -383,7 +590,7 @@ void FlashLog::setAir(bool air)
   air_ = air;
   if (air) {
     dragging_ = false;
-  } else if (ringPending_ == 0) {
+  } else if (ringPending_ == 0 && page_.empty()) {
     dragging_ = true;
   }
 }

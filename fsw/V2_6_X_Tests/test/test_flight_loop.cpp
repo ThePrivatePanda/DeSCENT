@@ -107,14 +107,27 @@ static ChipSatApp::FlashLog *currentLog = nullptr;
 static ChipSatDevices::Flash *currentFlash = nullptr;
 static ChipSatDevices::Imu *currentImu = nullptr;
 
+// every record of one chip image that reads back, in chip order
+static std::vector<LogRecord> recordsIn(const std::vector<uint8_t> &chip)
+{
+  std::vector<LogRecord> out;
+  for (uint32_t at = 0; at < chip.size(); at += ChipSatApp::kLogPageSize) {
+    ChipSatApp::LogPageReader reader(&chip[at]);
+    uint8_t bytes[ChipSatApp::kLogRecordSize];
+    while (reader.next(bytes)) {
+      out.emplace_back();
+      ChipSatApp::decodeRecord(bytes, out.back());
+    }
+  }
+  return out;
+}
+
 // the packet records of one chip image between two uptimes, as uptimes in chip order
 static std::vector<uint32_t> packetsIn(const std::vector<uint8_t> &chip, uint32_t fromMs, uint32_t toMs)
 {
   std::vector<uint32_t> out;
-  LogRecord record;
-  for (uint32_t index = 0; index < ChipSatApp::kLogRecordCount; ++index) {
-    if (ChipSatApp::decodeRecord(&chip[index * ChipSatApp::kLogRecordSize], record) &&
-        record.type == ChipSatApp::kLogTypePacket && record.uptimeMs >= fromMs && record.uptimeMs <= toMs) {
+  for (const LogRecord &record : recordsIn(chip)) {
+    if (record.type == ChipSatApp::kLogTypePacket && record.uptimeMs >= fromMs && record.uptimeMs <= toMs) {
       out.push_back(record.uptimeMs);
     }
   }
@@ -550,10 +563,8 @@ static void runUntil(Board &board, uint32_t untilMs)
 static std::vector<uint32_t> packetUptimes()
 {
   std::vector<uint32_t> out;
-  LogRecord record;
-  for (uint32_t index = 0; index < ChipSatApp::kLogRecordCount; ++index) {
-    if (ChipSatApp::decodeRecord(&memory[index * ChipSatApp::kLogRecordSize], record) &&
-        record.type == ChipSatApp::kLogTypePacket) {
+  for (const LogRecord &record : recordsIn(memory)) {
+    if (record.type == ChipSatApp::kLogTypePacket) {
       out.push_back(record.uptimeMs);
     }
   }
@@ -681,13 +692,13 @@ static void testAirLogBands()
 {
   std::unique_ptr<Board> board = boot(60100);
   followBattery(logRate(ChipSatApp::Phase::Air), 200, 500);
-  runUntil(*board, 64000);
+  runUntil(*board, 64000 + ChipSatConfig::kLogPageMaxWaitMs);   // the last page on the chip too
   uint32_t least, most, count;
   gapsBetween(61000, 64000, least, most, count);
   check(count > 50 && most <= 60, "air log ignores the block's battery table: the fixed 50 ms at 80 %");
   check(countOf(" logms=200") == 0, "the Cyc line never says the table's gap");
   world.gaugePercent = 10.0f;
-  runUntil(*board, 72000);
+  runUntil(*board, 72000 + ChipSatConfig::kLogPageMaxWaitMs);
   gapsBetween(67000, 72000, least, most, count);
   check(count > 90 && most <= 60, "and at 10 % still the fixed 50 ms");
   check(countOf(" logms=500") == 0, "the Cyc line the same");
@@ -802,15 +813,16 @@ static void testBootAirTransmitGap()
         "boot-air into the air: a packet every air gap throughout");
 }
 
-// an erase that never finishes stops logging for the boot, said once
+// an erase that never finishes stops logging for the boot, said once. Steady readings fill a page
+// in kLogPageMaxWaitMs, so the erase ahead of sector 2 comes about 32 s in
 static void testStuckErase()
 {
   std::unique_ptr<Board> board = boot(0xFFFFFFFF);
   nextEraseHangs = true;
-  runUntil(*board, 20000);
+  runUntil(*board, 40000);
   const int programsThen = programs;
   check(board->log.stopped(), "an erase past its timeout stops the log");
-  runUntil(*board, 30000);
+  runUntil(*board, 50000);
   check(countOf(": stopped records=") == 1, "said once on the console as stopped");
   check(countOf(": full") == 0 && countOf("full=") == 0 && countOf(" stopped=1") == 0, "never called full, and not stopped at boot");
   check(programs == programsThen, "nothing programmed after it stopped");
@@ -828,10 +840,8 @@ static void testBackToBackSf12()
   runUntil(*board, 200000);
 
   uint32_t records = 0, imuValid = 0, worstGap = 0, last = 0;
-  LogRecord record;
-  for (uint32_t index = 0; index < ChipSatApp::kLogRecordCount; ++index) {
-    if (!ChipSatApp::decodeRecord(&memory[index * ChipSatApp::kLogRecordSize], record) ||
-        record.type != ChipSatApp::kLogTypePacket || record.uptimeMs < 45000 || record.uptimeMs > 195000) {
+  for (const LogRecord &record : recordsIn(memory)) {
+    if (record.type != ChipSatApp::kLogTypePacket || record.uptimeMs < 45000 || record.uptimeMs > 195000) {
       continue;
     }
     ++records;
@@ -865,10 +875,8 @@ struct SystemRecord
 static std::vector<SystemRecord> systemOnChip()
 {
   std::vector<SystemRecord> out;
-  LogRecord r;
-  for (uint32_t index = 0; index < ChipSatApp::kLogRecordCount; ++index) {
-    if (ChipSatApp::decodeRecord(&memory[index * ChipSatApp::kLogRecordSize], r) && r.type == ChipSatApp::kLogTypeEvent &&
-        r.eventKind == ChipSatApp::kLogEventSystem) {
+  for (const LogRecord &r : recordsIn(memory)) {
+    if (r.type == ChipSatApp::kLogTypeEvent && r.eventKind == ChipSatApp::kLogEventSystem) {
       out.push_back({r.eventData[1], r.eventData[2], r.eventData[3], r.eventData[4],
                      static_cast<uint16_t>(r.eventData[5] | r.eventData[6] << 8),
                      static_cast<uint32_t>(r.eventData[15] | r.eventData[16] << 8 | r.eventData[17] << 16 |
@@ -1448,9 +1456,8 @@ static void testAsleepGps()
   }
   bool anchored = false;
   size_t heldRecords = 0, otherRecords = 0;
-  LogRecord record;
-  for (uint32_t index = 0; index < ChipSatApp::kLogRecordCount; ++index) {
-    if (!ChipSatApp::decodeRecord(&memory[index * ChipSatApp::kLogRecordSize], record) || record.uptimeMs < noFixMs) {
+  for (const LogRecord &record : recordsIn(memory)) {
+    if (record.uptimeMs < noFixMs) {
       continue;
     }
     anchored = anchored || (record.type == ChipSatApp::kLogTypeTime && record.uptimeMs >= backMs);
@@ -1855,10 +1862,8 @@ static void testBarometerOffAir()
         onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseToGround, ChipSatLog::kPartImu, ChipSatLog::kWhyQuiet),
         "barometer off while transmitting: landed flat 30 s after rest, not on the IMU's minute");
   uint32_t offset = 0, clean = 0;
-  LogRecord record;
-  for (uint32_t index = 0; index < ChipSatApp::kLogRecordCount; ++index) {
-    if (ChipSatApp::decodeRecord(&memory[index * ChipSatApp::kLogRecordSize], record) && record.type == ChipSatApp::kLogTypePacket &&
-        record.uptimeMs > 235000 && (record.packet.sensorValidity & ChipSatTelemetry::kEnvironmentalValidBit) != 0) {
+  for (const LogRecord &record : recordsIn(memory)) {
+    if (record.type == ChipSatApp::kLogTypePacket && record.uptimeMs > 235000 && (record.packet.sensorValidity & ChipSatTelemetry::kEnvironmentalValidBit) != 0) {
       offset += record.packet.environmentalAltitudeCm == 11100 ? 1 : 0;
       clean += record.packet.environmentalAltitudeCm == 10000 ? 1 : 0;
     }
