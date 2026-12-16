@@ -101,6 +101,9 @@ if(CHIPSAT_SKETCH)
   # only the bench sketches use SPI.h. Its global SPI object has a constructor, so linking it into the
   # flight software costs 324 bytes of flash and 128 of RAM for something never called
   set(SPI_SOURCES "${CORE}/libraries/SPI/src/SPI.cpp" "${CORE}/libraries/SPI/src/utility/spi_com.c")
+  # Sketches never set the radio up, so they could never start the HSE32 and would sit on MSI at 32 MHz.
+  # They stay on the 48 MHz their bauds and SPI rates were worked out for (flash_dump's 921600 included)
+  add_compile_definitions(CHIPSAT_CLOCK=2)   # CHIPSAT_CLOCK_MSI
 else()
   set(SPI_SOURCES "")
   set(SKETCH_MAIN "${SKETCH}/main.cpp")
