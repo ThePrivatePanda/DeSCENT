@@ -36,10 +36,24 @@ public:
   // Sleeps until the next interrupt, the 1 ms tick at the latest (config.h kSleepWhenIdle)
   void idleUntilTick() const;
 
-  // Stop1 for ms, kSleepMaxMs at most, then back on the core's clock with nowMs() moved on by what
-  // it slept. Everything but LSI stops: nothing is received meanwhile, and anything still being sent
-  // is cut off. The IMU's INT falling ends it early while watched. Feeds the watchdog first
+  // Stop1 for ms, kSleepMaxMs at most, then back on the clock it ran on before with nowMs() moved on
+  // by what it slept. Everything but LSI stops: nothing is received meanwhile, and anything still
+  // being sent is cut off. The IMU's INT falling ends it early while watched. Feeds the watchdog first
   Slept sleepFor(uint32_t ms) const;
+
+  // The processor's clock (config.h CHIPSAT_CLOCK). The HSE32 runs off the TCXO, whose voltage only
+  // the radio can set, so the board starts on MSI and moves over once the radio is set up, and goes
+  // back to MSI before the radio is reset. After the HSE32 has been lost once, start does nothing
+  // until a reset. Both do nothing in an MSI build. start says whether it now runs from the HSE32
+  bool startTcxoClock();
+  void stopTcxoClock();
+  const char *clockSource() const;   // "hse32" or "msi", what SYSCLK is now
+  uint32_t clockHz() const;
+
+  // "css" once after the clock security system found the HSE32 gone, "start" once after it didn't
+  // start, at the radio's setup or after a Stop1; nullptr otherwise. Either way it runs on MSI at the
+  // same 32 MHz
+  const char *takeClockFailure();
 
   // The BNO085's H_INTN (kImuIntPin), low while the hub has something to be read. Watched, its falling
   // edge is a Stop1 wake source and is latched for sleepFor to report. Asking for what it is already

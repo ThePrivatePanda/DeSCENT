@@ -373,7 +373,7 @@ constexpr uint32_t kFlashSectorSize = 4096;
 constexpr uint32_t kFlashProgramTimeoutMs = 10;
 constexpr uint32_t kFlashEraseTimeoutMs = 1000;
 constexpr uint32_t kFlashChipEraseTimeoutMs = 30000;
-constexpr uint32_t kFlashSpiTimeoutMs = 50;   // per HAL transfer, a 4 kB read is about 11 ms at 3 MHz
+constexpr uint32_t kFlashSpiTimeoutMs = 50;   // per HAL transfer, a 4 kB read is about 16 ms at 2 MHz
 constexpr uint32_t kFlashWakeMs = 2;   // tRES1 is 3 us, but waitMs(1) can return in a few us if the tick is about to change
 
 } // namespace ChipSatConstants

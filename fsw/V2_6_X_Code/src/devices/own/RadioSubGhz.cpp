@@ -191,7 +191,7 @@ Status Radio::begin()
   __HAL_RCC_SUBGHZSPI_CLK_ENABLE();
   checkHal(status, HAL_SUBGHZ_DeInit(&subghz), "reset");
   system_.waitMs(1);   // DS 8.1 wants about 100 us, RadioLib holds it 1 ms
-  subghz.Init.BaudratePrescaler = SUBGHZSPI_BAUDRATEPRESCALER_4;   // 12 MHz, same as RadioLib, radio max is 16
+  subghz.Init.BaudratePrescaler = SUBGHZSPI_BAUDRATEPRESCALER_4;   // 8 MHz on the HSE32, 12 on MSI as RadioLib, radio max is 16
   // Init even if DeInit failed, so the radio isn't left held in reset
   const HAL_StatusTypeDef init = HAL_SUBGHZ_Init(&subghz);
   if (status == Status::Ok) {

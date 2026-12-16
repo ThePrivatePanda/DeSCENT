@@ -134,6 +134,10 @@ void FlightController::setup()
   // sensor that hung at boot still left one packet on air; the watchdog is on for that now
   startBand();
   radioReady_ = configRadio();
+  LOG_BOOT(Boot, "clock") {
+    line.field("src", system_.clockSource());
+    line.field("mhz", system_.clockHz() / 1000000UL);
+  }
   txIntervalMs_ = transmitRate().fixedMs;   // boot-air's
   updateLogGaps();
   if (band_ == Band::Nominal) {
@@ -353,6 +357,8 @@ uint32_t FlightController::parkedWakeMs() const
 bool FlightController::configRadio()
 {
   LOG_I(Radio, "start");
+  // begin resets the radio, which owns the TCXO's supply, and sets its voltage again (System.h)
+  system_.stopTcxoClock();
   Status status = radio_.begin();
   LOG_D(Radio, "ldro") { line.field("code", radio_.ldroCode()); }
   if (status != Status::Ok) {
@@ -362,6 +368,7 @@ bool FlightController::configRadio()
     }
     return false;
   }
+  system_.startTcxoClock();
   LOG_I(Radio, "init") {
     line.field("ok", true);
     line.field("code", radio_.lastCode());
@@ -420,6 +427,13 @@ void FlightController::loop()
   if (system_.nowMs() - ledBlinkMs_ >= kLedBlinkEveryMs) {
     ledBlinkMs_ = system_.nowMs();
     led_.blink();
+  }
+  if (const char *lost = system_.takeClockFailure()) {
+    LOG_E(Boot, "clock") {
+      line.field("src", system_.clockSource());
+      line.field("mhz", system_.clockHz() / 1000000UL);
+      line.field("lost", lost);
+    }
   }
   if (asleep_) {
     if (transmitDue()) {

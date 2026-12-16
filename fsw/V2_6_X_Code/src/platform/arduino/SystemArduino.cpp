@@ -26,7 +26,87 @@ void latchImuInt()
 {
   imuIntFell = true;
 }
+
+#if CHIPSAT_CLOCK == CHIPSAT_CLOCK_HSE32
+volatile bool onTcxo = false;   // from a start to a stop or a failure, Stop1 included
+bool tcxoLost = false;
+const char *volatile clockFailure = nullptr;
+
+void loseTcxo(const char *why)
+{
+  onTcxo = false;
+  tcxoLost = true;
+  clockFailure = why;
 }
+
+// RCC_HSE_BYPASS_PWR also hands PB0 to VDDTCXO, which the HAL wants in analog mode first. It is from
+// reset and nothing here uses it. The HSE32 and MSI both run at 32 MHz, so nothing set up from the
+// clock needs telling
+bool selectTcxo()
+{
+  __HAL_RCC_HSE_CONFIG(RCC_HSE_BYPASS_PWR);
+  const uint32_t startMs = millis();
+  while (!LL_RCC_HSE_IsReady()) {
+    if (millis() - startMs > HSE_STARTUP_TIMEOUT) {
+      __HAL_RCC_HSE_CONFIG(RCC_HSE_OFF);
+      return false;
+    }
+  }
+  LL_RCC_SetSysClkSource(LL_RCC_SYS_CLKSOURCE_HSE);
+  while (LL_RCC_GetSysClkSource() != LL_RCC_SYS_CLKSOURCE_STATUS_HSE) {
+  }
+  // Hardware turns MSI back on itself for a Stop wake and a CSS fallback (RM0461 RCC_CR MSION)
+  LL_RCC_MSI_Disable();
+  return true;
+}
+#endif
+}
+
+#if CHIPSAT_CLOCK == CHIPSAT_CLOCK_HSE32
+// Takes the place of the core's MSI at 48 MHz (generic_clock.c, weak). MSI at 32 MHz is what the
+// board boots on, what Stop1 wakes on and what the clock security system falls back to (STOPWUCK 0),
+// so SYSCLK is 32 MHz whichever oscillator runs. Baud rates, Wire's TIMINGR, SysTick and the SPI
+// dividers are worked out from it once and stay right through every switch, which is why the UARTs
+// and I2C can stay on PCLK rather than move to HSI16. One wait state is enough up to 36 MHz in range 1
+// (HAL rcc.c Table 1), and range 2 would stop SYSCLK at 16 MHz (RM0461 Rev 11, 6.2.8)
+extern "C" void SystemClock_Config(void)
+{
+  RCC_OscInitTypeDef osc = {};
+  RCC_ClkInitTypeDef clk = {};
+  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+  osc.OscillatorType = RCC_OSCILLATORTYPE_MSI;
+  osc.MSIState = RCC_MSI_ON;
+  osc.MSICalibrationValue = RCC_MSICALIBRATION_DEFAULT;
+  osc.MSIClockRange = RCC_MSIRANGE_10;
+  osc.PLL.PLLState = RCC_PLL_NONE;
+  if (HAL_RCC_OscConfig(&osc) != HAL_OK) {
+    Error_Handler();
+  }
+  clk.ClockType = RCC_CLOCKTYPE_HCLK3 | RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_PCLK1 |
+                  RCC_CLOCKTYPE_PCLK2;
+  clk.SYSCLKSource = RCC_SYSCLKSOURCE_MSI;
+  clk.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  clk.APB1CLKDivider = RCC_HCLK_DIV1;
+  clk.APB2CLKDivider = RCC_HCLK_DIV1;
+  clk.AHBCLK3Divider = RCC_SYSCLK_DIV1;
+  if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_1) != HAL_OK) {
+    Error_Handler();
+  }
+}
+
+// The CSS interrupt is the NMI. By the time it runs, hardware has stopped the HSE32 and put SYSCLK on
+// MSI. Any other NMI source isn't cleared here and comes straight back until the watchdog ends it, as
+// the startup file's default handler did
+extern "C" void NMI_Handler(void)
+{
+  HAL_RCC_NMI_IRQHandler();
+}
+
+extern "C" void HAL_RCC_CSSCallback(void)
+{
+  loseTcxo("css");
+}
+#endif
 
 uint32_t System::nowMs() const
 {
@@ -106,8 +186,9 @@ Slept System::sleepFor(uint32_t ms) const
   // with CR1, BRR and TIMINGR at 0, while RCC and GPIO kept theirs. A debugger's "debug in Stop"
   // hides it until the next power-on. Stop1 keeps them, for a few uA more
   HAL_PWREx_EnterSTOP1Mode(PWR_STOPENTRY_WFI);
-  // Stop1 wakes on MSI, at the range MSIRANGE or MSISRANGE gives (RM0461 not checked here), so the
-  // core's own setup puts back MSI range 11, 48 MHz, and two flash wait states either way
+  // Stop1 wakes on MSI at MSIRANGE: MSIRGSEL, which the HAL sets, is only cleared by a reset or a
+  // Standby exit (RM0461 Rev 11, RCC_CR). So this is the same MSI again, 48 MHz from the core or
+  // 32 MHz from ours, with its wait states
   SystemClock_Config();
   uint32_t count = LPTIM1->CNT;
   while (count != LPTIM1->CNT) {   // read twice to agree, it runs on another clock
@@ -121,6 +202,13 @@ Slept System::sleepFor(uint32_t ms) const
   uwTick += slept;   // before the tick's own interrupt can run again
   HAL_ResumeTick();
   __enable_irq();
+#if CHIPSAT_CLOCK == CHIPSAT_CLOCK_HSE32
+  // Stop1 stopped the HSE32 (RM0461 RCC_CR HSEON). Started again with interrupts on, so the tick bounds
+  // the wait. The TCXO's own start is in it: every wake runs that much longer on MSI
+  if (onTcxo && !selectTcxo()) {
+    loseTcxo("start");
+  }
+#endif
   const bool fell = imuIntFell;
   imuIntFell = false;
   return Slept{slept, fell};
@@ -145,6 +233,76 @@ void System::watchImuInt(bool on)
 bool System::imuIntLow() const
 {
   return digitalRead(ChipSatConstants::kImuIntPin) == LOW;
+}
+
+#if CHIPSAT_CLOCK == CHIPSAT_CLOCK_HSE32
+// RM0461 Rev 11, 6.2.1: the radio sets the TCXO's voltage with Set_TcxoMode before HSEBYPPWR turns
+// VDDTCXO on, and the TCXO and HSE32 only stop when the CPU is in a low-power mode and the radio is
+// asleep. So the radio's Sleep and Standby after each packet leave the CPU's clock running
+bool System::startTcxoClock()
+{
+  if (tcxoLost) {
+    return false;
+  }
+  if (!selectTcxo()) {
+    loseTcxo("start");
+    return false;
+  }
+  onTcxo = true;
+  // Can only be set. Its detector runs while the HSE32 does, so a Stop1 or a stop below isn't a
+  // failure (RM0461 6.2.10)
+  HAL_RCC_EnableCSS();
+  return true;
+}
+
+// The manual doesn't say what a radio reset does to VDDTCXO, and losing it under SYSCLK would be a CSS
+// failure for good. So the radio is reset with the HSE32 off and HSEBYPPWR clear, as before the HSE32
+// was used. HSEBYPPWR can only be written once HSERDY is low
+void System::stopTcxoClock()
+{
+  onTcxo = false;
+  LL_RCC_MSI_Enable();
+  while (!LL_RCC_MSI_IsReady()) {
+  }
+  LL_RCC_SetSysClkSource(LL_RCC_SYS_CLKSOURCE_MSI);
+  while (LL_RCC_GetSysClkSource() != LL_RCC_SYS_CLKSOURCE_STATUS_MSI) {
+  }
+  LL_RCC_HSE_Disable();
+  while (LL_RCC_HSE_IsReady()) {
+  }
+  LL_RCC_HSE_DisableTcxo();
+}
+
+const char *System::takeClockFailure()
+{
+  const char *why = clockFailure;
+  clockFailure = nullptr;
+  return why;
+}
+#else
+bool System::startTcxoClock()
+{
+  return false;
+}
+
+void System::stopTcxoClock()
+{
+}
+
+const char *System::takeClockFailure()
+{
+  return nullptr;
+}
+#endif
+
+const char *System::clockSource() const
+{
+  return LL_RCC_GetSysClkSource() == LL_RCC_SYS_CLKSOURCE_STATUS_HSE ? "hse32" : "msi";
+}
+
+uint32_t System::clockHz() const
+{
+  return HAL_RCC_GetSysClockFreq();
 }
 
 // PB4 comes out of reset as NJTRST with its pull-up on (RM0461 GPIO, not measured on our boards). On

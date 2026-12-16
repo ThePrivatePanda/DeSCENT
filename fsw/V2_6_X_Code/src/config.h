@@ -49,6 +49,14 @@
 #define CHIPSAT_BOARD CHIPSAT_BOARD_V272
 #endif
 
+// Processor clock. HSE32 is the module's 32 MHz TCXO, a few ppm, run at 32 MHz. MSI is the internal RC
+// at 48 MHz, measured 0.1 to 1.2 % fast against GPS on our pulls, kept so the old clock is one flag away
+#define CHIPSAT_CLOCK_HSE32 1
+#define CHIPSAT_CLOCK_MSI   2
+#ifndef CHIPSAT_CLOCK
+#define CHIPSAT_CLOCK CHIPSAT_CLOCK_HSE32
+#endif
+
 
 // Console log level: 0 off, 1 error, 2 warn, 3 info, 4 debug
 #ifndef CHIPSAT_LOG_LEVEL

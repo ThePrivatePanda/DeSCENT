@@ -139,7 +139,7 @@ Status Flash::begin()
   spi.Init.CLKPolarity = SPI_POLARITY_LOW;
   spi.Init.CLKPhase = SPI_PHASE_1EDGE;
   spi.Init.NSS = SPI_NSS_SOFT;
-  spi.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_16;   // 3 MHz off the 48 MHz PCLK1, what the bench sketches got
+  spi.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_16;   // 2 MHz off the HSE32's 32 MHz, 3 MHz on MSI's 48 as the bench sketches got
   spi.Init.FirstBit = SPI_FIRSTBIT_MSB;
   spi.Init.TIMode = SPI_TIMODE_DISABLE;
   spi.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
