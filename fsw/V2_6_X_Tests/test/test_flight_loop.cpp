@@ -87,6 +87,8 @@ struct World
   uint32_t knockEveryMs = 0;   // one moving reading this often
   uint32_t envStartedMs = 0;
   std::string boot;   // the IMU's pin, Wire and the IMU's begin, in the order they ran
+  std::string clock;  // in order: m back to MSI, r the radio set up, h the HSE32 started, x the HSE32 lost
+  const char *clockLost = nullptr;   // what takeClockFailure hands over once
   uint32_t intFallsAtMs = 0xFFFFFFFF;   // the stability detector leaves stable: its report queued, INT low
   bool stabilityExited = false;   // queued since the IMU's last sleep
   bool intLow = false;            // the hub has something to be read
@@ -198,6 +200,16 @@ void System::feedWatchdog() const { fed(); }
 ResetCause System::readAndClearResetCause() { return ResetCause(); }
 void System::paintStack() {}
 uint32_t System::stackUntouchedBytes() const { return 1000; }
+bool System::startTcxoClock() { world.clock += 'h'; return true; }
+void System::stopTcxoClock() { world.clock += 'm'; }
+const char *System::clockSource() const { return !world.clock.empty() && world.clock.back() == 'h' ? "hse32" : "msi"; }
+uint32_t System::clockHz() const { return 32000000; }
+const char *System::takeClockFailure()
+{
+  const char *lost = world.clockLost;
+  world.clockLost = nullptr;
+  return lost;
+}
 
 // The console as HardwareSerial runs it: kConsoleTxBufferBytes queued at kConsoleBaud, and a write
 // that finds the buffer full waits there, the loop with it
@@ -405,7 +417,7 @@ Status FuelGauge::readVolts(float &volts)
 }
 
 Radio::Radio(ChipSatPlatform::System &system) : system_(system) {}
-Status Radio::begin() { world.events += 'r'; started('r'); return Status::Ok; }
+Status Radio::begin() { world.events += 'r'; world.clock += 'r'; started('r'); return Status::Ok; }
 Status Radio::setLowPower(bool low) { lowPower_ = low; return Status::Ok; }
 Status Radio::setCurrentLimit() { return Status::Ok; }
 float Radio::currentLimitMa() { return 140.0f; }
@@ -953,6 +965,29 @@ static void testSystemRadio()
         onChip(kSourceRadio, kRadioTxFail, kPartRadio, kWhyStartRefused),
         "radio: the set up again and the refused start are on the chip");
   check(countOf(": done ok=0") > 0, "radio: the console still says the TX failed");
+}
+
+// The HSE32 runs off the TCXO, whose voltage only the radio sets: the clock moves over after the radio
+// is set up and back to MSI before each set up again, and a lost clock is said once
+static void testClockAroundRadio()
+{
+  std::unique_ptr<Board> board = boot(0xFFFFFFFF);
+  check(world.clock == "mrh" && countOf(": clock src=hse32 mhz=32\r\n") == 1,
+        "clock: MSI, the radio, then the HSE32, and the boot line says so");
+  runUntil(*board, 50000);
+  world.startFails = true;
+  runUntil(*board, 60000);
+  world.startFails = false;
+  bool paired = world.clock.size() >= 6 && world.clock.size() % 3 == 0;
+  for (size_t at = 0; paired && at < world.clock.size(); at += 3) {
+    paired = world.clock.compare(at, 3, "mrh") == 0;
+  }
+  printf("     clock %s\n", world.clock.c_str());
+  check(paired, "clock: every radio set up again has MSI before it and the HSE32 after");
+  world.clock += 'x';
+  world.clockLost = "css";
+  runUntil(*board, 70000);
+  check(countOf(": clock src=msi mhz=32 lost=css\r\n") == 1, "clock: the CSS fallback is on the console once");
 }
 
 // Off the air records come at the faster of the ground gap and the air's fixed gap, and the ground
@@ -2355,6 +2390,7 @@ int main()
   testGroundZeroReachesTheChipAtOnce();
   testImuPinAtBoot();
   testStartLine();
+  testClockAroundRadio();
   testSystemSensor();
   testSystemPhase();
   testSystemRadio();
