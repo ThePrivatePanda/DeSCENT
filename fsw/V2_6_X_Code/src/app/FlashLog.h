@@ -29,21 +29,22 @@ namespace ChipSatApp
 // Since 2026-12-15 records reach the chip packed into 256 byte pages, the W25Q16's page, each
 // programmed once and whole. A chip can still hold slot records from before, and readers take both.
 // A page, little endian:
-//   0        kLogTypePage, never FF
+//   0        kLogTypePage, or kLogTypeSunPage for one whose packets are 2.7.2's (the sun sensors in
+//            bytes 6-7, the CRC from kSunPacketCrcInit). Never FF
 //   1-2      boot count
 //   3-6      ms since boot of the first entry
 //   7..      entries back to back: head, ms since the entry before (u8, 0 for the first), payload
 //            head 0x00-0x7F a packet record. Bits 0-6 say which groups of the packet follow, in bit
-//                  order (kLogPacketGroups), each written only where it differs from the page's
-//                  previous packet, all seven for the page's first. The packet's own CRC isn't
-//                  stored, the reader computes it
+//                  order (kLogPacketGroups, cut apart differently on a sun page), each written only
+//                  where it differs from the page's previous packet, all seven for the page's first.
+//                  The packet's own CRC isn't stored, the reader computes it
 //            head 0x80 a time record, its bytes 7-19
 //            head 0x81 an event record, its bytes 7-61
 //            any other head is a damaged page
 //   ..253    FF after the last entry
 //   254-255  ChipSatTelemetry::calculateCRC16 over bytes 0-253
 // A record that would be more than 255 ms after the one before, or earlier (an anchor carries the
-// fix's uptime), or that doesn't fit, starts the next page
+// fix's uptime), or that doesn't fit, or a packet of the other layout, starts the next page
 constexpr uint8_t kLogRecordSize = 64;
 constexpr uint8_t kLogTypePacket = 0xA5;
 constexpr uint8_t kLogTypeTime = 0xA6;
@@ -60,6 +61,7 @@ constexpr uint8_t kLogEventKindOffset = 7;
 constexpr uint8_t kLogEventDataOffset = 8;
 constexpr uint8_t kLogEventDataBytes = kLogCrcOffset - kLogEventDataOffset;   // 54
 constexpr uint8_t kLogTypePage = 0xA8;
+constexpr uint8_t kLogTypeSunPage = 0xA9;
 constexpr uint16_t kLogPageSize = ChipSatConstants::kFlashPageSize;
 constexpr uint8_t kLogPageSlots = kLogPageSize / kLogRecordSize;
 constexpr uint8_t kLogPageEntriesOffset = 7;

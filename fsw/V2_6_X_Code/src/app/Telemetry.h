@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <stddef.h>
+#include "../constants.h"
 #include "../devices/SensorData.h"
 
 namespace ChipSatTelemetry
@@ -32,8 +33,17 @@ constexpr uint8_t kAllSensorDataValidMask =
 struct __attribute__((packed)) TelemetryPacket
 {
   // GPS and environmental altitude: 16 bytes
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+  // The position as the ground packet has it, 1.2 m steps north and 1.8 m east at Ithaca, which
+  // leaves two bytes for the sun sensors. Signed, little endian
+  uint8_t latitude24[3];    // degrees x 2^23 / 90
+  uint8_t longitude24[3];   // degrees x 2^23 / 180
+  uint8_t sunTop2mV;        // photodiode voltage in 2 mV steps, 0-254. 255 is no reading
+  uint8_t sunBottom2mV;
+#else
   int32_t latitudeE7;
   int32_t longitudeE7;
+#endif
   int32_t gpsAltitudeMSLmm;
   int32_t environmentalAltitudeCm;
 
@@ -80,7 +90,8 @@ void encodePacket(
     bool allDataFresh,
     TelemetryPacket &destination);
 
-// Calculate the packet CRC. CRC-16-CCITT-FALSE: polynomial 0x1021, initial value 0xFFFF.
+// Calculate the packet CRC. CRC-16-CCITT-FALSE: polynomial 0x1021, initial value 0xFFFF unless given
+// (kSunPacketCrcInit).
 //
 // Defined here rather than in the .cpp, and constexpr, because the settings block needs its own CRC
 // computed while the image is being compiled - a block whose CRC were filled in afterwards would be
@@ -88,8 +99,8 @@ void encodePacket(
 // flash record and the settings block
 constexpr uint16_t calculateCRC16(
     const uint8_t *data,
-    size_t length) {
-  uint16_t crc = 0xFFFF;
+    size_t length,
+    uint16_t crc = ChipSatConstants::kPacketCrcInit) {
 
   for (size_t byteIndex = 0;
        byteIndex < length;

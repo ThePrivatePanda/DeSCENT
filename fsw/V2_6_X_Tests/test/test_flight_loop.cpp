@@ -321,7 +321,7 @@ void Gps::service()
   lastPvtMs_ = lastByteMs_ = second;
   data_.valid = fakeNow < world.noFixFromMs;
   data_.updatedMs = second;
-  data_.latitudeE7 = 370000000 + static_cast<int32_t>(second / 1000);
+  data_.latitudeE7 = 370000000 + static_cast<int32_t>(second / 1000) * 1000;   // 0.0001 deg, a 2.7.2 packet keeps them apart
   data_.horizontalAccuracyMm = world.fixHaccMm + (second / 1000 % 5) * 100;
   utcValid_ = fakeNow >= world.utcFromMs;
   utcUptimeMs_ = second;
@@ -1088,6 +1088,20 @@ static size_t occurrences(const std::string &in, const char *text)
   return n;
 }
 
+// A packet's position in degrees x 10^7. A 2.7.2 one comes back out of 24 bits to the fake's 0.0001 degree
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+static int32_t e7Of(const uint8_t *bits24, double rangeDegrees)
+{
+  const int32_t raw = static_cast<int32_t>(static_cast<uint32_t>(bits24[0] | bits24[1] << 8 | bits24[2] << 16) << 8) >> 8;
+  return static_cast<int32_t>(lround(raw * rangeDegrees * 1e4 / 8388608.0)) * 1000;
+}
+static int32_t latOf(const ChipSatTelemetry::TelemetryPacket &p) { return e7Of(p.latitude24, 90.0); }
+static int32_t lonOf(const ChipSatTelemetry::TelemetryPacket &p) { return e7Of(p.longitude24, 180.0); }
+#else
+static int32_t latOf(const ChipSatTelemetry::TelemetryPacket &p) { return p.latitudeE7; }
+static int32_t lonOf(const ChipSatTelemetry::TelemetryPacket &p) { return p.longitudeE7; }
+#endif
+
 // the packets that went out after ms
 static std::vector<ChipSatTelemetry::TelemetryPacket> sentAfter(uint32_t ms)
 {
@@ -1162,7 +1176,7 @@ static void testFixToHold()
   }
   runUntil(*board, good + wakeMs + 10000);
   const std::vector<ChipSatTelemetry::TelemetryPacket> sent = sentAfter(good);
-  check(!sent.empty() && sent[0].latitudeE7 == 370000000 + static_cast<int32_t>(bestSecond) &&
+  check(!sent.empty() && latOf(sent[0]) == 370000000 + static_cast<int32_t>(bestSecond) * 1000 &&
         !(sent[0].sensorValidity & ChipSatTelemetry::kGPSValidBit) &&
         systemDetail(kPhaseAsleep, kWhyGoodFix) == 5000 + (bestSecond % 5) * 100,
         "the best of the three is held, sent with the GPS bit clear, its hAcc in the asleep event");
@@ -1187,7 +1201,7 @@ static void testFixToHold()
   runUntil(*board, one + 320000 + wakeMs);
   const std::vector<ChipSatTelemetry::TelemetryPacket> oneSent = sentAfter(world.standbyMs);
   check(world.standbys == 1 && world.standbyMs >= one + 300000 && world.standbyMs < one + 301000 && !oneSent.empty() &&
-        oneSent[0].latitudeE7 == 370000000 + static_cast<int32_t>(one / 1000) &&
+        latOf(oneSent[0]) == 370000000 + static_cast<int32_t>(one / 1000) * 1000 &&
         systemDetail(kPhaseAsleep, kWhyGoodFix) == 5000 + (one / 1000 % 5) * 100,
         "parked 5 min after it, holding that one");
 
@@ -1198,7 +1212,7 @@ static void testFixToHold()
   const std::vector<ChipSatTelemetry::TelemetryPacket> none = sentAfter(world.standbyMs);
   bool zero = !none.empty();
   for (const ChipSatTelemetry::TelemetryPacket &p : none) {
-    zero = zero && p.latitudeE7 == 0 && p.longitudeE7 == 0 && p.gpsAltitudeMSLmm == 0 &&
+    zero = zero && latOf(p) == 0 && lonOf(p) == 0 && p.gpsAltitudeMSLmm == 0 &&
            !(p.sensorValidity & ChipSatTelemetry::kGPSValidBit);
   }
   check(world.standbys == 1 && world.standbyMs >= landed + 300000 && world.standbyMs < landed + 302000 &&
@@ -1251,7 +1265,7 @@ static void testPadLanding()
   const std::vector<ChipSatTelemetry::TelemetryPacket> sent = sentAfter(world.standbyMs);
   bool zero = !sent.empty();
   for (const ChipSatTelemetry::TelemetryPacket &p : sent) {
-    zero = zero && p.latitudeE7 == 0 && p.longitudeE7 == 0 && !(p.sensorValidity & ChipSatTelemetry::kGPSValidBit);
+    zero = zero && latOf(p) == 0 && lonOf(p) == 0 && !(p.sensorValidity & ChipSatTelemetry::kGPSValidBit);
   }
   check(world.standbys == 1 && world.standbyMs >= 479000 && world.standbyMs <= 483000 &&
         onChip(kSourcePhase, kPhaseAsleep, kPartGps, kWhyNoFix) && zero,
@@ -1363,7 +1377,7 @@ static void testAsleep()
         world.gpsTouchedAsleep == 0, "parked to a wake past the search: Health touched nothing, no pin reset, the GPS left alone in standby");
 
   const std::vector<ChipSatTelemetry::TelemetryPacket> sent = sentAfter(asleepMs);
-  const int32_t heldLat = sent.empty() ? 0 : sent[0].latitudeE7;
+  const int32_t heldLat = sent.empty() ? 0 : latOf(sent[0]);
   size_t freshAt = sent.size();
   bool held = sent.size() >= every;
   for (size_t i = 0; i < sent.size(); ++i) {
@@ -1371,10 +1385,10 @@ static void testAsleep()
     if (valid && freshAt == sent.size()) {
       freshAt = i;
     } else {
-      held = held && !valid && sent[i].latitudeE7 == (i < freshAt ? heldLat : sent[freshAt].latitudeE7);
+      held = held && !valid && latOf(sent[i]) == (i < freshAt ? heldLat : latOf(sent[freshAt]));
     }
   }
-  check(held && freshAt == every - 1u && sent[every - 1u].latitudeE7 > heldLat,
+  check(held && freshAt == every - 1u && latOf(sent[every - 1u]) > heldLat,
         "default search wake: the wakes before carry the held position, GPS bit clear, the search wake a fresh fix, GPS valid, held after it");
 
   uint32_t least = 0xFFFFFFFF, most = 0;
@@ -1459,11 +1473,11 @@ static void testAsleepGps()
   const std::vector<ChipSatTelemetry::TelemetryPacket> sent = sentAfter(noFixMs);
   const uint8_t bits = ChipSatTelemetry::kEnvironmentalValidBit | ChipSatTelemetry::kStateOfChargeValidBit |
                        ChipSatTelemetry::kQuaternionValidBit;
-  const int32_t heldLat = sent.empty() ? 0 : sent[0].latitudeE7;
-  bool held = sent.size() >= 10 && heldLat > 370000000 && heldLat <= 370000000 + static_cast<int32_t>(noFixMs / 1000);
+  const int32_t heldLat = sent.empty() ? 0 : latOf(sent[0]);
+  bool held = sent.size() >= 10 && heldLat > 370000000 && heldLat <= 370000000 + static_cast<int32_t>(noFixMs / 1000) * 1000;
   for (const ChipSatTelemetry::TelemetryPacket &p : sent) {
     held = held && (p.sensorValidity & bits) == bits && !(p.sensorValidity & ChipSatTelemetry::kGPSValidBit) &&
-           p.latitudeE7 == heldLat;
+           latOf(p) == heldLat;
   }
   check(held, "and every packet carries the held position, GPS invalid, barometer, gauge and IMU fresh");
 
@@ -1484,11 +1498,11 @@ static void testAsleepGps()
   for (size_t i = 0; i < after.size() && freshAt == after.size(); ++i) {
     freshAt = after[i].sensorValidity & ChipSatTelemetry::kGPSValidBit ? i : freshAt;
   }
-  const int32_t freshLat = freshAt < after.size() ? after[freshAt].latitudeE7 : 0;
-  bool replaced = freshAt < after.size() - 1 && freshLat > 370000000 + static_cast<int32_t>(backMs / 1000);
+  const int32_t freshLat = freshAt < after.size() ? latOf(after[freshAt]) : 0;
+  bool replaced = freshAt < after.size() - 1 && freshLat > 370000000 + static_cast<int32_t>(backMs / 1000) * 1000;
   for (size_t i = 0; i < after.size(); ++i) {
     replaced = replaced && (i == freshAt || !(after[i].sensorValidity & ChipSatTelemetry::kGPSValidBit)) &&
-               after[i].latitudeE7 == (i < freshAt ? heldLat : freshLat);
+               latOf(after[i]) == (i < freshAt ? heldLat : freshLat);
   }
   bool anchored = false;
   size_t heldRecords = 0, otherRecords = 0;
@@ -1498,7 +1512,7 @@ static void testAsleepGps()
     }
     anchored = anchored || (record.type == ChipSatApp::kLogTypeTime && record.uptimeMs >= backMs);
     if (record.type == ChipSatApp::kLogTypePacket) {
-      const bool heldRecord = record.uptimeMs < backMs && record.packet.latitudeE7 == heldLat &&
+      const bool heldRecord = record.uptimeMs < backMs && latOf(record.packet) == heldLat &&
                               !(record.packet.sensorValidity & ChipSatTelemetry::kGPSValidBit);
       heldRecords += heldRecord ? 1 : 0;
       otherRecords += record.uptimeMs >= backMs ? 1 : 0;
@@ -1797,7 +1811,7 @@ static void testMotionWake()
   runUntil(*board, world.standbyMs + wakeMs + 5000);
   const uint32_t heldHacc = systemDetail(kPhaseAsleep, kWhyGoodFix);
   const std::vector<ChipSatTelemetry::TelemetryPacket> before = sentAfter(world.standbyMs);
-  const int32_t heldLat = before.empty() ? 0 : before[0].latitudeE7;
+  const int32_t heldLat = before.empty() ? 0 : latOf(before[0]);
   const size_t capturedAt = captured.size();
   const int standbys = world.standbys;
   const uint32_t fallMs = fakeNow + 10000;
@@ -1820,7 +1834,7 @@ static void testMotionWake()
         parkedMs <= fallMs + ChipSatConfig::kWakeQuietMs + 1000 &&
         occurrences(captured.substr(capturedAt), " asleep fixes=0 ") == 1 && captured.find(" kept=1", capturedAt) != std::string::npos,
         "quiet after it: parked again right after the 30 s, no fix searched for");
-  check(heldLat != 0 && !after.empty() && after[0].latitudeE7 == heldLat && !(after[0].sensorValidity & ChipSatTelemetry::kGPSValidBit) &&
+  check(heldLat != 0 && !after.empty() && latOf(after[0]) == heldLat && !(after[0].sensorValidity & ChipSatTelemetry::kGPSValidBit) &&
         systemDetail(kPhaseAsleep, kWhyGoodFix) == heldHacc,
         "and still holding the fix from before, GPS bit clear, the asleep event saying goodfix with its hAcc");
 }

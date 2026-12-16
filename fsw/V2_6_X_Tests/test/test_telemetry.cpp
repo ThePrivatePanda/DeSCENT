@@ -1,6 +1,8 @@
-// Telemetry.cpp and RateGap.cpp on the laptop. Writes 20000 packets to the file you name, diff
-// that against test_v25_telemetry's to check the ground station can still decode us
-//   g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -I../V2_6_X_Code/src/app test/test_telemetry.cpp ../V2_6_X_Code/src/app/{Telemetry,RateGap}.cpp -o /tmp/enc && /tmp/enc /tmp/enc.txt
+// Telemetry.cpp and RateGap.cpp on the laptop. Writes 20000 packets to the file you name. Built for
+// 2.7.1, diff that against test_v25_telemetry's to check the ground station can still decode us; built
+// for 2.7.2 it checks the sun layout instead of the old vectors
+//   g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -I../V2_6_X_Code/src/app -DCHIPSAT_BOARD=1 test/test_telemetry.cpp ../V2_6_X_Code/src/app/{Telemetry,RateGap}.cpp -o /tmp/enc && /tmp/enc /tmp/enc.txt
+//   g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -I../V2_6_X_Code/src/app test/test_telemetry.cpp ../V2_6_X_Code/src/app/{Telemetry,RateGap}.cpp -o /tmp/enc272 && /tmp/enc272 /tmp/enc272.txt
 #include <stdint.h>
 #include <cstdio>
 #include <cstring>
@@ -46,6 +48,7 @@ static SensorData vectorInputs() {
   return d;
 }
 
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V271
 // A packet the board encoded, data/2026-09-09_arrival_firmware/20260909_195429_baseline_prior_fw.log lines 6-34
 // Inputs are the readable values the same firmware printed just before the hex dump.
 static const char *kTargetHex =
@@ -64,6 +67,7 @@ static SensorData targetInputs() {
   d.environmental.humidityPercent = 43.67f; d.environmental.altitudeM = 233.31f; d.environmental.valid = true;
   return d;
 }
+#endif
 
 // Golden corpus: fixed inputs including NaN, inf, saturation and half-way cases
 static uint64_t rng = 0x5EED5EED12345678ULL;
@@ -78,12 +82,48 @@ static float pick(float lo, float hi) {
 }
 static bool coin() { return next32() & 1; }
 
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+static double degreesOf(const uint8_t *b, double range) {
+  const int32_t raw = (int32_t)((uint32_t)(b[0] | b[1] << 8 | b[2] << 16) << 8) >> 8;
+  return raw * range / 8388608.0;
+}
+
+static void sunLayout() {
+  SensorData d = vectorInputs();
+  d.sun.topMv = 123; d.sun.bottomMv = 600; d.sun.valid = true;
+  TelemetryPacket p;
+  ChipSatTelemetry::encodePacket(d, 42, 9, true, p);
+  const uint8_t *b = reinterpret_cast<const uint8_t *>(&p);
+  printf("sun    : %s\n", hexOf(p).c_str());
+  check(fabs(degreesOf(b, 90.0) - 42.44335) <= 45.0 / 8388608.0 + 1e-12 &&
+        fabs(degreesOf(b + 3, 180.0) - -76.50188) <= 90.0 / 8388608.0 + 1e-12, "latitude and longitude back within half a step");
+  check(b[6] == 62 && b[7] == 254, "sun top 123 mV is 62, bottom 600 mV clamps to 254");
+  check(hexOf(p).substr(8 * 3, 45 * 3 - 1) == std::string(kVectorHex).substr(8 * 3, 45 * 3 - 1),
+        "bytes 8-52 the same as the old layout's report vector");
+  check(p.crc16 == ChipSatTelemetry::calculateCRC16(b, 53, ChipSatConstants::kSunPacketCrcInit) &&
+        p.crc16 != ChipSatTelemetry::calculateCRC16(b, 53) && ChipSatTelemetry::packetCRCIsValid(p),
+        "CRC from the sun init, and the old init fails it");
+  check(ChipSatTelemetry::calculateCRC16((const uint8_t *)"123456789", 9, ChipSatConstants::kSunPacketCrcInit) == 0xE5CC,
+        "CRC-16/SPI-FUJITSU catalogue check '123456789' = 0xE5CC");
+
+  d.sun.valid = false;
+  d.gps.latitudeE7 = 900000000; d.gps.longitudeE7 = -1800000000;
+  ChipSatTelemetry::encodePacket(d, 42, 9, true, p);
+  check(b[6] == 255 && b[7] == 255, "no reading is 255");
+  check(b[0] == 0xFF && b[1] == 0xFF && b[2] == 0x7F && b[3] == 0x01 && b[4] == 0x00 && b[5] == 0x80,
+        "90 N and 180 W clamp to +-(2^23 - 1)");
+}
+#endif
+
 int main(int argc, char **argv) {
   const char *vecPath = argc > 1 ? argv[1] : "vectors.txt";
   printf("sizeof(TelemetryPacket)=%zu offsetof(sensorValidity)=%zu offsetof(crc16)=%zu\n",
          sizeof(TelemetryPacket), offsetof(TelemetryPacket, sensorValidity), offsetof(TelemetryPacket, crc16));
 
   TelemetryPacket p;
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+  sunLayout();
+#else
   ChipSatTelemetry::encodePacket(vectorInputs(), 42, 9, true, p);
   printf("vector : %s\n", hexOf(p).c_str());
   check(hexOf(p) == kVectorHex, "report test vector: all 55 bytes identical");
@@ -95,6 +135,7 @@ int main(int argc, char **argv) {
   ChipSatTelemetry::encodePacket(targetInputs(), 4, 9, false, p);
   printf("target : %s\n", hexOf(p).c_str());
   check(hexOf(p) == kTargetHex, "on-target packet (baseline log line 34) reproduced byte-for-byte from its printed inputs");
+#endif
 
 
   struct { float soc; uint32_t ms; } iv[] = {

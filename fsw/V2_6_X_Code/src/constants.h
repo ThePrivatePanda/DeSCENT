@@ -31,6 +31,13 @@ constexpr uint32_t kImuIntPin = PB3;     // BNO085 H_INTN, a 10k pull-up
 #error "CHIPSAT_BOARD must be CHIPSAT_BOARD_V271 or CHIPSAT_BOARD_V272"
 #endif
 
+// The packet's CRC-16 starts at 0xFFFF (CRC-16/CCITT-FALSE). The 2.7.2 packet, the position in 24 bits
+// and the sun sensors in bytes 6-7, starts it at 0x1D0F instead (CRC-16/SPI-FUJITSU), and that is how
+// the ground tells the two 55 byte layouts apart. Over 53 bytes the two always differ by 0xE662, so no
+// packet passes both
+constexpr uint16_t kPacketCrcInit = 0xFFFF;
+constexpr uint16_t kSunPacketCrcInit = 0x1D0F;
+
 // failed probes in a row before the bench scan gives up
 constexpr uint8_t kI2cStuckTransfers = 3;
 

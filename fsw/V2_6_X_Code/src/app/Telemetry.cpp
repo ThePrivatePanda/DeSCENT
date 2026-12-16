@@ -83,6 +83,45 @@ static int32_t scaleToInt32(
   return static_cast<int32_t>(scaled);
 }
 
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+static constexpr uint16_t kCrcInit = ChipSatConstants::kSunPacketCrcInit;
+
+// degrees x 10^7 into signed 24 bits, full scale at rangeDegrees
+static void putPosition24(
+  int32_t e7,
+  double rangeDegrees,
+  uint8_t *out) {
+  double scaled = round(
+    static_cast<double>(e7) * 8388608.0 / (rangeDegrees * 1e7));
+
+  if (scaled > 8388607.0) {
+    scaled = 8388607.0;
+  }
+
+  if (scaled < -8388607.0) {
+    scaled = -8388607.0;
+  }
+
+  const uint32_t bits = static_cast<uint32_t>(static_cast<int32_t>(scaled));
+  out[0] = static_cast<uint8_t>(bits);
+  out[1] = static_cast<uint8_t>(bits >> 8);
+  out[2] = static_cast<uint8_t>(bits >> 16);
+}
+
+static uint8_t sunSteps(
+  bool valid,
+  uint16_t mv) {
+  if (!valid) {
+    return 255;
+  }
+
+  const uint16_t steps = static_cast<uint16_t>((mv + 1) / 2);
+  return static_cast<uint8_t>(steps > 254 ? 254 : steps);
+}
+#else
+static constexpr uint16_t kCrcInit = ChipSatConstants::kPacketCrcInit;
+#endif
+
 // ---------------------------------------------------------------------------
 // Encode readable sensor data into the compact packet
 // ---------------------------------------------------------------------------
@@ -96,12 +135,19 @@ void encodePacket(
   // Clear the entire packet first.
   packet = {};
 
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+  putPosition24(source.gps.latitudeE7, 90.0, packet.latitude24);
+  putPosition24(source.gps.longitudeE7, 180.0, packet.longitude24);
+  packet.sunTop2mV = sunSteps(source.sun.valid, source.sun.topMv);
+  packet.sunBottom2mV = sunSteps(source.sun.valid, source.sun.bottomMv);
+#else
   // GPS values are already supplied by the u-blox library in compact units.
   packet.latitudeE7 =
     source.gps.latitudeE7;
 
   packet.longitudeE7 =
     source.gps.longitudeE7;
+#endif
 
   packet.gpsAltitudeMSLmm =
     source.gps.altitudeMSLmm;
@@ -253,14 +299,16 @@ void encodePacket(
   // Calculate this last. It covers bytes 0 through 52.
   packet.crc16 = calculateCRC16(
     reinterpret_cast<const uint8_t *>(&packet),
-    offsetof(TelemetryPacket, crc16));
+    offsetof(TelemetryPacket, crc16),
+    kCrcInit);
 }
 
 bool packetCRCIsValid(
   const TelemetryPacket &packet) {
   uint16_t calculatedCRC = calculateCRC16(
     reinterpret_cast<const uint8_t *>(&packet),
-    offsetof(TelemetryPacket, crc16));
+    offsetof(TelemetryPacket, crc16),
+    kCrcInit);
 
   return calculatedCRC == packet.crc16;
 }

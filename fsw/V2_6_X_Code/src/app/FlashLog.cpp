@@ -23,8 +23,9 @@ struct PacketPiece
   uint8_t at;
   uint8_t size;
 };
-static constexpr PacketPiece kGroups[kLogPacketGroups][2] = {
-  {{offsetof(TelemetryPacket, latitudeE7), 12}, {0, 0}},
+using GroupTable = PacketPiece[kLogPacketGroups][2];
+static constexpr GroupTable kGroups = {
+  {{0, 12}, {0, 0}},   // latitude, longitude and GPS altitude
   {{offsetof(TelemetryPacket, environmentalAltitudeCm), 4}, {offsetof(TelemetryPacket, temperatureCentiC), 6}},
   {{offsetof(TelemetryPacket, accelerationCentiMps2), 6}, {0, 0}},
   {{offsetof(TelemetryPacket, gyroDeciDegPerSec), 6}, {0, 0}},
@@ -32,9 +33,30 @@ static constexpr PacketPiece kGroups[kLogPacketGroups][2] = {
   {{offsetof(TelemetryPacket, orientationQ15), 8}, {0, 0}},
   {{offsetof(TelemetryPacket, packetCounter), 5}, {0, 0}},
 };
-static_assert(12 + 10 + 6 + 6 + 6 + 8 + 5 == kLogPacketStored && offsetof(TelemetryPacket, crc16) == kLogPacketStored,
-              "the groups cover the packet up to its CRC");
+// A sun page's. The sun bytes (6-7) go with the acceleration, which changes on nearly every record
+// anyway, so they don't drag the position into every one
+static constexpr GroupTable kSunGroups = {
+  {{0, 6}, {offsetof(TelemetryPacket, gpsAltitudeMSLmm), 4}},
+  {{offsetof(TelemetryPacket, environmentalAltitudeCm), 4}, {offsetof(TelemetryPacket, temperatureCentiC), 6}},
+  {{offsetof(TelemetryPacket, accelerationCentiMps2), 6}, {6, 2}},
+  {{offsetof(TelemetryPacket, gyroDeciDegPerSec), 6}, {0, 0}},
+  {{offsetof(TelemetryPacket, magneticFieldDeciMicroTesla), 6}, {0, 0}},
+  {{offsetof(TelemetryPacket, orientationQ15), 8}, {0, 0}},
+  {{offsetof(TelemetryPacket, packetCounter), 5}, {0, 0}},
+};
+static_assert(12 + 10 + 6 + 6 + 6 + 8 + 5 == kLogPacketStored && 10 + 10 + 8 + 6 + 6 + 8 + 5 == kLogPacketStored &&
+              offsetof(TelemetryPacket, crc16) == kLogPacketStored, "the groups cover the packet up to its CRC");
 static constexpr uint8_t kAllGroups = (1U << kLogPacketGroups) - 1;
+
+static const GroupTable &groupsOf(uint8_t pageType)
+{
+  return pageType == kLogTypeSunPage ? kSunGroups : kGroups;
+}
+
+static bool isPage(const uint8_t *page)
+{
+  return page[0] == kLogTypePage || page[0] == kLogTypeSunPage;
+}
 
 static void put16(uint8_t *at, uint16_t v)
 {
@@ -119,12 +141,12 @@ bool recordErased(const uint8_t *bytes)
   return allFF(bytes, kLogRecordSize);
 }
 
-static uint8_t groupBytes(uint8_t head)
+static uint8_t groupBytes(const GroupTable &groups, uint8_t head)
 {
   uint8_t size = 0;
   for (uint8_t group = 0; group < kLogPacketGroups; ++group) {
     if ((head >> group) & 1) {
-      size = static_cast<uint8_t>(size + kGroups[group][0].size + kGroups[group][1].size);
+      size = static_cast<uint8_t>(size + groups[group][0].size + groups[group][1].size);
     }
   }
   return size;
@@ -146,19 +168,26 @@ bool LogPageWriter::add(const uint8_t *record)
   const uint8_t *payload = &record[kLogPacketOffset];
   uint8_t head = kLogEntryEvent;
   uint8_t size = kLogCrcOffset - kLogPacketOffset;
+  // the packet's own CRC says which layout it is
+  const uint8_t type = get16(&payload[kLogPacketStored]) == calculateCRC16(payload, kLogPacketStored, kSunPacketCrcInit)
+    ? kLogTypeSunPage : kLogTypePage;
+  const GroupTable &groups = groupsOf(type);
   if (record[0] == kLogTypeTime) {
     head = kLogEntryTime;
     size = kLogTimeBytes;
   } else if (record[0] == kLogTypePacket) {
+    if (packetIn_ && type != bytes_[0]) {
+      return false;
+    }
     head = 0;
     for (uint8_t group = 0; group < kLogPacketGroups; ++group) {
-      for (const PacketPiece &piece : kGroups[group]) {
+      for (const PacketPiece &piece : groups[group]) {
         if (!packetIn_ || memcmp(&payload[piece.at], &packet_[piece.at], piece.size) != 0) {
           head = static_cast<uint8_t>(head | 1U << group);
         }
       }
     }
-    size = groupBytes(head);
+    size = groupBytes(groups, head);
   }
   if (used_ + 2 + size > kLogPageCrcOffset) {
     return false;
@@ -171,7 +200,7 @@ bool LogPageWriter::add(const uint8_t *record)
     used_ = static_cast<uint8_t>(used_ + size);
   } else {
     for (uint8_t group = 0; group < kLogPacketGroups; ++group) {
-      for (const PacketPiece &piece : kGroups[group]) {
+      for (const PacketPiece &piece : groups[group]) {
         if ((head >> group) & 1) {
           memcpy(&bytes_[used_], &payload[piece.at], piece.size);
           used_ = static_cast<uint8_t>(used_ + piece.size);
@@ -180,6 +209,7 @@ bool LogPageWriter::add(const uint8_t *record)
     }
     memcpy(packet_, payload, kLogPacketStored);
     packetIn_ = true;
+    bytes_[0] = type;
   }
   lastMs_ = ms;
   ++entries_;
@@ -199,7 +229,7 @@ LogPageReader::LogPageReader(const uint8_t *page)
   : page_(page), at_(kLogPageEntriesOffset), ms_(get32(&page[kLogUptimeOffset]))
 {
   erased_ = allFF(page, kLogPageSize);
-  if (page[0] != kLogTypePage) {
+  if (!isPage(page)) {
     at_ = 0;
     LogRecord record;
     for (uint8_t slot = 0; slot < kLogPageSlots; ++slot) {
@@ -218,7 +248,7 @@ LogPageReader::LogPageReader(const uint8_t *page)
     } else if (head == kLogEntryEvent) {
       at = static_cast<uint16_t>(at + 2 + kLogCrcOffset - kLogPacketOffset);
     } else if (head < 0x80 && (packet || head == kAllGroups)) {
-      at = static_cast<uint16_t>(at + 2 + groupBytes(head));
+      at = static_cast<uint16_t>(at + 2 + groupBytes(groupsOf(page[0]), head));
       packet = true;
     } else {
       good = false;
@@ -232,7 +262,7 @@ LogPageReader::LogPageReader(const uint8_t *page)
 
 bool LogPageReader::next(uint8_t *record)
 {
-  if (page_[0] != kLogTypePage) {
+  if (!isPage(page_)) {
     LogRecord decoded;
     while (at_ < kLogPageSlots) {
       const uint8_t *bytes = &page_[at_++ * kLogRecordSize];
@@ -259,7 +289,7 @@ bool LogPageReader::next(uint8_t *record)
     at_ = static_cast<uint8_t>(at_ + size);
   } else {
     for (uint8_t group = 0; group < kLogPacketGroups; ++group) {
-      for (const PacketPiece &piece : kGroups[group]) {
+      for (const PacketPiece &piece : groupsOf(page_[0])[group]) {
         if ((head >> group) & 1) {
           memcpy(&packet_[piece.at], &page_[at_], piece.size);
           at_ = static_cast<uint8_t>(at_ + piece.size);
@@ -268,7 +298,8 @@ bool LogPageReader::next(uint8_t *record)
     }
     record[0] = kLogTypePacket;
     memcpy(&record[kLogPacketOffset], packet_, kLogPacketStored);
-    put16(&record[kLogPacketOffset + kLogPacketStored], calculateCRC16(packet_, kLogPacketStored));
+    put16(&record[kLogPacketOffset + kLogPacketStored],
+          calculateCRC16(packet_, kLogPacketStored, page_[0] == kLogTypeSunPage ? kSunPacketCrcInit : kPacketCrcInit));
   }
   put16(&record[kLogCrcOffset], calculateCRC16(record, kLogCrcOffset));
   return true;
