@@ -315,6 +315,15 @@ void System::releaseUnusedPins() const
 #endif
 }
 
+// The nominal rail and not VREFINT: the regulator's own tolerance goes straight into the reading, 5 mV
+// at 500 mV for a rail 1 % off. The core sets the ADC up and shuts it down around every read, so it
+// draws nothing in between
+uint16_t System::readMv(uint32_t pin) const
+{
+  analogReadResolution(12);
+  return static_cast<uint16_t>((analogRead(pin) * 3300UL + 2047) / 4095);
+}
+
 // The IWDG was never started in this image: started, it can't be stopped and would end the sleep
 void System::sleepForever() const
 {

@@ -49,6 +49,9 @@ add_compile_definitions(SERIAL_TX_BUFFER_SIZE=2048)
 # no core Serial (SerialLP1 on this variant): our ports are UartArduino.cpp's own, and nothing built
 # here names Serial. It would take that buffer too
 add_compile_definitions(HWSERIAL_NONE)
+# analogRead's sampling time. The sun sensors are 10k sources, and the core's 12.5 ADC cycles (1 us at
+# 12 MHz) leave the sampling capacitor little time to charge through them. 79.5 is 6.6 us
+add_compile_definitions(ADC_SAMPLINGTIME=ADC_SAMPLETIME_79CYCLES_5)
 
 # per-board settings from the build command, e.g. ./build.sh flash -DCHIPSAT_ID=12. Passed straight
 # through to the compiler; config.h guards every one of them with #ifndef

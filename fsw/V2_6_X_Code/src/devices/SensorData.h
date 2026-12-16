@@ -74,12 +74,22 @@ struct EnvironmentalData
   uint32_t updatedMs = 0;
 };
 
+// The sun sensors' photodiode voltages, 2.7.2 only
+struct SunData
+{
+  uint16_t topMv = 0;
+  uint16_t bottomMv = 0;
+
+  bool valid = false;
+};
+
 struct SensorData
 {
   IMUData imu;
   GPSData gps;
   StateOfChargeData stateOfCharge;
   EnvironmentalData environmental;
+  SunData sun;
 };
 
 } // namespace ChipSatSensors

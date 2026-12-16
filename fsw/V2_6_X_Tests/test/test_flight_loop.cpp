@@ -194,6 +194,7 @@ bool System::imuIntLow() const
   return world.intLow;
 }
 void System::releaseUnusedPins() const {}
+uint16_t System::readMv(uint32_t) const { return 0; }
 void System::sleepForever() const { abort(); }
 void System::startWatchdog(uint32_t) {}
 void System::feedWatchdog() const { fed(); }

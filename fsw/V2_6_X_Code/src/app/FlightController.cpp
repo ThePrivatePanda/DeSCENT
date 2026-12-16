@@ -1024,6 +1024,12 @@ void FlightController::buildPacket(ChipSatTelemetry::TelemetryPacket &into, bool
   data_.gps = asleep_ ? heldFix_ : gps_.data();
   data_.stateOfCharge = gauge_.data();
   data_.environmental = env_.data();
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+  // read for every record and packet, so the log shows the two sides taking turns on a spinning board
+  data_.sun.topMv = system_.readMv(kSunTopPin);
+  data_.sun.bottomMv = system_.readMv(kSunBottomPin);
+  data_.sun.valid = true;
+#endif
 
   clearStaleImuReports(data_.imu, now, imuMaxAgeMs());
   if (now - data_.environmental.updatedMs > kEnvMaxAgeMs) {
@@ -1403,6 +1409,10 @@ void FlightController::logReads(const CycleReads &reads) const
     line.field("rh", data_.environmental.humidityPercent, 2);
     line.field("altm", data_.environmental.altitudeM, 2);
     line.field("upd", data_.environmental.updatedMs);
+    if (data_.sun.valid) {
+      line.field("suntopmv", static_cast<unsigned int>(data_.sun.topMv));
+      line.field("sunbotmv", static_cast<unsigned int>(data_.sun.bottomMv));
+    }
   }
 }
 

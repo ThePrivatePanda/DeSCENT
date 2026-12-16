@@ -64,6 +64,9 @@ public:
   // 2.7.2: the sun sensors' pins to analog, the lowest power a pin has. Nothing on 2.7.1
   void releaseUnusedPins() const;
 
+  // The pin's voltage off the 12 bit ADC, in mV of the nominal 3.3 V rail
+  uint16_t readMv(uint32_t pin) const;
+
   // Stop1 with every wake source off, for the BENCH_SLEEP image. Only a reset ends it
   [[noreturn]] void sleepForever() const;
 
