@@ -45,6 +45,7 @@
 #dash .ucard .u3 .low { color: var(--color-accent-700); }
 #dash .ucard .u3 .rxn { margin-left: auto; font-size: 12.5px; color: var(--color-text-70); }
 #dash .ucard .u4 { margin-top: 7px; }
+#dash .ucard .u4 .sun { margin-left: 10px; font-size: 13px; vertical-align: middle; }
 
 /* ---------- receivers ---------- */
 #dash #rxpanel { padding: 16px 22px 14px; }

@@ -2,10 +2,17 @@
 // scaling and the same f64 arithmetic, so a packet decoded here and one decoded in the
 // page give the same numbers. Nothing here judges whether a value makes sense.
 // Bytes 0-52 are data, 53-54 the CRC-16/CCITT-FALSE of bytes 0-52, little-endian.
+//
+// A 2.7.2 board sends the same 55 bytes with bytes 0-7 laid out another way: latitude and
+// longitude in 24 bits (degrees x 2^23 / 90 and / 180, signed, little-endian), then the top and
+// bottom sun sensors in 2 mV steps, 255 for no reading. Its CRC starts from SUN_CRC_INIT instead of
+// 0xFFFF, and that is the only way to tell the two apart: the old start is tried first. Over 53
+// bytes the two CRCs always differ by 0xE662, so no packet passes both.
 #![allow(dead_code)]   // the server starts using it in the next part of the 1.4 split
 
 pub const PACKET_LENGTH: usize = 55;
 pub const DATA_LENGTH: usize = 53;
+pub const SUN_CRC_INIT: u16 = 0x1D0F;   // CRC-16/SPI-FUJITSU's, kSunPacketCrcInit in the flight repo's constants.h
 
 #[derive(Clone, Copy)]
 enum Ty {
@@ -89,6 +96,7 @@ pub struct Decoded {
     pub values: [f64; 24],   // in FIELDS order
     pub valid: [bool; 8],    // in VALIDITY_KEYS order
     pub saturated: bool,
+    pub sun_mv: Option<[Option<f64>; 2]>,   // top and bottom, a 2.7.2 packet only. None inside for no reading
 }
 
 impl Decoded {
@@ -119,14 +127,24 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
         values[i] = raw / fl.scale;
     }
     let crc_received = u16::from_le_bytes([bytes[DATA_LENGTH], bytes[DATA_LENGTH + 1]]);
-    let crc_calculated = crate::dump::crc16(&bytes[..DATA_LENGTH]);
+    let mut crc_calculated = crate::dump::crc16(&bytes[..DATA_LENGTH]);
+    let mut sun_mv = None;
+    let sun_crc = crate::dump::crc16_from(SUN_CRC_INIT, &bytes[..DATA_LENGTH]);
+    if crc_calculated != crc_received && sun_crc == crc_received {
+        crc_calculated = sun_crc;
+        let i24 = |o: usize| (i32::from_le_bytes([0, bytes[o], bytes[o + 1], bytes[o + 2]]) >> 8) as f64;
+        values[0] = i24(0) * 90.0 / 8388608.0;
+        values[1] = i24(3) * 180.0 / 8388608.0;
+        let mv = |b: u8| if b == 255 { None } else { Some(b as f64 * 2.0) };
+        sun_mv = Some([mv(bytes[6]), mv(bytes[7])]);
+    }
     let mask = values[VALIDITY] as u32;
     let mut valid = [false; 8];
     for (bit, v) in valid.iter_mut().enumerate() {
         *v = (mask >> bit) & 1 == 1;
     }
     let saturated = valid[0] && values[4..7].iter().any(|v| v.abs() >= ACCEL_SATURATION_MPS2);
-    Ok(Decoded { crc_ok: crc_received == crc_calculated, crc_received, crc_calculated, values, valid, saturated })
+    Ok(Decoded { crc_ok: crc_received == crc_calculated, crc_received, crc_calculated, values, valid, saturated, sun_mv })
 }
 
 // Math.round: halves go up, toward +infinity, not away from zero
@@ -226,7 +244,12 @@ pub fn to_json(r: &Result<Decoded, String>) -> String {
         Ok(d) => d,
         Err(e) => return format!("{{\"ok\":false,\"error\":\"{}\"}}", crate::json::esc(e)),
     };
-    let values: Vec<String> = FIELDS.iter().zip(d.values.iter()).map(|(fl, v)| format!("\"{}\":{}", fl.key, js_num(*v))).collect();
+    let mut values: Vec<String> = FIELDS.iter().zip(d.values.iter()).map(|(fl, v)| format!("\"{}\":{}", fl.key, js_num(*v))).collect();
+    if let Some([top, bottom]) = d.sun_mv {
+        let mv = |v: Option<f64>| v.map_or(String::from("null"), js_num);
+        values.push(format!("\"sunTopMv\":{}", mv(top)));
+        values.push(format!("\"sunBottomMv\":{}", mv(bottom)));
+    }
     let valid: Vec<String> = VALIDITY_KEYS.iter().zip(d.valid.iter()).map(|(k, v)| format!("\"{}\":{}", k, v)).collect();
     format!(
         "{{\"ok\":true,\"crcOk\":{},\"crcReceived\":{},\"crcCalculated\":{},\"values\":{{{}}},\"valid\":{{{}}},\"saturated\":{}}}",
@@ -269,6 +292,30 @@ mod tests {
         assert!(decode(&b).unwrap().crc_ok);
         b[10] ^= 1;
         assert!(!decode(&b).unwrap().crc_ok);
+    }
+
+    // What the flight repo's encoder makes of the report vector's inputs on a 2.7.2 board, with the sun
+    // top at 123 mV and the bottom at 600 (test_telemetry.cpp, built without -DCHIPSAT_BOARD=1)
+    const SUN: &str = "27 5D 3C 42 99 C9 3E FE 90 D0 03 00 B4 5F 00 00 7B 00 38 FE D4 03 0A 00 EC FF 1E 00 FA 00 83 FF F4 01 00 00 00 00 00 00 FF 7F 29 09 94 27 C6 11 2A 00 09 96 FF 57 A7";
+
+    #[test]
+    fn a_2_7_2_packet_decodes_by_its_crc_with_the_sun_in_mv() {
+        let d = packet(SUN);
+        assert!(d.crc_ok);
+        assert!((d.values[0] - 42.44335).abs() <= 45.0 / 8388608.0 && (d.values[1] + 76.50188).abs() <= 90.0 / 8388608.0, "{:?}", &d.values[..2]);
+        assert_eq!(d.sun_mv, Some([Some(124.0), Some(508.0)]));
+        assert!(to_json(&Ok(d.clone())).contains(r#""validity":255,"sunTopMv":124,"sunBottomMv":508}"#), "{}", to_json(&Ok(d)));
+
+        let mut b = hex_to_bytes(SUN).unwrap();
+        b[7] = 255;
+        let crc = crate::dump::crc16_from(SUN_CRC_INIT, &b[..DATA_LENGTH]);
+        b[DATA_LENGTH..].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(decode(&b).unwrap().sun_mv, Some([Some(124.0), None]));
+        assert!(to_json(&decode(&b)).contains(r#""sunBottomMv":null"#));
+
+        b[10] ^= 1;
+        let bad = decode(&b).unwrap();
+        assert!(!bad.crc_ok && bad.sun_mv.is_none(), "a bad CRC reads as the old layout, as before");
     }
 
     #[test]

@@ -56,6 +56,13 @@ test('a unit card has the words of the frame and no missed count', () => {
   assert.equal(count(html, /NOT valid/g), 2, '0x6F clears two bits');
 });
 
+test('a 2.7.2 board shows its sun sensors on its card, an older one nothing', () => {
+  const card = (latest) => text(V.unitCardHtml(fleetFrom([rx('A', 1), unit({ staleAfterMs: 5000 }, latest)]).units.get(9), 'OK', 100, 1,
+    { runs: 1, staleMs: 5000, cfg: { lowBatteryPct: 20, weakRssiDbm: -115 } }));
+  assert.match(card({ sunTopMv: 124, sunBottomMv: null }), /Sun 124 \/ — mV/);
+  assert.doesNotMatch(card({}), /Sun/);
+});
+
 test('a unit says the spreading factor its last packet came in on', () => {
   const on = (...sf) => fleetFrom([rx('A', 1), rx('B', 1), unit({ staleAfterMs: 5000,
     receptions: sf.map((n, i) => ({ rx: 'AB'[i], rssi: -80, snr: 10, sf: n })) })]).units.get(9);

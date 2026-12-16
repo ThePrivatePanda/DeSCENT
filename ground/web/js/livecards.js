@@ -59,6 +59,11 @@
     const batt = d.valid.soc ? d.values.battery : null;
     const low = batt !== null && batt < cfg.lowBatteryPct;
     const weak = Number.isFinite(u.bestRssi) && u.bestRssi < cfg.weakRssiDbm;
+    // only a 2.7.2 board's packet carries the sun sensors
+    const sun = 'sunTopMv' in d.values
+      ? '<span class="sun" title="Sun sensors, photodiode voltage: top / bottom">Sun <b>' + num(d.values.sunTopMv, 0) + '</b> / <b>' +
+        num(d.values.sunBottomMv, 0) + '</b> mV</span>'
+      : '';
     return '<div class="ucard' + (o.sel ? ' card sel' : '') + '" tabindex="0" data-keep="card-' + u.csid + '">' +
       '<div class="u1"><span class="csid"><small>CSID</small>' + u.csid + '</span>' + stateMark(state) +
         '<button class="runs-pill" data-runs="' + u.csid + '" data-keep="runs-' + u.csid + '" title="A run ends when the board restarts and its counter starts again. Opens the Runs tab">' +
@@ -71,7 +76,7 @@
         (sf ? '<span title="Last packet came in on this"><b>' + sf + '</b></span><i>·</i>' : '') +
         '<span><b>' + num(u.packets, 0) + '</b> pkts</span>' +
         '<span class="rxn"' + (o.heardBy ? ' title="' + esc(o.heardBy) + '"' : '') + '>' + u.receptions.length + ' of ' + rxTotal + ' rx</span></div>' +
-      '<div class="u4">' + bitsHtml(d.values.validity) + '</div>' +
+      '<div class="u4">' + bitsHtml(d.values.validity) + sun + '</div>' +
     '</div>';
   }
 

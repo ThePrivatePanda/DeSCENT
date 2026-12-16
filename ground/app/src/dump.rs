@@ -37,6 +37,8 @@
 // with only the groups the head's bits name, the rest as in the page's packet before. Each entry is
 // rebuilt into the slot it was made from and read like one, so the log is the same as from slots.
 // The found line then also says how many slots it printed, records counting a page's entries.
+// A page of 2.7.2 packets has type 0xA9: its packets' groups are cut apart differently (SUN_GROUPS)
+// and their own CRC starts from decode::SUN_CRC_INIT, which is what tells the two layouts apart.
 //
 // Since 2026-10-22 the log is a ring, so on a full chip the newest records can be at a lower
 // address than the oldest. Sectors are sorted by the boot and ms of their first good record,
@@ -63,14 +65,16 @@ const SLOT_PACKET: u8 = 0xA5;
 const SLOT_TIME: u8 = 0xA6;
 const SLOT_EVENT: u8 = 0xA7;
 const PAGE_TYPE: u8 = 0xA8;
+const SUN_PAGE_TYPE: u8 = 0xA9;
 const PAGE_SLOTS: u64 = 4;
 const PAGE_CRC_AT: usize = 254;
 const ENTRY_TIME: u8 = 0x80;
 const ENTRY_EVENT: u8 = 0x81;
 const PACKET_STORED: usize = 53;   // a packet less its CRC
 // Packet bytes of each group of a packet entry, in the order of the head's bits, from the flight
-// repo's FlashLog.cpp kGroups
+// repo's FlashLog.cpp kGroups and kSunGroups
 const GROUPS: [&[(usize, usize)]; 7] = [&[(0, 12)], &[(12, 4), (42, 6)], &[(16, 6)], &[(22, 6)], &[(28, 6)], &[(34, 8)], &[(48, 5)]];
+const SUN_GROUPS: [&[(usize, usize)]; 7] = [&[(0, 6), (8, 4)], &[(12, 4), (42, 6)], &[(16, 6), (6, 2)], &[(22, 6)], &[(28, 6)], &[(34, 8)], &[(48, 5)]];
 // byte 7 of an event slot, from FlashLog.h
 const EVENT_BOOT: u8 = 1;
 const EVENT_LOCK: u8 = 2;
@@ -317,7 +321,12 @@ fn hex_line(line: &str) -> Option<String> {
 // CRC-16/CCITT-FALSE, the same as calculateCRC16 in the flight repo's Telemetry.cpp:
 // starts at 0xFFFF, polynomial 0x1021, high bit first, nothing done to the result.
 pub fn crc16(bytes: &[u8]) -> u16 {
-    let mut crc: u16 = 0xFFFF;
+    crc16_from(0xFFFF, bytes)
+}
+
+// The same from another starting value, as the 2.7.2 packet's
+pub fn crc16_from(init: u16, bytes: &[u8]) -> u16 {
+    let mut crc = init;
     for b in bytes {
         crc ^= (*b as u16) << 8;
         for _ in 0..8 {
@@ -422,9 +431,10 @@ fn slot(b: &[u8; SLOT_BYTES]) -> Option<Slot> {
 // A page's entries rebuilt into the slots they were made from, as LogPageReader in FlashLog.cpp
 // does. None when it fails its CRC, or holds an entry this build does not know.
 fn page_slots(b: &[u8]) -> Option<Vec<[u8; SLOT_BYTES]>> {
-    if b.len() != PAGE_SLOTS as usize * SLOT_BYTES || b[0] != PAGE_TYPE || u16::from_le_bytes([b[PAGE_CRC_AT], b[PAGE_CRC_AT + 1]]) != crc16(&b[..PAGE_CRC_AT]) {
+    if b.len() != PAGE_SLOTS as usize * SLOT_BYTES || !matches!(b[0], PAGE_TYPE | SUN_PAGE_TYPE) || u16::from_le_bytes([b[PAGE_CRC_AT], b[PAGE_CRC_AT + 1]]) != crc16(&b[..PAGE_CRC_AT]) {
         return None;
     }
+    let (groups, init) = if b[0] == SUN_PAGE_TYPE { (&SUN_GROUPS, crate::decode::SUN_CRC_INIT) } else { (&GROUPS, 0xFFFF) };
     let mut out = Vec::new();
     let mut ms = u32::from_le_bytes([b[3], b[4], b[5], b[6]]);
     let mut packet: Option<[u8; PACKET_STORED]> = None;
@@ -450,7 +460,7 @@ fn page_slots(b: &[u8]) -> Option<Vec<[u8; SLOT_BYTES]>> {
                     None if h == 0x7F => [0; PACKET_STORED],
                     None => return None,
                 };
-                for (bit, pieces) in GROUPS.iter().enumerate() {
+                for (bit, pieces) in groups.iter().enumerate() {
                     if h & 1 << bit == 0 {
                         continue;
                     }
@@ -462,7 +472,7 @@ fn page_slots(b: &[u8]) -> Option<Vec<[u8; SLOT_BYTES]>> {
                 packet = Some(p);
                 s[0] = SLOT_PACKET;
                 s[7..7 + PACKET_STORED].copy_from_slice(&p);
-                s[7 + PACKET_STORED..SLOT_CRC_AT].copy_from_slice(&crc16(&p).to_le_bytes());
+                s[7 + PACKET_STORED..SLOT_CRC_AT].copy_from_slice(&crc16_from(init, &p).to_le_bytes());
             }
             _ => return None,
         }
@@ -533,7 +543,7 @@ impl LineJudge {
         let mut out = vec![LineKind::BadCrc; held];
         self.page.clear();
         match raw {
-            Some((n, b)) if n % PAGE_SLOTS == 0 && b[0] == PAGE_TYPE => {
+            Some((n, b)) if n % PAGE_SLOTS == 0 && matches!(b[0], PAGE_TYPE | SUN_PAGE_TYPE) => {
                 self.first = n;
                 self.page.extend_from_slice(&b);
             }
@@ -599,7 +609,7 @@ impl Printing {
         if self.kept.contains(&n) {
             return;   // a second line for an index already read: the first one passed
         }
-        if n % PAGE_SLOTS == 0 && b[0] == PAGE_TYPE {
+        if n % PAGE_SLOTS == 0 && matches!(b[0], PAGE_TYPE | SUN_PAGE_TYPE) {
             self.page = Some((n, addr, b.to_vec()));
         } else if let Some(s) = slot(&b) {
             self.kept.insert(n);
@@ -2196,7 +2206,10 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
         let (mut last_ms, mut packet) = (0u32, None::<Vec<u8>>);
         for s in slots {
             let ms = u32::from_le_bytes([s[3], s[4], s[5], s[6]]);
-            if !page.is_empty() && (s[1..3] != page[1..3] || ms.wrapping_sub(last_ms) > 255) {
+            // the packet's own CRC says which layout it is, and a page holds one
+            let sun = u16::from_le_bytes([s[7 + PACKET_STORED], s[8 + PACKET_STORED]]) == crc16_from(crate::decode::SUN_CRC_INIT, &s[7..7 + PACKET_STORED]);
+            let page_type = if sun { SUN_PAGE_TYPE } else { PAGE_TYPE };
+            if !page.is_empty() && (s[1..3] != page[1..3] || ms.wrapping_sub(last_ms) > 255 || (s[0] == SLOT_PACKET && packet.is_some() && page[0] != page_type)) {
                 finish(&mut page, &mut pages);
             }
             loop {
@@ -2218,7 +2231,7 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
                     }
                     _ => {
                         let p = &s[7..7 + PACKET_STORED];
-                        for (bit, pieces) in GROUPS.iter().enumerate() {
+                        for (bit, pieces) in (if sun { &SUN_GROUPS } else { &GROUPS }).iter().enumerate() {
                             if packet.as_ref().is_none_or(|was| pieces.iter().any(|(at, size)| was[*at..at + size] != p[*at..at + size])) {
                                 entry[0] |= 1 << bit;
                                 for (at, size) in pieces.iter() {
@@ -2235,6 +2248,7 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
                 page.extend_from_slice(&entry);
                 if s[0] == SLOT_PACKET {
                     packet = Some(s[7..7 + PACKET_STORED].to_vec());
+                    page[0] = page_type;
                 }
                 last_ms = ms;
                 break;
@@ -2294,6 +2308,34 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
         let kinds: Vec<LineKind> = as_pages.lines().flat_map(|l| judge.judge(l)).collect();
         assert_eq!(kinds.iter().filter(|k| **k == LineKind::Good).count(), lines.len());
         assert!(!kinds.iter().any(|k| matches!(k, LineKind::BadCrc | LineKind::Garbled)));
+    }
+
+    #[test]
+    fn a_page_of_2_7_2_packets_reads_back_with_their_own_crc() {
+        let slots: Vec<[u8; SLOT_BYTES]> = flight(4, 1000)
+            .iter()
+            .map(|s| {
+                if s[0] != SLOT_PACKET {
+                    return *s;
+                }
+                let mut p = s[7..7 + PACKET_STORED].to_vec();
+                let crc = crc16_from(crate::decode::SUN_CRC_INIT, &p);
+                p.extend_from_slice(&crc.to_le_bytes());
+                slot(SLOT_PACKET, 4, u32::from_le_bytes([s[3], s[4], s[5], s[6]]), &p)
+            })
+            .collect();
+        let pages = pages_of(&slots);
+        // the anchor, earlier than the packet before it, is a page of its own and keeps the old type
+        assert!(pages.iter().all(|p| p[0] == SUN_PAGE_TYPE || page_slots(p).unwrap().iter().all(|s| s[0] != SLOT_PACKET)));
+        let lines = page_lines(0, &pages);
+        let d = parse(&(lines.concat() + &found_in(slots.len(), lines.len(), 0, 1, 1)));
+        let sent: Vec<String> = slots.iter().filter(|s| s[0] == SLOT_PACKET).map(|s| hex_of(&s[7..7 + PACKET_BYTES])).collect();
+        assert_eq!(d.records.iter().map(|r| r.hex.clone()).collect::<Vec<_>>(), sent);
+        assert_eq!((d.failed, d.missing), (0, 0));
+        for r in &d.records {
+            let p = crate::decode::decode(&crate::decode::hex_to_bytes(&r.hex).unwrap()).unwrap();
+            assert!(p.crc_ok && p.sun_mv.is_some(), "{}", r.hex);
+        }
     }
 
     #[test]
