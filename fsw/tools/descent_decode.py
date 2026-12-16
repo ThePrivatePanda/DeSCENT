@@ -25,6 +25,14 @@ Packet layout (little-endian, packed, 55 bytes, no header):
     52     validity byte         uint8    bit flags
     53-54  CRC-16/CCITT-FALSE    uint16   over bytes 0-52
 
+A 2.7.2 board lays out bytes 0-7 another way and starts its CRC from 0x1D0F
+(CRC-16/SPI-FUJITSU) instead, which is how the two are told apart:
+
+    0-2    latitude              int24    x 90 / 2^23 deg
+    3-5    longitude             int24    x 180 / 2^23 deg
+    6      sun top               uint8    x 2 mV, 255 no reading
+    7      sun bottom            uint8    x 2 mV, 255 no reading
+
 Usage:
     descent_decode.py --hex "5C 57 4C 19 ..."
     descent_decode.py capture.txt [--csv]
@@ -65,12 +73,14 @@ SELFTEST_HEX = (
 )
 
 
-def crc16_ccitt_false(data):
+SUN_CRC_INIT = 0x1D0F
+
+
+def crc16_ccitt_false(data, crc=0xFFFF):
     """CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflection, xorout 0.
 
     Bit-for-bit the same algorithm as ChipSatTelemetry::calculateCRC16.
     """
-    crc = 0xFFFF
     for byte in data:
         crc ^= byte << 8
         for _ in range(8):
@@ -102,6 +112,8 @@ def decode_packet(b):
      counter, csid, soc_x2, validity, crc_rx) = f
 
     crc_calc = crc16_ccitt_false(b[:CRC_LEN])
+    sun_crc = crc16_ccitt_false(b[:CRC_LEN], SUN_CRC_INIT)
+    sun = crc_calc != crc_rx and sun_crc == crc_rx
 
     out = {
         "lat_deg": lat_e7 / 1e7,
@@ -141,6 +153,13 @@ def decode_packet(b):
             "crc16": crc_rx,
         },
     }
+    if sun:
+        out["crc_calc"] = sun_crc
+        out["crc_ok"] = True
+        out["lat_deg"] = int.from_bytes(b[0:3], "little", signed=True) * 90 / 2**23
+        out["lon_deg"] = int.from_bytes(b[3:6], "little", signed=True) * 180 / 2**23
+        out["sun_top_mv"] = None if b[6] == 255 else b[6] * 2
+        out["sun_bottom_mv"] = None if b[7] == 255 else b[7] * 2
     for name, bit in VALIDITY_FLAGS.items():
         out[name] = bool(validity & (1 << bit))
     return out
@@ -330,6 +349,10 @@ def format_packet_detail(p):
         "  Pressure: %.1f hPa" % p["pressure_hpa"],
         "  Humidity: %.2f %%RH" % p["humidity_pct"],
         "Cell state of charge: %.1f %%" % p["soc_pct"],
+    ]
+    if "sun_top_mv" in p:
+        lines.append("Sun sensors (mV): top %s  bottom %s" % (p["sun_top_mv"], p["sun_bottom_mv"]))
+    lines += [
         "Sensor validity: 0x%02X" % v,
         "  Linear acceleration valid: %s" % ("YES" if p["valid_linacc"] else "NO"),
         "  Gyroscope valid: %s" % ("YES" if p["valid_gyro"] else "NO"),

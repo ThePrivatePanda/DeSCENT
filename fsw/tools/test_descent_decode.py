@@ -96,6 +96,18 @@ class TestDecodePacket(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "55"):
                     dd.decode_packet(bytes(n))
 
+    def test_2_7_2_packet(self):
+        # test_telemetry.cpp's 2.7.2 build: the report vector's inputs, sun top 123 mV, bottom 600
+        p = dd.decode_packet(bytes.fromhex(
+            "275D3C4299C93EFE90D00300B45F00007B0038FED4030A00ECFF1E00FA0083FF"
+            "F401000000000000FF7F29099427C6112A000996FF57A7"))
+        self.assertTrue(p["crc_ok"])
+        self.assertAlmostEqual(p["lat_deg"], 42.44335, delta=45 / 2**23)
+        self.assertAlmostEqual(p["lon_deg"], -76.50188, delta=90 / 2**23)
+        self.assertEqual((p["sun_top_mv"], p["sun_bottom_mv"]), (124, 508))
+        self.assertEqual(p["counter"], 42)
+        self.assertNotIn("sun_top_mv", dd.decode_packet(VECTOR))
+
     def test_corrupted_crc(self):
         bad = bytearray(VECTOR)
         bad[53] ^= 0x01
