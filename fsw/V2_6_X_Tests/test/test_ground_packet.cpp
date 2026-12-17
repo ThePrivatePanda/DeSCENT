@@ -165,7 +165,7 @@ int main() {
     const uint32_t want = kSun ? e.code : 15;
     sun = sun && (statusOf(p) >> 6 & 0xF) == want && (statusOf(p) >> 10 & 0xF) == want;
   }
-  check(sun, kSun ? "sun edges: x1.5 from 2 mV, 389 mV still 13 (from 389.25), 390 is 14"
+  check(sun, kSun ? "sun edges: x1.5 from 2 mV, 389 mV still 13 (from 389.24), 390 is 14"
                   : "sun on 2.7.1: 15 whatever the reading");
 
   printf("%s: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);

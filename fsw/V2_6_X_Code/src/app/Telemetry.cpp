@@ -304,7 +304,7 @@ void encodePacket(
 }
 
 #if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
-// x1.5 a step from 2 mV: 0 under 2, k from 2 x 1.5^(k-1), 14 from 389.25. All of these are exact in a float
+// x1.5 a step from 2 mV: 0 under 2, k from 2 x 1.5^(k-1), 14 from 389.24. All of these are exact in a float
 static uint8_t sunCode(uint16_t mv)
 {
   uint8_t code = 0;
