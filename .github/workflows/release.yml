@@ -46,10 +46,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # Alpine, so musl links both programs fully statically and they run on any distribution
+      # Alpine, so musl links both programs fully statically and they run on any distribution. Pulled from
+      # Google's Docker Hub mirror: Docker Hub refused GitHub's runners anonymously for ground-v1.7.4
       - name: SDR programs
         run: >-
-          docker run --rm -v "$PWD:/w" -w /w alpine:3.20 sh -c
+          docker run --rm -v "$PWD:/w" -w /w mirror.gcr.io/library/alpine:3.20 sh -c
           "apk add -q build-base curl git linux-headers patch file &&
           ground/sdr/build-tools.sh sdr-linux descent-sdr-sources.tar.gz &&
           chown -R $(id -u):$(id -g) sdr-linux descent-sdr-sources.tar.gz"
