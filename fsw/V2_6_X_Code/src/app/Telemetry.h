@@ -120,6 +120,40 @@ constexpr uint16_t calculateCRC16(
   return crc;
 }
 
+// The ground packet: 12 bytes a parked wake sends in copies instead of the 55-byte packet when built
+// with CHIPSAT_PARKED_BURST (config.h). Board ID, 24-bit latitude and longitude as above, 24 status bits
+// (charge 6, sun top 4, sun bottom 4, fix age 4, fix accuracy 3, copy 3, from bit 0 up), temperature,
+// CRC-8. Layout agreed 2026-12-16
+constexpr size_t kGroundPacketBytes = 12;
+
+// Copy 0. The fix age only counts with a position: latitude and longitude both 0 is none. Sun codes on
+// 2.7.2 only, 15 (no reading) on 2.7.1
+void encodeGroundPacket(
+    const ChipSatSensors::SensorData &source,
+    uint8_t chipsatID,
+    uint32_t fixAgeMs,
+    uint8_t (&destination)[kGroundPacketBytes]);
+
+// Numbers a copy and puts its CRC right; bytes 1-10 otherwise stay as encoded, so the ground can merge
+// the copies of one wake
+void setGroundPacketCopy(
+    uint8_t (&packet)[kGroundPacketBytes],
+    uint8_t copy);
+
+// CRC-8/SMBUS: polynomial 0x07, initial value 0, no reflection, no final XOR. "123456789" gives 0xF4
+constexpr uint8_t calculateCRC8(
+    const uint8_t *data,
+    size_t length) {
+  uint8_t crc = 0;
+  for (size_t byteIndex = 0; byteIndex < length; byteIndex++) {
+    crc ^= data[byteIndex];
+    for (uint8_t bit = 0; bit < 8; bit++) {
+      crc = static_cast<uint8_t>(crc & 0x80 ? (crc << 1) ^ 0x07 : crc << 1);
+    }
+  }
+  return crc;
+}
+
 // Verify a received packet.
 bool packetCRCIsValid(
     const TelemetryPacket &packet);

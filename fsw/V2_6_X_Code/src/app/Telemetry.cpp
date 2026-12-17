@@ -83,9 +83,6 @@ static int32_t scaleToInt32(
   return static_cast<int32_t>(scaled);
 }
 
-#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
-static constexpr uint16_t kCrcInit = ChipSatConstants::kSunPacketCrcInit;
-
 // degrees x 10^7 into signed 24 bits, full scale at rangeDegrees
 static void putPosition24(
   int32_t e7,
@@ -107,6 +104,9 @@ static void putPosition24(
   out[1] = static_cast<uint8_t>(bits >> 8);
   out[2] = static_cast<uint8_t>(bits >> 16);
 }
+
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+static constexpr uint16_t kCrcInit = ChipSatConstants::kSunPacketCrcInit;
 
 static uint8_t sunSteps(
   bool valid,
@@ -301,6 +301,82 @@ void encodePacket(
     reinterpret_cast<const uint8_t *>(&packet),
     offsetof(TelemetryPacket, crc16),
     kCrcInit);
+}
+
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+// x1.5 a step from 2 mV: 0 under 2, k from 2 x 1.5^(k-1), 14 from 389.25. All of these are exact in a float
+static uint8_t sunCode(uint16_t mv)
+{
+  uint8_t code = 0;
+  for (float from = 2.0f; code < 14 && mv >= from; from *= 1.5f) {
+    ++code;
+  }
+  return code;
+}
+#endif
+
+// 0 under a minute, k from 2^(k-1) minutes, 14 from 8192
+static uint8_t fixAgeCode(uint32_t ageMs)
+{
+  uint32_t minutes = ageMs / 60000;
+  uint8_t code = 0;
+  while (minutes != 0 && code < 14) {
+    minutes >>= 1;
+    ++code;
+  }
+  return code;
+}
+
+static uint8_t fixAccuracyCode(uint32_t haccMm)
+{
+  constexpr uint32_t kFromMm[7] = {2000, 4000, 6000, 10000, 15000, 20000, 30000};
+  uint8_t code = 0;
+  while (code < 7 && haccMm >= kFromMm[code]) {
+    ++code;
+  }
+  return code;
+}
+
+void encodeGroundPacket(
+  const ChipSatSensors::SensorData &source,
+  uint8_t chipsatID,
+  uint32_t fixAgeMs,
+  uint8_t (&packet)[kGroundPacketBytes]) {
+  packet[0] = chipsatID;
+  putPosition24(source.gps.latitudeE7, 90.0, &packet[1]);
+  putPosition24(source.gps.longitudeE7, 180.0, &packet[4]);
+
+  const bool position = source.gps.latitudeE7 != 0 || source.gps.longitudeE7 != 0;
+  const uint32_t charge = source.stateOfCharge.valid
+    ? static_cast<uint32_t>(lroundf(constrain(source.stateOfCharge.cellPercentage, 0.0f, 100.0f) * 62.0f / 100.0f))
+    : 63;
+#if CHIPSAT_BOARD == CHIPSAT_BOARD_V272
+  const uint32_t sunTop = source.sun.valid ? sunCode(source.sun.topMv) : 15;
+  const uint32_t sunBottom = source.sun.valid ? sunCode(source.sun.bottomMv) : 15;
+#else
+  const uint32_t sunTop = 15;
+  const uint32_t sunBottom = 15;
+#endif
+  const uint32_t status = charge | sunTop << 6 | sunBottom << 10 |
+                          static_cast<uint32_t>(position ? fixAgeCode(fixAgeMs) : 15) << 14 |
+                          static_cast<uint32_t>(fixAccuracyCode(source.gps.horizontalAccuracyMm)) << 18;
+  packet[7] = static_cast<uint8_t>(status);
+  packet[8] = static_cast<uint8_t>(status >> 8);
+  packet[9] = static_cast<uint8_t>(status >> 16);
+
+  packet[10] = 255;
+  if (source.environmental.valid && isfinite(source.environmental.temperatureC)) {
+    const long halves = lroundf((source.environmental.temperatureC + 40.0f) * 2.0f);
+    packet[10] = static_cast<uint8_t>(halves < 0 ? 0 : halves > 254 ? 254 : halves);
+  }
+  setGroundPacketCopy(packet, 0);
+}
+
+void setGroundPacketCopy(
+  uint8_t (&packet)[kGroundPacketBytes],
+  uint8_t copy) {
+  packet[9] = static_cast<uint8_t>((packet[9] & 0x1F) | (copy & 0x07) << 5);
+  packet[11] = calculateCRC8(packet, kGroundPacketBytes - 1);
 }
 
 bool packetCRCIsValid(
