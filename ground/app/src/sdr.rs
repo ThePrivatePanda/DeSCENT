@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 
 include!(concat!(env!("OUT_DIR"), "/sdr_bundle.rs"));
 
-const SFS: [u32; 3] = [10, 11, 12];
+// SF7 for a parked board's ground packet copies (fsw CHIPSAT_PARKED_BURST), the rest for flight
+const SFS: [u32; 4] = [7, 10, 11, 12];
 const CHANNEL_HZ: u32 = 915_000_000;
 const RATE: f64 = 1_000_000.0;
 const CHUNK: usize = 1 << 18;   // bytes of u8 IQ, 131 ms
@@ -398,8 +399,9 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
         Input::File(_) => "auto",
     };
     let header = format!(
-        "#DG,RX,v1,id={},f=915.0,bw=125.0,cr=7,sync=0x12,pre=8,kind=sdr,sfs=10+11+12,gain={},fw={}",
+        "#DG,RX,v1,id={},f=915.0,bw=125.0,cr=7,sync=0x12,pre=8,kind=sdr,sfs={},gain={},fw={}",
         id,
+        SFS.map(|sf| sf.to_string()).join("+"),
         gain,
         env!("CARGO_PKG_VERSION")
     );
