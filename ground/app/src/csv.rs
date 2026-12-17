@@ -1,7 +1,12 @@
 // A log as a table, as web/js/exportcsv.js writes it: one row per packet that passes its
 // CRC, a packet two receivers heard being two rows. Same columns and the same digits, so
 // a sheet made from either lines up.
-use crate::decode::js_num;
+//
+// A parked board's ground packet copies (decode::Ground) get rows too, with columns of their own
+// after freq_err. A 55-byte packet's row stops at freq_err as it always has, so a sheet made before
+// lines up with one made now; a ground row leaves counter to cell_pct empty.
+use crate::decode::{fix_acc_m, fix_age_min, ground_key, js_num, sun_mv, Ground};
+use crate::fleet::GROUND_BURST_MS;
 use crate::lines::{js_number, parse_line, Info, Kind};
 
 // The fields after csid, counter and validity, which lead the row: key, column name, and
@@ -32,10 +37,19 @@ const FIELDS: [(&str, &str, usize, usize); 21] = [
 // Which validity bit each of FIELDS needs, in the same order (packet.js groups)
 const GROUP_BIT: [usize; 21] = [4, 4, 4, 6, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 6, 6, 6, 5];
 
+// Each code as sent and the range it stands for; copies_heard is how many copies of the row's burst
+// the whole log holds, as the Live page merges them (fleet::GROUND_BURST_MS)
+const GROUND_COLUMNS: [&str; 18] = [
+    "ground_lat", "ground_lon", "charge_pct", "sun_top_code", "sun_top_mv_from", "sun_top_mv_to", "sun_bottom_code",
+    "sun_bottom_mv_from", "sun_bottom_mv_to", "fix_age_code", "fix_age_min_from", "fix_age_min_to", "fix_acc_code",
+    "fix_acc_m_from", "fix_acc_m_to", "ground_temp_c", "copy", "copies_heard",
+];
+
 pub fn columns() -> String {
     let mut c = vec!["time_ms", "time_utc", "source", "boot", "uptime_ms", "csid", "counter", "validity"];
     c.extend(FIELDS.iter().map(|f| f.1));
     c.extend(["rssi", "snr", "freq_err"]);
+    c.extend(GROUND_COLUMNS);
     c.join(",")
 }
 
@@ -99,6 +113,38 @@ fn utc(t: f64) -> String {
     }
 }
 
+// The ground columns but copies_heard, which needs the whole log
+fn ground_cells(g: &Ground) -> Vec<String> {
+    let range = |r: Option<(f64, Option<f64>)>| match r {
+        Some((from, to)) => [plain(from), to.map(plain).unwrap_or_default()],
+        None => [String::new(), String::new()],
+    };
+    let (lat, lon) = if g.position() { (fixed(g.lat, 7), fixed(g.lon, 7)) } else { (String::new(), String::new()) };
+    let [top_from, top_to] = range(sun_mv(g.sun_top));
+    let [bottom_from, bottom_to] = range(sun_mv(g.sun_bottom));
+    let [age_from, age_to] = range(fix_age_min(g.fix_age));
+    let [acc_from, acc_to] = range(Some(fix_acc_m(g.fix_acc)));
+    vec![
+        lat,
+        lon,
+        g.charge_pct().map(|p| fixed(p, 1)).unwrap_or_default(),
+        g.sun_top.to_string(),
+        top_from,
+        top_to,
+        g.sun_bottom.to_string(),
+        bottom_from,
+        bottom_to,
+        g.fix_age.to_string(),
+        age_from,
+        age_to,
+        g.fix_acc.to_string(),
+        acc_from,
+        acc_to,
+        g.temp_c().map(plain).unwrap_or_default(),
+        g.copy.to_string(),
+    ]
+}
+
 fn get<'a>(info: &'a Info, key: &str) -> Option<&'a str> {
     info.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
 }
@@ -111,8 +157,10 @@ struct From {
 
 // events: (t ms, receiver, line text), in the order a replay reads them
 pub fn to_csv<'a>(events: impl Iterator<Item = (f64, &'a str, &'a str)>) -> String {
-    let mut out = columns();
-    out.push('\n');
+    // rows in order, a ground row with its burst's index into bursts
+    let mut rows: Vec<(String, Option<usize>)> = Vec::new();
+    // (csid, bytes 1-10 less the copy, first t, copies heard as bits)
+    let mut bursts: Vec<(u8, [u8; 10], f64, u8)> = Vec::new();
     let mut from: Vec<(String, From)> = Vec::new();
     for (t, rx, text) in events {
         let ev = parse_line(text);
@@ -136,7 +184,8 @@ pub fn to_csv<'a>(events: impl Iterator<Item = (f64, &'a str, &'a str)>) -> Stri
                 from[i].1.boot = get(info, "n").map(String::from);
                 continue;
             }
-            Kind::Packet { decoded: Ok(d), rssi, snr, freq_err, more, .. } if d.crc_ok => (d, *rssi, *snr, *freq_err, more),
+            Kind::Packet { decoded: Ok(d), rssi, snr, freq_err, more, .. } if d.crc_ok => (Some(d), *rssi, *snr, *freq_err, more),
+            Kind::Ground { rssi, snr, freq_err, more, .. } => (None, *rssi, *snr, *freq_err, more),
             _ => continue,
         };
         let empty = From::default();
@@ -157,18 +206,46 @@ pub fn to_csv<'a>(events: impl Iterator<Item = (f64, &'a str, &'a str)>) -> Stri
             quoted(rx),
             f.boot.as_deref().map(quoted).unwrap_or_default(),
             plain(uptime),
-            plain(d.values[21]),
-            plain(d.values[20]),
-            format!("{:02X}", d.values[23] as u32),
         ];
-        // a reading the board marked invalid is left out, so nobody plots it
-        for (k, (_, _, at, decimals)) in FIELDS.iter().enumerate() {
-            row.push(if d.valid[GROUP_BIT[k]] { fixed(d.values[*at], *decimals) } else { String::new() });
-        }
+        let Kind::Ground { bytes, ground: g, .. } = &ev.kind else {
+            let d = d.unwrap();
+            row.push(plain(d.values[21]));
+            row.push(plain(d.values[20]));
+            row.push(format!("{:02X}", d.values[23] as u32));
+            // a reading the board marked invalid is left out, so nobody plots it
+            for (k, (_, _, at, decimals)) in FIELDS.iter().enumerate() {
+                row.push(if d.valid[GROUP_BIT[k]] { fixed(d.values[*at], *decimals) } else { String::new() });
+            }
+            row.push(plain(rssi));
+            row.push(plain(snr));
+            row.push(plain(freq_err));
+            rows.push((row.join(","), None));
+            continue;
+        };
+        row.push(g.csid.to_string());
+        row.extend(std::iter::repeat(String::new()).take(2 + FIELDS.len()));
         row.push(plain(rssi));
         row.push(plain(snr));
         row.push(plain(freq_err));
-        out.push_str(&row.join(","));
+        row.extend(ground_cells(g));
+        let key = ground_key(bytes);
+        let b = match bursts.iter().rposition(|b| b.0 == g.csid && b.1 == key && t - b.2 <= GROUND_BURST_MS) {
+            Some(b) => b,
+            None => {
+                bursts.push((g.csid, key, t, 0));
+                bursts.len() - 1
+            }
+        };
+        bursts[b].3 |= 1 << g.copy;
+        rows.push((row.join(","), Some(b)));
+    }
+    let mut out = columns();
+    out.push('\n');
+    for (row, burst) in rows {
+        out.push_str(&row);
+        if let Some(b) = burst {
+            out.push_str(&format!(",{}", bursts[b].3.count_ones()));
+        }
         out.push('\n');
     }
     out
@@ -191,11 +268,40 @@ mod tests {
     }
 
     #[test]
-    fn the_columns_are_exportcsv_js_columns() {
+    fn the_columns_are_exportcsv_js_columns_then_the_ground_packets() {
         assert_eq!(
             columns(),
-            "time_ms,time_utc,source,boot,uptime_ms,csid,counter,validity,lat,lon,gps_alt_m,baro_alt_m,ax,ay,az,gx,gy,gz,mx,my,mz,qi,qj,qk,qr,temp_c,pressure_hpa,humidity,cell_pct,rssi,snr,freq_err"
+            concat!(
+                "time_ms,time_utc,source,boot,uptime_ms,csid,counter,validity,lat,lon,gps_alt_m,baro_alt_m,ax,ay,az,gx,gy,gz,mx,my,mz,qi,qj,qk,qr,temp_c,pressure_hpa,humidity,cell_pct,rssi,snr,freq_err,",
+                "ground_lat,ground_lon,charge_pct,sun_top_code,sun_top_mv_from,sun_top_mv_to,sun_bottom_code,sun_bottom_mv_from,sun_bottom_mv_to,",
+                "fix_age_code,fix_age_min_from,fix_age_min_to,fix_acc_code,fix_acc_m_from,fix_acc_m_to,ground_temp_c,copy,copies_heard"
+            )
         );
+    }
+
+    // Two copies of one burst, one heard twice, then a flight packet: the ground rows carry the
+    // codes, their ranges and the burst's 2 copies; the flight row is the 32 cells it always was
+    #[test]
+    fn ground_packets_have_rows_and_columns_of_their_own() {
+        let copy = |n: u8| {
+            let mut b = crate::decode::hex_to_bytes("15275D3C4299C9F2B8087B77").unwrap();
+            b[9] = b[9] & 0x1F | n << 5;
+            b[11] = crate::decode::crc8(&b[..11]);
+            format!("PKT,12,{},-101.0,7.25,-310,sf=7", crate::decode::bytes_to_hex(&b))
+        };
+        let flight = crate::stream::test_packet(9, 4, false);
+        let lines = [(1000.0, "rx1", copy(0)), (1010.0, "rx2", copy(0)), (6000.0, "rx1", copy(3)), (7000.0, "rx1", flight)];
+        let csv = to_csv(lines.iter().map(|(t, rx, text)| (*t, *rx, text.as_str())));
+        let rows: Vec<&str> = csv.lines().collect();
+        assert!(rows[0].ends_with(",rssi,snr,freq_err,ground_lat,ground_lon,charge_pct,sun_top_code,sun_top_mv_from,sun_top_mv_to,sun_bottom_code,sun_bottom_mv_from,sun_bottom_mv_to,fix_age_code,fix_age_min_from,fix_age_min_to,fix_acc_code,fix_acc_m_from,fix_acc_m_to,ground_temp_c,copy,copies_heard"));
+        assert_eq!(
+            rows[1],
+            format!("1000,1970-01-01T00:00:01.000Z,rx1,,,21{},-101,7.25,-310,42.4433506,-76.5018797,80.6,3,4.5,6.75,14,389.239013671875,,2,2,4,2,4,6,21.5,0,2", ",".repeat(23))
+        );
+        assert!(rows[2].starts_with("1010,") && rows[2].ends_with(",21.5,0,2"));
+        assert!(rows[3].ends_with(",21.5,3,2"));
+        assert_eq!(rows[4].split(',').count(), 32);
+        assert!(rows[4].starts_with("7000,1970-01-01T00:00:07.000Z,rx1,,,9,4,7F,"), "{}", rows[4]);
     }
 
     #[test]

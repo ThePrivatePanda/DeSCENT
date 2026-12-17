@@ -329,3 +329,15 @@ test('the flight picker offers each boot with a track, whole and by air spell, t
   assert.match(AN.pullHtml(pull, { item: ITEM, report: null, open: new Set(), now: NOW }), /an-flightslot/);
   assert.doesNotMatch(AN.pullHtml(PULL, { item: ITEM, report: null, open: new Set(), now: NOW }), /an-flightslot/, 'no track, no flight view');
 });
+
+// A log with a parked board's ground packet copies gets their column; one without keeps its table
+test('a session log counts ground packet copies in a column of their own, only when it has any', () => {
+  const board = (csid, packets, groundCopies) => ({ csid, packets, groundCopies, runs: 1, missed: 0, restarts: 0, fromChip: false,
+    firstT: 0, lastT: 1000, longestQuietMs: 0, rssi: [-101, -98], snr: [7, 7.5], receivers: [], clear: {} });
+  const log = (boards) => ({ firstT: 0, lastT: 1000, dated: false, lines: 3, bytes: 300, badCrc: 0, badLength: 0, unreadLines: 0,
+    boards, receivers: [], consoles: [] });
+  const html = (boards) => text(AN.logHtml(log(boards), { item: { file: '1800-ground.log' }, now: NOW }));
+  assert.match(html([board(21, 0, 2), board(9, 40, 0)]), /CSID Packets Ground copies Missed .* 21 0 2 0 .* 9 40 0 0 /);
+  assert.doesNotMatch(html([board(9, 40, 0)]), /Ground copies/);
+  assert.doesNotMatch(html([board(21, 0, 2)]), /wrong length/);
+});

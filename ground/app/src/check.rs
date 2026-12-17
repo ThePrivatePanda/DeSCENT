@@ -1884,6 +1884,7 @@ struct BoardHeard {
     snr: Option<(f64, f64)>,
     heard: Vec<Heard>,
     clear: [u64; SENSORS],
+    ground: u64,   // ground packet copies (decode::Ground), each once however many receivers heard it
 }
 
 impl BoardHeard {
@@ -2019,6 +2020,9 @@ impl LogCheck {
             for h in &b.heard {
                 out.push_str(&format!("    {}: {} packets, RSSI {}, SNR {}\n", h.rx, h.packets, range_words(&h.rssi, "dBm"), range_words(&h.snr, "dB")));
             }
+            if b.ground > 0 {
+                out.push_str(&format!("    parked: {} ground packet {}, not in its packets\n", b.ground, if b.ground == 1 { "copy" } else { "copies" }));
+            }
             let words = b.sensor_words();
             if !words.is_empty() {
                 out.push_str(&format!("    flags clear, packets out of {}: {}\n", b.packets, words));
@@ -2068,9 +2072,10 @@ impl LogCheck {
                     .collect();
                 let clear: Vec<String> = (0..SENSORS).map(|i| format!("\"{}\":{}", VALIDITY_KEYS[i], b.clear[i])).collect();
                 format!(
-                    "{{\"csid\":{},\"packets\":{},\"runs\":{},\"missed\":{},\"restarts\":{},\"fromChip\":{},\"firstT\":{},\"lastT\":{},\"longestQuietMs\":{},\"rssi\":{},\"snr\":{},\"receivers\":[{}],\"clear\":{{{}}}}}",
+                    "{{\"csid\":{},\"packets\":{},\"groundCopies\":{},\"runs\":{},\"missed\":{},\"restarts\":{},\"fromChip\":{},\"firstT\":{},\"lastT\":{},\"longestQuietMs\":{},\"rssi\":{},\"snr\":{},\"receivers\":[{}],\"clear\":{{{}}}}}",
                     b.csid,
                     b.packets,
+                    b.ground,
                     b.runs,
                     b.missed,
                     b.restarts,
@@ -2185,12 +2190,21 @@ fn check_log(name: &str, file: &str, text: &str, bytes: usize) -> LogCheck {
         }
         fleet.ingest(&ev, &l.rx, l.t);
         let error = matches!(ev.kind, Kind::RxError { .. });
-        if error || matches!(ev.kind, Kind::Packet { decoded: Ok(_), .. }) {
+        if error || matches!(ev.kind, Kind::Packet { decoded: Ok(_), .. } | Kind::Ground { .. }) {
             let header = || fleet.receivers(l.t).iter().find(|r| r.key == l.rx).and_then(|r| r.sf());
             if let Some(sf) = line_sf(&ev).or_else(header) {
                 let n = rx.by_sf.entry(sf as u8).or_default();
                 if error { n.1 += 1 } else { n.0 += 1 }
             }
+        }
+        if let Kind::Ground { ground, rssi, snr, .. } = &ev.kind {
+            let b = boards.entry(ground.csid).or_insert_with(|| BoardHeard { csid: ground.csid, first_t: l.t, last_t: l.t, ..BoardHeard::default() });
+            b.longest_quiet_ms = b.longest_quiet_ms.max((l.t - b.last_t).max(0.0) as u64);
+            b.last_t = b.last_t.max(l.t);
+            widen(&mut b.rssi, *rssi);
+            widen(&mut b.snr, *snr);
+            b.ground += u64::from(fleet.last_result == "ground");
+            continue;
         }
         let Kind::Packet { decoded: Ok(d), rssi, snr, .. } = &ev.kind else { continue };
         if !d.crc_ok {
@@ -2897,6 +2911,34 @@ I BOOT 0 c0: start test=flashdump\r\n";
         let mut out = String::new();
         l.text(&mut out);
         assert!(out.contains("console: none in this log"), "{}", out);
+    }
+
+    // A parked board's ground packet copies are neither bad nor flight packets: counted on their own
+    // per board, once however many receivers heard each, and by their SF for the receiver
+    #[test]
+    fn ground_packets_are_counted_apart() {
+        let copy = |n: u8| {
+            let mut b = decode::hex_to_bytes("15275D3C4299C9F2B8087B77").unwrap();
+            b[9] = b[9] & 0x1F | n << 5;
+            b[11] = decode::crc8(&b[..11]);
+            format!("PKT,12,{},-101.0,7.25,-310,sf=7", decode::bytes_to_hex(&b))
+        };
+        let text = [
+            String::from("# descent-ground log v1 started 2026-11-12T18:00:00.000Z\n"),
+            log_line(1000, "cmd:1", &copy(0)),
+            log_line(1010, "rx1", &copy(0)),
+            log_line(6000, "cmd:1", &copy(1)),
+            log_line(9000, "cmd:1", "PKT,12,15275D3C4299C9F2B8087B78,-101.0,7.25,-310,sf=7"),
+        ]
+        .concat();
+        let l = check_log("1800-ground.log", "x", &text, text.len());
+        let b = &l.boards[0];
+        assert_eq!((b.csid, b.packets, b.ground, l.bad_length, l.bad_crc), (21, 0, 2, 1, 0));
+        assert_eq!(l.receivers.iter().find(|r| r.key == "cmd:1").unwrap().by_sf, BTreeMap::from([(7, (2, 0))]));
+        let mut out = String::new();
+        l.text(&mut out);
+        assert!(out.contains("    parked: 2 ground packet copies, not in its packets\n"), "{}", out);
+        assert!(l.json().contains(r#""csid":21,"packets":0,"groundCopies":2,"#), "{}", l.json());
     }
 
     #[test]

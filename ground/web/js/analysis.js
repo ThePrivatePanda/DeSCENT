@@ -523,9 +523,12 @@
       ? (check.dated ? D.dayTime(new Date(check.firstT), o.now) + ' to ' + D.dayTime(new Date(check.lastT), o.now) : secs(check.lastT - check.firstT) + ' of lines')
       : 'no lines in this log';
     const range = (r, unit) => (r ? r[0] + ' to ' + r[1] + ' ' + unit : '—');
+    // a parked board's ground packet copies (fsw CHIPSAT_PARKED_BURST), only for a log that has any
+    const ground = check.boards.some((b) => b.groundCopies > 0);
     const boards = check.boards.map((b) => {
       const clear = Object.keys(b.clear).filter((k) => b.clear[k] > 0).map((k) => k + ' ' + fmt.format(b.clear[k])).join(', ');
-      return '<tr><td><b>' + b.csid + '</b></td><td class="r">' + fmt.format(b.packets) + '</td><td class="r">' + (b.fromChip ? '—' : fmt.format(b.missed)) +
+      return '<tr><td><b>' + b.csid + '</b></td><td class="r">' + fmt.format(b.packets) + '</td>' +
+        (ground ? '<td class="r">' + fmt.format(b.groundCopies || 0) + '</td>' : '') + '<td class="r">' + (b.fromChip ? '—' : fmt.format(b.missed)) +
         '</td><td class="r">' + fmt.format(b.restarts) + '</td><td>' + esc(range(b.rssi, 'dBm')) + '</td><td>' + esc(range(b.snr, 'dB')) +
         '</td><td>' + esc(secs(b.longestQuietMs)) + '</td><td class="wrap">' + (clear ? esc(clear) : '<span class="note">none</span>') + '</td></tr>';
     });
@@ -547,7 +550,7 @@
       (check.badCrc || check.badLength ? '<p class="line">' + fmt.format(check.badCrc) + ' failed the CRC, ' + fmt.format(check.badLength) + ' of the wrong length.</p>' : '') +
       (check.unreadLines ? '<p class="note">' + plural(check.unreadLines, 'line') + ' not read.</p>' : '') + '</div>' +
       '<div class="pane"><h3>Boards heard<span class="note">missed and restarts as the packet counter says</span></h3>' +
-        (boards.length ? table(['CSID', { t: 'Packets', r: true }, { t: 'Missed', r: true }, { t: 'Restarts', r: true }, 'RSSI', 'SNR', 'Longest quiet', 'Flags clear, packets'], boards)
+        (boards.length ? table(['CSID', { t: 'Packets', r: true }].concat(ground ? [{ t: 'Ground copies', r: true }] : []).concat([{ t: 'Missed', r: true }, { t: 'Restarts', r: true }, 'RSSI', 'SNR', 'Longest quiet', 'Flags clear, packets']), boards)
           : '<p class="empty">No board heard in this log.</p>') + '</div>' +
       '<div class="pane"><h3>Receivers</h3>' +
         (receivers.length ? table(['Receiver', 'SF', { t: 'Packets', r: true }, { t: 'Bad CRC', r: true }, { t: 'Radio errors', r: true }, { t: 'Restart lines', r: true }, 'Longest quiet'], receivers)
