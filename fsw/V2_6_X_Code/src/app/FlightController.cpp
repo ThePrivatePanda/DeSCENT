@@ -40,6 +40,14 @@ static ChipSatSensors::Vector3f upOf(const ChipSatSensors::Quaternionf &q)
   return {2.0f * (q.i * q.k - q.real * q.j), 2.0f * (q.j * q.k + q.real * q.i), 1.0f - 2.0f * (q.i * q.i + q.j * q.j)};
 }
 
+static uint32_t xorshift(uint32_t &state)
+{
+  state ^= state << 13;
+  state ^= state >> 17;
+  state ^= state << 5;
+  return state;
+}
+
 FlightController::FlightController(ChipSatPlatform::System &system,
                                    ChipSatPlatform::I2cBus &i2c,
                                    ChipSatPlatform::Uart &console,
@@ -257,7 +265,7 @@ void FlightController::sendStatusPacket()
   sentCounter_ = packetCounter_;
   packetCounter_++;
   LOG_PACKET(reinterpret_cast<const uint8_t *>(&packet_), sizeof(packet_));
-  transmit();
+  transmit(reinterpret_cast<const uint8_t *>(&packet_), sizeof(packet_));
 }
 
 // A slow sensor start after a reboot mid-flight shouldn't leave the air quiet. Not in Low or Critical,
@@ -471,9 +479,24 @@ void FlightController::restUntilDue()
   if (wakeOnMotion()) {
     return;
   }
+#if CHIPSAT_PARKED_BURST
+  const uint32_t now = system_.nowMs();
+  if (copiesLeft_ > 0 && static_cast<int32_t>(now - copyDueMs_) >= 0) {
+    sendCopy();
+    return;
+  }
+#endif
   if (kDeepSleepWhenLanded) {
     console_.flush();
+#if CHIPSAT_PARKED_BURST
+    uint32_t forMs = previousReadMs_ + txIntervalMs_ - system_.nowMs();
+    if (copiesLeft_ > 0 && copyDueMs_ - now < forMs) {
+      forMs = copyDueMs_ - now;
+    }
+    imuIntFell_ = system_.sleepFor(forMs).imuInt || imuIntFell_;
+#else
     imuIntFell_ = system_.sleepFor(previousReadMs_ + txIntervalMs_ - system_.nowMs()).imuInt || imuIntFell_;
+#endif
   } else {
     system_.idleUntilTick();
   }
@@ -967,6 +990,9 @@ void FlightController::goAsleep(uint32_t nowMs)
 void FlightController::wakeUp(uint8_t part, uint8_t why, uint32_t detail)
 {
   asleep_ = false;
+#if CHIPSAT_PARKED_BURST
+  copiesLeft_ = 0;
+#endif
   system_.watchImuInt(false);
   if (imu_.sleeping()) {
     imu_.wake();
@@ -1183,15 +1209,20 @@ void FlightController::runCycle()
     line.field("drop", flashLog_.dropped());
   }
 
-  transmit();
+#if CHIPSAT_PARKED_BURST
+  if (asleep_) {
+    startBurst();
+  } else {
+    transmit(reinterpret_cast<const uint8_t *>(&packet_), sizeof(packet_));
+  }
+#else
+  transmit(reinterpret_cast<const uint8_t *>(&packet_), sizeof(packet_));
+#endif
 
   txIntervalMs_ = phaseTxIntervalMs();
   updateLogGaps();
   if (asleep_) {
-    jitter_ ^= jitter_ << 13;
-    jitter_ ^= jitter_ >> 17;
-    jitter_ ^= jitter_ << 5;
-    txIntervalMs_ = parkedWakeMs() + jitter_ % (2 * kLandedJitterMs + 1) - kLandedJitterMs;
+    txIntervalMs_ = parkedWakeMs() + xorshift(jitter_) % (2 * kLandedJitterMs + 1) - kLandedJitterMs;
   }
 
   previousReadMs_ = system_.nowMs();
@@ -1212,7 +1243,7 @@ void FlightController::runCycle()
 
 // Every packet, the boot packet included, goes through sendHow here: one it holds back is logged as
 // built and never sent
-void FlightController::transmit()
+void FlightController::transmit(const uint8_t *data, size_t length)
 {
   const Send how = sendHow();
   if (how == Send::LogOnly) {
@@ -1251,19 +1282,19 @@ void FlightController::transmit()
   transmitting_ = true;
   txBeganMs_ = startMs;
   led_.transmitStarted();
-  Status status = radio_.startTransmit(reinterpret_cast<const uint8_t *>(&packet_), sizeof(packet_));
+  Status status = radio_.startTransmit(data, length);
   if (status != Status::Ok && !freshSetup) {
     // a radio that reset itself fails here. Set it up again and try once more, so it costs no packet
     radioReady_ = configRadio();
     noteResetup();
     if (radioReady_) {
-      status = radio_.startTransmit(reinterpret_cast<const uint8_t *>(&packet_), sizeof(packet_));
+      status = radio_.startTransmit(data, length);
     }
   }
   const bool started = status == Status::Ok;
   if (started) {
     // time on air is exact, 100 ms covers TCXO start and ramp. waitMs keeps the GPS port read meanwhile
-    const uint32_t onAirMs = radio_.timeOnAirMs(sizeof(packet_));
+    const uint32_t onAirMs = radio_.timeOnAirMs(length);
     const uint32_t timeoutMs = onAirMs + 100;
     bool sagRead = false;
     while (!radio_.transmitDone() && system_.nowMs() - startMs <= timeoutMs) {
@@ -1324,6 +1355,54 @@ void FlightController::transmit()
     }
   }
 }
+
+#if CHIPSAT_PARKED_BURST
+// The copies go out from restUntilDue, so between them the ring drains, the flash chip pauses, a motion
+// wake or a climb is seen as on any parked rest, and the MCU is in Stop1. The fix age is taken once, so
+// every copy carries the same bytes apart from its number
+void FlightController::startBurst()
+{
+  const uint32_t now = system_.nowMs();
+  ChipSatTelemetry::encodeGroundPacket(data_, ChipSatSettings::active().csid, now - heldFix_.updatedMs, groundPacket_);
+  burstFromMs_ = now;
+  copiesLeft_ = kParkedCopies;
+  nextCopyDue();
+}
+
+// A random moment in the copy's own slot, from the same xorshift as the wake interval: seeded per board
+// as it parks and moved on every wake
+void FlightController::nextCopyDue()
+{
+  const uint32_t copy = kParkedCopies - copiesLeft_;
+  copyDueMs_ = burstFromMs_ + copy * kParkedCopySlotMs + xorshift(jitter_) % (kParkedCopySlotMs - kParkedCopyGuardMs);
+}
+
+// At SF7, through the same gate and retries as any packet, then the settings' SF again and the radio
+// asleep. A radio set up again for the copy keeps SF7 (Radio::setSpreadingFactor)
+void FlightController::sendCopy()
+{
+  const uint8_t copy = kParkedCopies - copiesLeft_;
+  ChipSatTelemetry::setGroundPacketCopy(groundPacket_, copy);
+  LOG_I(Tx, "copy") {
+    line.field("n", copy);
+    line.field("of", kParkedCopies);
+    line.field("sf", kGroundPacketSf);
+  }
+  LOG_PACKET(groundPacket_, sizeof groundPacket_);
+  if (radio_.setSpreadingFactor(kGroundPacketSf) != Status::Ok) {
+    radioReady_ = false;
+  }
+  transmit(groundPacket_, sizeof groundPacket_);
+  if (radio_.setSpreadingFactor(ChipSatSettings::active().spreadingFactor) == Status::Ok) {
+    radio_.sleep();
+  } else {
+    radioReady_ = false;
+  }
+  if (--copiesLeft_ > 0) {
+    nextCopyDue();
+  }
+}
+#endif
 
 void FlightController::noteResetup()
 {

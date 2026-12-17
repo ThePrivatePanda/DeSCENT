@@ -107,7 +107,7 @@ private:
   void buildPacket(ChipSatTelemetry::TelemetryPacket &into, bool &allFresh, uint16_t counter);
   bool transmitDue() const;
   void runCycle();
-  void transmit();
+  void transmit(const uint8_t *data, size_t length);
   void noteResetup();   // after configRadio() outside setup
   void logReads(const CycleReads &reads) const;
 
@@ -184,6 +184,16 @@ private:
   bool restUpKnown_ = false;
   bool imuIntFell_ = false;   // parked, a sleepFor saw the IMU's INT fall and nothing has read the hub since
   bool fixKept_ = false;      // awake from a motion wake: parks again on the fix it held
+
+#if CHIPSAT_PARKED_BURST
+  void startBurst();    // parked, the wake's ground packet in place of its 55-byte one
+  void sendCopy();
+  void nextCopyDue();
+  uint8_t groundPacket_[ChipSatTelemetry::kGroundPacketBytes] = {};
+  uint8_t copiesLeft_ = 0;
+  uint32_t burstFromMs_ = 0;
+  uint32_t copyDueMs_ = 0;
+#endif
 };
 
 } // namespace ChipSatApp

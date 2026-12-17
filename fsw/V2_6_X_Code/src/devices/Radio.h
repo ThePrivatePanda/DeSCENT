@@ -24,6 +24,10 @@ public:
   // Writes the PA rows at once
   ChipSatPlatform::Status setLowPower(bool low);
   bool lowPower() const { return lowPower_; }
+  // Another spreading factor from now on, the settings' again when given that. Written at once if the
+  // radio is set up, and kept by begin, so a radio set up again mid-copy still sends at it. Leaves the
+  // radio in standby. Our driver only (config.h CHIPSAT_PARKED_BURST)
+  ChipSatPlatform::Status setSpreadingFactor(uint8_t spreadingFactor);
 
   // Transmit in three steps so the caller can do the waiting, see FlightController::transmit
   ChipSatPlatform::Status startTransmit(const uint8_t *data, size_t length);

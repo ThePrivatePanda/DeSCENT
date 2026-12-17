@@ -37,6 +37,12 @@ static const ChipSatSettings::Settings& radioSettings()
 }
 
 static bool lowPowerAsked = false;   // Radio::setLowPower, kept here for activePa
+static uint8_t spreadingFactorAsked = 0;   // Radio::setSpreadingFactor, 0 for the settings'
+
+static uint8_t spreadingFactor()
+{
+  return spreadingFactorAsked != 0 ? spreadingFactorAsked : radioSettings().spreadingFactor;
+}
 
 static PaSettings activePa()
 {
@@ -266,9 +272,9 @@ Status Radio::begin()
   const uint8_t bufferBase[2] = {0x00, 0x00};
   command(status, "buffer", RADIO_SET_BUFFERBASEADDRESS, bufferBase, sizeof bufferBase);
 
-  const uint8_t spreadingFactor = radioSettings().spreadingFactor;
-  const uint8_t modulation[4] = {spreadingFactor, kBandwidth, static_cast<uint8_t>(kRadioCodingRate - 4),
-                                 lowDataRateOptimize(spreadingFactor, kRadioBandwidthKhz)};
+  const uint8_t sf = spreadingFactor();
+  const uint8_t modulation[4] = {sf, kBandwidth, static_cast<uint8_t>(kRadioCodingRate - 4),
+                                 lowDataRateOptimize(sf, kRadioBandwidthKhz)};
   command(status, "modulation", RADIO_SET_MODULATIONPARAMS, modulation, sizeof modulation);
 
   // Both are the chip's reset values already (DS Table 12-1), written anyway so begin doesn't
@@ -374,6 +380,24 @@ Status Radio::setLowPower(bool low)
   lowPower_ = low;
   lowPowerAsked = low;
   return applyPaConfig();
+}
+
+Status Radio::setSpreadingFactor(uint8_t sf)
+{
+  startCall();
+  spreadingFactorAsked = sf;
+  if (!ready) {
+    return Status::NotReady;
+  }
+  Status status = Status::Ok;
+  const uint8_t modulation[4] = {sf, kBandwidth, static_cast<uint8_t>(kRadioCodingRate - 4),
+                                 lowDataRateOptimize(sf, kRadioBandwidthKhz)};
+  command(status, "modulation", RADIO_SET_MODULATIONPARAMS, modulation, sizeof modulation);
+  if (status != Status::Ok) {
+    ready = false;
+  }
+  lastCode_ = status == Status::Ok ? 0 : lastError;
+  return status;
 }
 
 Status Radio::startTransmit(const uint8_t *data, size_t length)
@@ -507,13 +531,13 @@ Status Radio::sleep()
 
 uint8_t Radio::headerType()
 {
-  return radioSettings().spreadingFactor <= 6 ? kRadioHeaderImplicit : kRadioHeaderExplicit;
+  return spreadingFactor() <= 6 ? kRadioHeaderImplicit : kRadioHeaderExplicit;
 }
 
 uint32_t Radio::timeOnAirMs(size_t length)
 {
   constexpr uint32_t bandwidthHundredths = static_cast<uint32_t>(kRadioBandwidthKhz * 100.0f + 0.5f);
-  return timeOnAirUs(radioSettings().spreadingFactor, bandwidthHundredths, kRadioCodingRate, kRadioPreambleLength,
+  return timeOnAirUs(spreadingFactor(), bandwidthHundredths, kRadioCodingRate, kRadioPreambleLength,
                      kRadioCrcOn != 0, headerType() == kRadioHeaderExplicit, length) / 1000;
 }
 

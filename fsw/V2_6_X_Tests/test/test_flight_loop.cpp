@@ -96,6 +96,8 @@ struct World
   bool intWatchedEver = false;
   int drains = 0;
   int sleepsIntLow = 0;   // Stop1 entered with INT watched and already low: nothing would end it
+  uint8_t sfAsked = 0;    // Radio::setSpreadingFactor's, 0 for the settings'
+  std::vector<uint8_t> txSf;   // per transmission
 };
 static World world;
 
@@ -420,6 +422,8 @@ Status FuelGauge::readVolts(float &volts)
 Radio::Radio(ChipSatPlatform::System &system) : system_(system) {}
 Status Radio::begin() { world.events += 'r'; world.clock += 'r'; started('r'); return Status::Ok; }
 Status Radio::setLowPower(bool low) { lowPower_ = low; return Status::Ok; }
+// the HAL wakes it for the command, standby after
+Status Radio::setSpreadingFactor(uint8_t sf) { world.sfAsked = sf; world.radioAsleep = false; return Status::Ok; }
 Status Radio::setCurrentLimit() { return Status::Ok; }
 float Radio::currentLimitMa() { return 140.0f; }
 Status Radio::setOutputPower() { return Status::Ok; }
@@ -433,6 +437,7 @@ Status Radio::startTransmit(const uint8_t *data, size_t length)
   world.radioAsleep = false;   // the HAL's wake, before the first command
   world.sent.emplace_back(data, data + length);
   world.txLow.push_back(lowPower_);
+  world.txSf.push_back(world.sfAsked != 0 ? world.sfAsked : ChipSatSettings::active().spreadingFactor);
   started('t');
   world.onAir = true;
   world.txStartedMs = fakeNow;
@@ -2336,6 +2341,124 @@ static void testMotionWakeBands()
   }
 }
 
+#if CHIPSAT_PARKED_BURST
+// changed under a board that booted on the defaults, the old one back
+static uint8_t spreadingFactor(uint8_t sf)
+{
+  uint8_t &set = const_cast<ChipSatSettings::Settings &>(ChipSatSettings::active()).spreadingFactor;
+  const uint8_t was = set;
+  set = sf;
+  return was;
+}
+
+// A ground packet's latitude back to degrees x 10^7 at the fake's 0.0001 degree
+static int32_t groundLatE7(const std::vector<uint8_t> &p)
+{
+  const int32_t raw = static_cast<int32_t>(static_cast<uint32_t>(p[1] | p[2] << 8 | p[3] << 16) << 8) >> 8;
+  return static_cast<int32_t>(lround(raw * 90.0 * 1e4 / 8388608.0)) * 1000;
+}
+
+// Parked with the burst, the settings at SF12: two wakes, each kParkedCopies copies of the 12-byte
+// ground packet at SF7, copy k at a random moment in the k-th slot of the window, Stop1 between with the
+// radio asleep and back on SF12. The same bytes in every copy of a wake but the copy number, the held
+// position, 80 % as 50, the fake's 0 C and 0 mV, the fix 10 then 20 min old. The chip still gets one full
+// record a wake
+static void testBurst()
+{
+  const uint32_t wakeMs = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
+  std::unique_ptr<Board> board = asleep();
+  const uint8_t sfWas = spreadingFactor(12);
+  const uint32_t asleepMs = world.standbyMs;
+  const size_t first = world.txStart.size();
+  const size_t eventsFrom = world.events.size();
+  const int sleepsBefore = world.radioSleeps;
+  runUntil(*board, asleepMs + 2 * (wakeMs + ChipSatConfig::kLandedJitterMs) + ChipSatConfig::kParkedBurstMs + 10000);
+
+  const size_t n = ChipSatConfig::kParkedCopies;
+  const std::vector<uint32_t> records = packetsIn(memory, asleepMs + 1, fakeNow);
+  bool shape = world.txStart.size() == first + 2 * n && records.size() == 2;
+  for (size_t i = first; shape && i < world.sent.size(); ++i) {
+    shape = world.sent[i].size() == ChipSatTelemetry::kGroundPacketBytes && world.txSf[i] == 7;
+  }
+  printf("     parked: %u transmissions after parking, %u records\n", static_cast<unsigned int>(world.txStart.size() - first),
+         static_cast<unsigned int>(records.size()));
+  check(shape, "each wake sends its copies, 12 bytes at SF7, and nothing else; one record a wake on the chip");
+  if (!shape) {
+    spreadingFactor(sfWas);
+    return;
+  }
+
+  std::vector<LogRecord> wakeRecords;
+  for (const LogRecord &r : recordsIn(memory)) {
+    if (r.type == ChipSatApp::kLogTypePacket && r.uptimeMs > asleepMs) {
+      wakeRecords.push_back(r);
+    }
+  }
+  bool slotted = true, spread = false, same = true, content = true;
+  for (size_t w = 0; w < 2; ++w) {
+    const uint32_t r = records[w];
+    const std::vector<uint8_t> &c0 = world.sent[first + w * n];
+    for (size_t k = 0; k < n; ++k) {
+      const size_t i = first + w * n + k;
+      const uint32_t offset = world.txStart[i] - r - k * ChipSatConfig::kParkedCopySlotMs;
+      printf("     wake %u copy %u: %u ms into its slot\n", static_cast<unsigned int>(w), static_cast<unsigned int>(k),
+             static_cast<unsigned int>(offset));
+      slotted = slotted && world.txStart[i] >= r + k * ChipSatConfig::kParkedCopySlotMs &&
+                offset < ChipSatConfig::kParkedCopySlotMs - ChipSatConfig::kParkedCopyGuardMs + 300;
+      spread = spread || offset != world.txStart[first] - records[0];
+      const std::vector<uint8_t> &c = world.sent[i];
+      same = same && memcmp(&c[0], &c0[0], 9) == 0 && (c[9] & 0x1F) == (c0[9] & 0x1F) && c[10] == c0[10] &&
+             c[9] >> 5 == k && c[11] == ChipSatTelemetry::calculateCRC8(c.data(), 11);
+    }
+    const uint32_t status = c0[7] | c0[8] << 8 | c0[9] << 16;
+    const uint32_t sun = CHIPSAT_BOARD == CHIPSAT_BOARD_V272 ? 0 : 15;
+    content = content && c0[0] == ChipSatSettings::active().csid && groundLatE7(c0) == latOf(wakeRecords[w].packet) &&
+              groundLatE7(c0) > 370000000 && (status & 0x3F) == 50 && (status >> 6 & 0xF) == sun &&
+              (status >> 10 & 0xF) == sun && (status >> 14 & 0xF) == (w == 0 ? 4u : 5u) && (status >> 18 & 0x7) == 2 &&
+              c0[10] == 80;
+  }
+  check(slotted && spread, "copy k starts in slot k of the window, not at the same moment in each");
+  check(same, "every copy of a wake the same bytes but its number 0 to n-1, each with its CRC-8");
+  check(content, "the held position, charge 50, sun as read (15 on 2.7.1), fix age 10 then 20 min, 4-6 m, 0 C");
+
+  bool stopped = true;
+  size_t previous = std::string::npos;
+  for (size_t at = world.events.find('t', eventsFrom); at != std::string::npos; at = world.events.find('t', at + 1)) {
+    stopped = stopped && (previous == std::string::npos || world.events.find('s', previous) < at);
+    previous = at;
+  }
+  check(stopped && world.sleepsFlashOn == 0 && world.sleepsAwakeParts == 0 && world.sleepsWithRing == 0 &&
+        world.longestUnfedMs < ChipSatConfig::kWatchdogTimeoutMs,
+        "Stop1 between every two copies, the chip, IMU and GPS off, the watchdog fed");
+  check(world.radioSleeps - sleepsBefore >= static_cast<int>(2 * n) && world.radioAsleep && world.sfAsked == 12,
+        "the radio asleep after each copy and on the settings' SF12 again");
+  spreadingFactor(sfWas);
+}
+
+// Picked up and flown after a wake's third copy: the rest of the burst is dropped, and the next packet,
+// the air's, is the 55-byte one at the settings' SF12
+static void testBurstMotion()
+{
+  std::unique_ptr<Board> board = asleep();
+  const uint8_t sfWas = spreadingFactor(12);
+  const size_t first = world.txStart.size();
+  while (world.txStart.size() < first + 3) {
+    board->flight.loop();
+    ++fakeNow;
+  }
+  const uint32_t movedMs = fakeNow + 500;
+  world.intFallsAtMs = movedMs;
+  world.moveAtMs = movedMs + 200;
+  world.landAtMs = 0xFFFFFFFF;
+  runUntil(*board, movedMs + 10000);
+  const size_t next = txAfter(movedMs);
+  check(captured.find("why=moved") != std::string::npos && next == first + 3 && next < world.sent.size() &&
+        world.sent[next].size() == sizeof(ChipSatTelemetry::TelemetryPacket) && world.txSf[next] == 12,
+        "moved mid-burst: no more copies, the air's next packet 55 bytes at SF12");
+  spreadingFactor(sfWas);
+}
+#endif
+
 #if CHIPSAT_BENCH_PARKED
 // The bench parked image parks at the end of setup and wakes at once, so the boot packet, sent before
 // the sensors start, is followed within seconds by one with readings, then one each parked wake interval
@@ -2384,6 +2507,14 @@ static void testBenchParkedLow()
 
 int main()
 {
+#if CHIPSAT_PARKED_BURST
+  testBurst();
+  if (ChipSatConfig::kWakeOnMotion) {
+    testBurstMotion();
+  }
+  printf("%s: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);
+  return failures == 0 ? 0 : 1;
+#endif
 #if CHIPSAT_BENCH_PARKED
   testBenchParked();
   testBenchParkedLow();

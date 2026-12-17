@@ -258,6 +258,32 @@ constexpr uint16_t kParkedFixEveryDefault = CHIPSAT_PARKED_FIX_EVERY;        // 
 #define CHIPSAT_PARKED_FIX_S 120
 #endif
 constexpr uint32_t kParkedFixMs = CHIPSAT_PARKED_FIX_S * 1000UL;
+// What a parked wake sends: 0 one 55-byte packet at the settings' SF, as every board has flown so far;
+// 1 a burst of the 12-byte ground packet (app/Telemetry.h) at SF7, kParkedCopies copies over
+// kParkedBurstMs. The window is split into one slot per copy and each copy goes at a random moment in
+// its slot, the radio asleep and the MCU in Stop1 between, so two boards waking together don't collide
+// on every copy. The flash log keeps the full record either way. Our radio driver only
+#ifndef CHIPSAT_PARKED_BURST
+#define CHIPSAT_PARKED_BURST 0
+#endif
+#if CHIPSAT_PARKED_BURST && CHIPSAT_RADIO_DRIVER != CHIPSAT_DRIVER_OWN
+#error "CHIPSAT_PARKED_BURST=1 needs our radio driver (CHIPSAT_RADIO_DRIVER=2): only it switches to SF7 for the copies"
+#endif
+#ifndef CHIPSAT_PARKED_COPIES
+#define CHIPSAT_PARKED_COPIES 8
+#endif
+#ifndef CHIPSAT_PARKED_BURST_S
+#define CHIPSAT_PARKED_BURST_S 40
+#endif
+constexpr uint8_t  kParkedCopies = CHIPSAT_PARKED_COPIES;   // 1 to 8, the packet numbers them in 3 bits
+constexpr uint32_t kParkedBurstMs = CHIPSAT_PARKED_BURST_S * 1000UL;
+constexpr uint32_t kParkedCopySlotMs = kParkedBurstMs / kParkedCopies;
+// The end of each slot no copy starts in: 49.4 ms on air at SF7 plus the radio's setup, so a copy late
+// in its slot still ends before the next slot begins
+constexpr uint32_t kParkedCopyGuardMs = 100;
+constexpr uint8_t  kGroundPacketSf = 7;
+static_assert(kParkedCopies >= 1 && kParkedCopies <= 8, "the ground packet's copy field is 3 bits");
+static_assert(kParkedCopySlotMs > 2 * kParkedCopyGuardMs, "a window this short leaves no room to spread the copies");
 // Parked, one barometer reading every kParkedBaroEveryChunks Stop1 chunks (kSleepMaxMs), about 20 s. One
 // more than kParkedStepM off the ground keeps the MCU up reading it every kEnvIntervalMs for
 // kParkedWatchMs, each reading to the phase, so a climb or a descent (kDescentM) wakes the board for
