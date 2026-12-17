@@ -49,8 +49,74 @@
   // stays true after a receiver is retuned; empty until a receiver has sent its header.
   const heardSf = (u) => [...new Set(u.receptions.map((r) => r.sf).filter(Boolean))].map((n) => 'SF' + n).join(', ');
 
+  // ---------- a parked board's ground packet ----------
+  // The app merges the copies of one parked wake (fleet.rs GroundReading); every value but the
+  // position is a code standing for a range, shown as that range
+  const mins = (m) => (m < 120 ? num(m, 0) + ' min' : m < 2880 ? num(m / 60, 1) + ' h' : num(m / 1440, 1) + ' d');
+  function between(r, words) {
+    if (!r) return '—';
+    if (r[0] === 0) return 'under ' + words(r[1]);
+    return r[1] === null ? words(r[0]) + ' and over' : words(r[0]) + ' to ' + words(r[1]);
+  }
+  const fixAgeWords = (r) => (r ? between(r, mins) : 'no position');
+  const accWords = (r) => between(r, (m) => num(m, 0) + ' m');
+  const sunWords = (r) => (r ? (r[0] === 0 ? '<' + num(r[1], 0) : r[1] === null ? '≥' + num(r[0], 0) : num(r[0], 1) + '–' + num(r[1], 1)) : '—');
+  const position = (g) => (g.lat === null ? 'no position' : num(g.lat, 6) + ', ' + num(g.lon, 6));
+
+  function groundCardHtml(u, state, age, o) {
+    const gr = u.ground;
+    const g = gr.packet;
+    const cfg = o.cfg || {};
+    const sf = heardSf(u);
+    const frac = Math.min(1, age / o.staleMs);
+    const width = age > o.staleMs ? 100 : Math.max(2, frac * 100);
+    const low = g.chargePct !== null && g.chargePct < cfg.lowBatteryPct;
+    const weak = Number.isFinite(u.bestRssi) && u.bestRssi < cfg.weakRssiDbm;
+    return '<div class="ucard' + (o.sel ? ' card sel' : '') + '" tabindex="0" data-keep="card-' + u.csid + '">' +
+      '<div class="u1"><span class="csid"><small>CSID</small>' + u.csid + '</span>' + stateMark(state) +
+        '<button class="runs-pill" data-runs="' + u.csid + '" data-keep="runs-' + u.csid + '" title="A run ends when the board restarts and its counter starts again. Opens the Runs tab">' +
+          runsWord(o.runs) + '</button>' +
+        '<span class="mark off" title="Its last word was the 12-byte ground packet a parked board sends in copies">parked</span>' +
+        '<span class="ago" title="Stale after ' + num(o.staleMs / 1000, 1) + ' s without a packet">' + ago(age) + ' ago</span></div>' +
+      '<div class="stalebar"><b class="' + state.toLowerCase() + '" style="width:' + width.toFixed(0) + '%"></b></div>' +
+      '<div class="u3"><span' + (low ? ' class="low" title="Below ' + num(cfg.lowBatteryPct, 1) + ' %, the low battery limit"' : '') + '><b>' + num(g.chargePct, 0) + '</b> %</span><i>·</i>' +
+        '<span' + (weak ? ' class="low" title="Below ' + cfg.weakRssiDbm + ' dBm, the weak RF limit"' : '') + ' title="Best of the copies heard"><b>' + num(u.bestRssi, 1) + '</b> dBm</span><i>·</i>' +
+        (sf ? '<span><b>' + sf + '</b></span><i>·</i>' : '') +
+        '<span>' + (g.tempC === null ? '—' : '<b>' + num(g.tempC, 1) + '</b> °C') + '</span>' +
+        '<span class="rxn" title="Copies of this wake\'s ground packet heard, of the burst">copies ' + gr.copies + ' of ' + gr.expected + '</span></div>' +
+      '<div class="u4 ground"><span title="The position the board holds"><b>' + position(g) + '</b></span>' +
+        (g.lat === null ? '' : '<span title="How old the held fix was when the board sent it">fix ' + fixAgeWords(g.fixAgeMin) + ' old</span>' +
+          '<span title="The receiver\'s horizontal accuracy estimate of the held fix">' + accWords(g.fixAccM) + '</span>') +
+        '<span class="sun" title="Sun sensors, photodiode voltage: top / bottom, the range each code stands for">Sun <b>' + sunWords(g.sunTopMv) + '</b> / <b>' +
+          sunWords(g.sunBottomMv) + '</b> mV</span></div>' +
+    '</div>';
+  }
+
+  // o: {state, t, run, runs, rx: [{name, rssi, snr}], replay}
+  function groundDetailHtml(u, o) {
+    const gr = u.ground;
+    const g = gr.packet;
+    const when = o.replay ? 'Ground packet at <b>' + clock(u.lastT) + '</b>'
+      : 'Last ground packet <b>' + clock(u.lastT) + '</b> · ' + ago(o.t - u.lastT) + ' ago';
+    const head = '<div class="uhead"><span class="csid"><small>CSID</small>' + u.csid + '</span>' + stateMark(o.state) + mark('off', 'parked') +
+      '<span class="when">' + when + ' · run ' + o.run + ' of ' + o.runs + '</span></div>';
+    const rows = [
+      row('Position', position(g), g.lat === null ? '' : '°'),
+      row('Fix age', fixAgeWords(g.fixAgeMin)),
+      row('Fix accuracy', g.lat === null ? '—' : accWords(g.fixAccM)),
+      row('State of charge', num(g.chargePct, 1), '%'),
+      row('Temperature', num(g.tempC, 1), '°C'),
+      row('Sun top', sunWords(g.sunTopMv), 'mV'),
+      row('Sun bottom', sunWords(g.sunBottomMv), 'mV'),
+      row('Copies heard', gr.copies + ' of ' + gr.expected),
+      row('Spreading factor', heardSf(u) || '—'),
+    ].concat((o.rx || []).map((r) => row(esc(r.name), num(r.rssi, 1) + ' / ' + num(r.snr, 2), 'dBm/dB')));
+    return head + '<div class="readings"><div class="col">' + group('Ground packet', rows) + '</div></div>';
+  }
+
   // o: {runs, staleMs, sel, cfg: {lowBatteryPct, weakRssiDbm}, heardBy}
   function unitCardHtml(u, state, age, rxTotal, o) {
+    if (u.ground) return groundCardHtml(u, state, age, o);
     const d = u.latest;
     const sf = heardSf(u);
     const cfg = o.cfg || {};
@@ -146,6 +212,7 @@
   // o: {state, t, run, runs, rx: [{name, rssi, snr}], cfg: {saturationMps2}, replay}
   function detailHtml(u, o) {
     if (!u) return '<p class="none">Select a unit in the list.</p>';
+    if (u.ground) return groundDetailHtml(u, o);
     const d = u.latest;
     const cfg = o.cfg || {};
     const v = d.valid;

@@ -205,3 +205,31 @@ test('a board parked with no fix sends 0, 0 with the GPS flag clear, which is no
   assert.doesNotMatch(html, /Held in this packet|Last fresh fix|>Old</);
   assert.match(html, /<h3>GPS<span class="kicker bad">Not valid<\/span>/);
 });
+
+// A parked board heard only by its ground packet: the row the app sends (fleet.rs) has no
+// latest packet, and the card and the detail read the merged burst instead
+test('a parked board heard by its ground packet shows the burst merged, each code as its range', () => {
+  const packet = { csid: 21, lat: 42.44335055351257, lon: -76.50187969207764, charge: 50, chargePct: 80.64516129032258,
+    sunTop: 3, sunTopMv: [4.5, 6.75], sunBottom: 14, sunBottomMv: [389.239013671875, null], fixAge: 2, fixAgeMin: [2, 4],
+    fixAcc: 2, fixAccM: [4, 6], copy: 0, temp: 123, tempC: 21.5 };
+  const row = (g) => ({ kind: 'unit', csid: 21, label: '21', live: true, packets: 0, missed: 0, resets: 0, repeats: 0,
+    firstT: 0, lastT: 38000, intervalMs: null, bestRssi: -98, bestSnr: 7.5, receptions: [{ rx: 'A', rssi: -98, snr: 7.5, sf: 7 }],
+    lastValid: {}, saturatedCount: 0, state: 'OK', issues: [], latest: null,
+    ground: { packet: Object.assign({}, packet, g), firstT: 0, lastT: 38000, copies: 3, expected: 8 } });
+  const cfg = { lowBatteryPct: 20, weakRssiDbm: -115 };
+  const card = (g) => text(V.unitCardHtml(fleetFrom([rx('A', 3), row(g)]).units.get(21), 'OK', 100, 1, { runs: 1, staleMs: 5000, cfg }));
+  const s = card({});
+  for (const w of ['CSID 21', 'parked', '81 %', '-98.0 dBm', 'SF7', '21.5 °C', 'copies 3 of 8', '42.443351, -76.501880',
+    'fix 2 min to 4 min old', '4 m to 6 m', 'Sun 4.5–6.8 / ≥389 mV']) assert.ok(s.includes(w), w + ' in ' + s);
+
+  const none = card({ lat: null, lon: null, chargePct: null, sunTopMv: null, sunBottomMv: null, fixAgeMin: null, tempC: null });
+  assert.match(none, /— % .* — .* no position Sun — \/ — mV/);
+  assert.doesNotMatch(none, /fix .* old|m to/);
+
+  const u = fleetFrom([rx('A', 3), row({ fixAgeMin: [128, 256], fixAccM: [30, null] })]).units.get(21);
+  const d = text(V.detailHtml(u, { state: 'OK', t: 38100, run: 1, runs: 1, rx: [{ name: 'Mast', rssi: -98, snr: 7.5 }], cfg }));
+  for (const w of ['Last ground packet', 'Position 42.443351, -76.501880 °', 'Fix age 2.1 h to 4.3 h', 'Fix accuracy 30 m and over',
+    'State of charge 80.6 %', 'Temperature 21.5 °C', 'Sun top 4.5–6.8 mV', 'Copies heard 3 of 8', 'Spreading factor SF7', 'Mast -98.0 / 7.50']) {
+    assert.ok(d.includes(w), w + ' in ' + d);
+  }
+});
