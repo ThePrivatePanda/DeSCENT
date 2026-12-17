@@ -2,7 +2,8 @@
 // drivers and a chip kept in RAM, and the landed states down to the wakes while asleep. Once per
 // module
 //   for m in 1 2; do g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -DCHIPSAT_RADIO_MODULE=$m test/test_flight_loop.cpp ../V2_6_X_Code/src/app/{FlightController,FlashLog,Phase,Health,SensorWatch,Telemetry,Battery,ImuValidity}.cpp ../V2_6_X_Code/src/Settings.cpp ../V2_6_X_Code/src/log/Log.cpp -o /tmp/flightloop$m && /tmp/flightloop$m; done
-// Once more with -DCHIPSAT_IMU_DRIVER=1 for the motion wake turned off (kWakeOnMotion follows the driver)
+// Once more with -DCHIPSAT_IMU_DRIVER=1 for the motion wake turned off (kWakeOnMotion follows the driver),
+// and with -DCHIPSAT_PARKED_BURST=1 for the parked wakes' ground packet, on each board (-DCHIPSAT_BOARD=1)
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
