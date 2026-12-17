@@ -282,6 +282,59 @@ class TestCli(unittest.TestCase):
         self.assertIn("PASS", out.getvalue())
 
 
+# From test_ground_packet.cpp, worked out from the layout by hand: Ithaca, 80 %, sun 5 and 400 mV,
+# a fix 3 min old to 4.5 m, 21.3 C, copy 5
+GROUND_HEX = "15 27 5D 3C 42 99 C9 F2 B8 A8 7B 6F"
+
+
+class TestGround(unittest.TestCase):
+    def test_crc8_check_value(self):
+        self.assertEqual(dd.crc8_smbus(b"123456789"), 0xF4)
+
+    def test_decode(self):
+        g = dd.decode_ground(bytes.fromhex(GROUND_HEX))
+        self.assertTrue(g["crc_ok"])
+        self.assertEqual((g["csid"], g["charge"], g["sun_top"], g["sun_bottom"], g["fix_age"], g["fix_acc"], g["copy"], g["temp"]),
+                         (21, 50, 3, 14, 2, 2, 5, 123))
+        self.assertAlmostEqual(g["lat_deg"], 42.44335, delta=45 / 2**23)
+        self.assertAlmostEqual(g["lon_deg"], -76.50188, delta=90 / 2**23)
+        self.assertEqual((g["sun_top_mv"], g["fix_age_min"], g["fix_acc_m"], g["temp_c"]), ((4.5, 6.75), (2, 4), (4, 6), 21.5))
+        self.assertEqual(g["sun_bottom_mv"][1], None)
+
+    def test_no_readings(self):
+        g = dd.decode_ground(bytes.fromhex("09 00 00 00 00 00 00 FF FF 03 FF D1"))
+        self.assertEqual((g["lat_deg"], g["charge_pct"], g["sun_top_mv"], g["fix_age_min"], g["temp_c"]), (None, None, None, None, None))
+
+    def test_log_lists_ground_packets_apart(self):
+        bad = GROUND_HEX[:-2] + "6E"
+        log = ("I PKT 1000: " + GROUND_HEX + "\nI TX 1001: copy n=5\n" + _firmware_dump(VECTOR) +
+               "I CYC 1500: packet ctr=42\nI PKT 2000: " + bad + "\n")
+        ground, warnings = [], []
+        rows = dd.parse_log_text(log, warn=warnings.append, ground=ground)
+        self.assertEqual(([r["counter"] for r in rows], [g["copy"] for g in ground]), ([42], [5]))
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertEqual(len(dd.parse_log_text(log, warn=lambda m: None)), 1)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "capture.txt")
+            with open(path, "w") as f:
+                f.write(log)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = dd.main([path, "--csv", "--ground"])
+            self.assertEqual(rc, 0)
+            lines = out.getvalue().strip().splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertEqual(lines[1], "1,21,42.4433506,-76.5018797,80.6,3,4.5,6.8,14,389.2,,2,2,4,2,4,6,21.5,5,0x6F")
+
+    def test_hex_arg(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = dd.main(["--hex", GROUND_HEX])
+        self.assertEqual(rc, 0)
+        self.assertIn("Ground packet, copy 5", out.getvalue())
+        self.assertIn("Fix age: code 2, 2 to 4 min", out.getvalue())
+
+
 class TestSerialLogPrefix(unittest.TestCase):
     """tools/serial_log.py writes 'HH:MM:SS.mmm  <text>' (two spaces, no arrow)."""
     def test_serial_log_prefix_is_stripped(self):

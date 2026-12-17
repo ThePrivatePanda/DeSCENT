@@ -9,7 +9,8 @@ screen, with nothing installed, and replays or exports what it pulled from its D
   ground/receiver/firmware, keeping the settings across it. pyserial, and esptool for a flash, go
   into tools/.venv on first use
 * descent_decode.py - decodes the 55 byte packet from hex, whether it came from a console log, a flash
-  dump or the T-Beam. `--table`, `--csv`, `--detail`
+  dump or the T-Beam, and the 12 byte ground packet of a parked board (`--hex`, or `--ground` for a log).
+  `--table`, `--csv`, `--detail`
 * serial_log.py - timestamped console capture. Writes a .log with timestamps and a .raw without, so the
   decoder can read the raw one
 * rig_run.py - drives the INA260 power rig and the ChipSat console for unattended power runs
