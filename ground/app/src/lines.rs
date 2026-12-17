@@ -24,6 +24,17 @@ pub enum Kind {
         freq_err: f64,
         more: Option<Info>,     // only a PKT line has it
     },
+    // 12 bytes whose CRC-8 passed: a parked board's ground packet (decode::Ground). Any other 12
+    // bytes are a Packet with its length error, as before
+    Ground {
+        source: &'static str,
+        bytes: Vec<u8>,
+        ground: decode::Ground,
+        rssi: f64,
+        snr: f64,
+        freq_err: f64,
+        more: Option<Info>,
+    },
     RxError { code: f64, rssi: f64, snr: f64 },
     Heartbeat { uptime_ms: f64, ok: f64, errors: f64 },
     // #DG,RX / #DG,BOOT / #DG,SRC; kind is rxinfo, boot or source
@@ -178,6 +189,9 @@ fn key_values(parts: &[&str]) -> Info {
 }
 
 fn packet(source: &'static str, bytes: Vec<u8>, rssi: f64, snr: f64, freq_err: f64) -> Kind {
+    if let Some(ground) = decode::decode_ground(&bytes) {
+        return Kind::Ground { source, bytes, ground, rssi, snr, freq_err, more: None };
+    }
     let decoded = decode::decode(&bytes);
     Kind::Packet { source, bytes, decoded, rssi, snr, freq_err, more: None }
 }
@@ -187,7 +201,7 @@ fn packet(source: &'static str, bytes: Vec<u8>, rssi: f64, snr: f64, freq_err: f
 fn parse_raw(parts: &[&str]) -> Kind {
     let Some(bytes) = decode::hex_to_bytes(parts.get(2).copied().unwrap_or("")) else { return Kind::Other };
     let mut k = packet("raw", bytes, num(parts.get(3).copied()), num(parts.get(4).copied()), num(parts.get(5).copied()));
-    if let Kind::Packet { more, .. } = &mut k {
+    if let Kind::Packet { more, .. } | Kind::Ground { more, .. } = &mut k {
         *more = Some(key_values(parts.get(6..).unwrap_or(&[])));
     }
     k
@@ -333,6 +347,19 @@ impl Event {
                     source,
                     decode::bytes_to_hex(bytes),
                     decode::to_json(decoded),
+                    n(*rssi),
+                    n(*snr),
+                    n(*freq_err),
+                    more
+                )
+            }
+            Kind::Ground { source, bytes, ground, rssi, snr, freq_err, more } => {
+                let more = more.as_ref().map(|m| format!(",\"more\":{}", info_json(m))).unwrap_or_default();
+                format!(
+                    "\"kind\":\"ground\",\"source\":\"{}\",\"hex\":\"{}\",\"ground\":{},\"rssi\":{},\"snr\":{},\"freqErr\":{}{}",
+                    source,
+                    decode::bytes_to_hex(bytes),
+                    decode::ground_json(ground),
                     n(*rssi),
                     n(*snr),
                     n(*freq_err),
@@ -504,6 +531,17 @@ mod tests {
         for (what, line, want) in REAL {
             assert_eq!(json(line), want, "{}", what);
         }
+    }
+
+    #[test]
+    fn a_ground_packet_line_is_its_own_kind() {
+        let line = "PKT,12,15275D3C4299C9F2B8087B77,-101.0,7.25,-310,sf=7";
+        let ev = parse_line(line);
+        assert!(matches!(&ev.kind, Kind::Ground { ground, more: Some(more), .. } if ground.csid == 21 && more[0] == ("sf".into(), "7".into())));
+        assert!(ev.to_json().starts_with(r#"{"kind":"ground","source":"raw","hex":"15275D3C4299C9F2B8087B77","ground":{"csid":21,"#), "{}", ev.to_json());
+        assert!(ev.to_json().contains(r#""rssi":-101,"snr":7.25,"freqErr":-310,"more":{"sf":"7"}"#));
+        // a bad CRC-8 is 12 bytes of someone else's, as any short packet was
+        assert!(json("PKT,12,15275D3C4299C9F2B8087B78,-101.0,7.25,-310").starts_with(r#"{"kind":"badlength""#));
     }
 
     #[test]

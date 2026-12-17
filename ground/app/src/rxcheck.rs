@@ -51,6 +51,7 @@ struct Checker {
     crc_ok: u64,
     crc_bad: u64,
     other_length: u64,
+    ground: u64,   // 12 bytes with their CRC-8 right, a parked board's (decode::Ground)
     codes: BTreeMap<String, u64>,
     boards: BTreeSet<u8>,
 }
@@ -277,13 +278,18 @@ impl Checker {
         let kv = pairs(&p[6..], said);
         let sf = self.sf(&kv, said);
         dbfs(&kv, said);
-        if said.is_empty() && !matches!(lines::parse_line(text).kind, Kind::Packet { .. }) {
+        if said.is_empty() && !matches!(lines::parse_line(text).kind, Kind::Packet { .. } | Kind::Ground { .. }) {
             said.push(String::from("the app does not take this as a packet"));
         }
         if let Some(sf) = sf {
             *self.by_sf.entry(sf).or_default() += 1;
         }
         let Some(bytes) = decode::hex_to_bytes(p[2]).filter(|_| hex_ok) else { return };
+        if let Some(g) = decode::decode_ground(&bytes) {
+            self.ground += 1;
+            self.boards.insert(g.csid);
+            return;
+        }
         match decode::decode(&bytes) {
             Ok(d) if d.crc_ok => {
                 self.crc_ok += 1;
@@ -413,6 +419,9 @@ impl Checker {
             "payload CRC of the 55-byte packets: {} ok, {} bad; {} of another length\n",
             self.crc_ok, self.crc_bad, self.other_length
         );
+        if self.ground > 0 {
+            out += &format!("ground packets, 12 bytes with their CRC-8 right: {}\n", self.ground);
+        }
         out += &format!("ERR by code: {}\n", if self.codes.is_empty() { String::from("none") } else { counted(&self.codes) });
         out += &format!(
             "dropped, by the last HB: {}, {}\n",
@@ -514,6 +523,15 @@ mod tests {
         for l in EXAMPLES.lines() {
             assert!(!matches!(lines::parse_line(l).kind, Kind::Other | Kind::Empty), "{}", l);
         }
+    }
+
+    #[test]
+    fn a_ground_packet_is_a_packet_counted_on_its_own() {
+        let text = format!("{}\nPKT,12,15275D3C4299C9F2B8087B77,,7.25,-310,sf=7,dbfs=-50.0\nHB,5007,1,0,ovf=0,drop=0\n", HEADER);
+        let (problems, out) = check(&text);
+        assert_eq!(problems, 0, "{}", out);
+        assert!(out.contains("payload CRC of the 55-byte packets: 0 ok, 0 bad; 0 of another length\nground packets, 12 bytes with their CRC-8 right: 1\n"), "{}", out);
+        assert!(out.contains("boards heard (csid, CRC good): 21\n"), "{}", out);
     }
 
     #[test]

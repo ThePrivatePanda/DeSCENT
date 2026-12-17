@@ -223,7 +223,7 @@ impl Model {
         }
         let ev = parse_line(text);
         match &ev.kind {
-            Kind::Packet { source: "raw", .. } | Kind::Heartbeat { .. } | Kind::RxError { .. } | Kind::Device { kind: "rxinfo", .. } => {
+            Kind::Packet { source: "raw", .. } | Kind::Ground { source: "raw", .. } | Kind::Heartbeat { .. } | Kind::RxError { .. } | Kind::Device { kind: "rxinfo", .. } => {
                 self.formats.insert(key.to_string(), "raw");
             }
             Kind::Packet { source: "csv", .. } => {
@@ -261,6 +261,25 @@ impl Model {
                 source,
                 bytes_to_hex(bytes),
                 values_json(d)
+            ));
+        }
+        // No values: the page's graphs are the flight packet's fields
+        if let Kind::Ground { source, bytes, ground, rssi, snr, .. } = &ev.kind {
+            out.push(format!(
+                concat!(
+                    "{{\"kind\":\"packet\",\"t\":{},\"csid\":{},\"label\":\"{}\",\"rx\":\"{}\",\"rssi\":{},\"snr\":{},",
+                    "\"crcOk\":true,\"dup\":{},\"source\":\"{}\",\"hex\":\"{}\",\"ground\":{}}}"
+                ),
+                js_num(t),
+                ground.csid,
+                ground.csid,
+                esc(key),
+                js_num(*rssi),
+                js_num(*snr),
+                self.fleet.last_result == "duplicate",
+                source,
+                bytes_to_hex(bytes),
+                crate::decode::ground_json(ground)
             ));
         }
         for u in updates {
@@ -578,6 +597,15 @@ mod tests {
         let snap = m.snapshot(1300.0);
         assert!(snap.iter().any(|s| s.contains("I BOOT 0 c0: start")));
         assert!(!snap.iter().any(|s| s.contains("\"kind\":\"receiver\"") && s.contains("\"id\":\"rx2\"")));
+    }
+
+    #[test]
+    fn a_ground_packet_line_is_a_line_a_packet_without_values_and_its_unit() {
+        let mut m = Model::new(ModelSettings::default(), 1000.0);
+        let msgs = m.line("COM5", 1000.0, "PKT,12,15275D3C4299C9F2B8087B77,-101.0,7.25,-310", true, false);
+        assert_eq!(kinds(&msgs), ["line", "packet", "unit", "receiver"]);
+        assert!(msgs[1].contains(r#""csid":21,"label":"21""#) && msgs[1].contains(r#""ground":{"csid":21,"#) && !msgs[1].contains("\"values\""), "{}", msgs[1]);
+        assert!(msgs[2].contains(r#""copies":1,"expected":8"#), "{}", msgs[2]);
     }
 
     #[test]

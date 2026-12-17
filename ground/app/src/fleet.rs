@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::decode::{js_num, js_round, Decoded};
+use crate::decode::{ground_json, ground_key, js_num, js_round, Decoded, Ground, GROUND_COPIES};
 use crate::json::esc;
 use crate::lines::{info_json, js_number, Event, Info, Kind};
 
@@ -48,6 +48,9 @@ const STALE_DEFAULT_MS: f64 = 30000.0;   // before the interval is known
 const WRAP_SLACK: f64 = 1000.0;          // counter 65xxx -> small = wrap, not reset
 const SLACK: usize = 2000;               // points kept past the cap before one tidy-up
 const INTERVAL_SAMPLES: usize = 15;
+// Copies of one ground packet burst are merged this long after the first heard: the board's 40 s
+// window (fsw config.h kParkedBurstMs) and a margin for a late copy
+pub const GROUND_BURST_MS: f64 = 60000.0;
 
 // The fields with a validity group, in packet order: key, index in Decoded::values,
 // validity bit. As packet.js FIELDS; a test holds the indexes against decode.rs.
@@ -145,6 +148,16 @@ pub struct RxSeries {
     pub snr: Vec<f64>,
 }
 
+// The copies of one parked wake's ground packet heard so far, as one reading
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroundReading {
+    pub packet: Ground,   // the first copy heard
+    key: [u8; 10],
+    pub first_t: f64,
+    pub last_t: f64,
+    pub copies: u8,       // bit n set: copy n heard
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Unit {
     pub csid: u8,
@@ -173,6 +186,9 @@ pub struct Unit {
     pub fix_t: Option<f64>,          // the last packet with the GPS flag set, so a held fix has an age
     pub saturated_count: u64,
     pub gen: Option<u32>,            // set when retired
+    // The ground packet burst heard last, while it is the board's latest word: a flight packet
+    // clears it
+    pub ground: Option<GroundReading>,
 }
 
 fn new_unit(csid: u8) -> Unit {
@@ -203,6 +219,7 @@ fn new_unit(csid: u8) -> Unit {
         fix_t: None,
         saturated_count: 0,
         gen: None,
+        ground: None,
     }
 }
 
@@ -288,7 +305,7 @@ fn sf_in(info: &Info) -> Option<f64> {
 // then its header's factor is the one that counts.
 pub fn line_sf(ev: &Event) -> Option<f64> {
     match &ev.kind {
-        Kind::Packet { more: Some(more), .. } => sf_in(more),
+        Kind::Packet { more: Some(more), .. } | Kind::Ground { more: Some(more), .. } => sf_in(more),
         // lines.rs keeps nothing past an ERR's SNR, so the fields are read off the text
         Kind::RxError { .. } => line_value(&ev.text, "sf"),
         _ => None,
@@ -518,6 +535,7 @@ impl Fleet {
                 return ("badlength", None, None);
             }
             Kind::Packet { source, bytes, decoded: Ok(d), rssi, snr, .. } => (bytes, d, *rssi, *snr, *source),
+            Kind::Ground { bytes, ground, rssi, snr, .. } => return self.feed_ground(ev, ri, rx, t, bytes, ground, *rssi, *snr),
             Kind::RxFatal { .. } => return ("rxfatal", None, None),
             Kind::CsvHeader => return ("csvheader", None, None),
             Kind::Empty => return ("empty", None, None),
@@ -605,6 +623,7 @@ impl Fleet {
             u.first_t = Some(t);
         }
         u.last_t = Some(t);
+        u.ground = None;
         u.latest_source = Some(source);
         u.receptions.clear();
         u.best_rssi = f64::NAN;
@@ -627,6 +646,67 @@ impl Fleet {
         u.latest = Some(d);
         add_reception(u, rx, rssi, snr, sf, t);
         ("new", Some(csid), retired)
+    }
+
+    // A copy of a parked board's ground packet. Counted for its receiver as any packet whose CRC
+    // passed, and deduplicated the same way, but it has no counter and no flight values: it only
+    // keeps the board's run alive and becomes its ground reading. A copy with the same CSID and
+    // bytes 1-10 as the reading's, inside GROUND_BURST_MS of its first, is one more copy of it
+    #[allow(clippy::too_many_arguments)]
+    fn feed_ground(&mut self, ev: &Event, ri: usize, rx: &str, t: f64, bytes: &[u8], g: &Ground, rssi: f64, snr: f64)
+        -> (&'static str, Option<u8>, Option<String>) {
+        let r = &mut self.receivers[ri];
+        let sf = line_sf(ev).or_else(|| r.sf());
+        r.last_t = Some(t);
+        r.packets += 1;
+        if let Some(c) = r.sf_count(sf) {
+            c.packets += 1;
+            c.last_t = Some(t);
+            c.last_snr = Some(snr).filter(|x| x.is_finite());
+            if let Err(at) = c.boards.binary_search(&g.csid) {
+                c.boards.insert(at, g.csid);
+            }
+        }
+        let dedupe = self.cfg.dedupe_ms;
+        self.recent.retain(|_, seen| !(t - seen.0 > dedupe));
+        if let Some((_, csid)) = self.recent.get(bytes).copied() {
+            self.duplicates += 1;
+            let i = self.live_index(csid);
+            if let Some(i) = i {
+                add_reception(&mut self.units[i], rx, rssi, snr, sf, t);
+            }
+            return ("duplicate", i.map(|_| csid), None);
+        }
+        self.receivers[ri].unique += 1;
+        self.total += 1;
+        self.recent.insert(bytes.to_vec(), (t, g.csid));
+        let i = match self.live_index(g.csid) {
+            Some(i) => i,
+            None => {
+                self.units.push(new_unit(g.csid));
+                self.units.len() - 1
+            }
+        };
+        let u = &mut self.units[i];
+        if u.first_t.is_none() {
+            u.first_t = Some(t);
+        }
+        u.last_t = Some(t);
+        let key = ground_key(bytes);
+        match &mut u.ground {
+            Some(gr) if gr.key == key && t - gr.first_t <= GROUND_BURST_MS => {
+                gr.copies |= 1 << g.copy;
+                gr.last_t = t;
+            }
+            _ => {
+                u.ground = Some(GroundReading { packet: g.clone(), key, first_t: t, last_t: t, copies: 1 << g.copy });
+                u.receptions.clear();
+                u.best_rssi = f64::NAN;
+                u.best_snr = f64::NAN;
+            }
+        }
+        add_reception(u, rx, rssi, snr, sf, t);
+        ("ground", Some(g.csid), None)
     }
 
     // Put the run that just ended aside under a letter and start a clean one, so a
@@ -831,6 +911,15 @@ impl Fleet {
 
     pub fn issues(&self, u: &Unit) -> Vec<String> {
         let mut out = Vec::new();
+        if let Some(gr) = &u.ground {
+            if gr.packet.charge_pct().is_some_and(|pct| pct < self.cfg.low_battery_pct) {
+                out.push("low battery".to_string());
+            }
+            if u.best_rssi.is_finite() && u.best_rssi < self.cfg.weak_rssi_dbm {
+                out.push("weak RF".to_string());
+            }
+            return out;
+        }
         let Some(d) = &u.latest else { return out };
         if d.valid[SOC] && d.values[BATTERY] < self.cfg.low_battery_pct {
             out.push("low battery".to_string());
@@ -904,6 +993,16 @@ impl Fleet {
                 State::Ok => s.active += 1,
                 State::Stale => s.stale += 1,
                 State::Lost => s.lost += 1,
+            }
+            if let Some(gr) = &u.ground {
+                if gr.packet.charge_pct().is_some_and(|pct| pct < self.cfg.low_battery_pct) {
+                    s.low_battery += 1;
+                }
+                if u.best_rssi.is_finite() && u.best_rssi < self.cfg.weak_rssi_dbm {
+                    s.weak_rf += 1;
+                }
+                s.resets += u.resets;
+                continue;
             }
             let Some(d) = &u.latest else { continue };
             if d.valid[SOC] && d.values[BATTERY] < self.cfg.low_battery_pct {
@@ -1104,12 +1203,24 @@ impl Row<'_> {
         };
         let gen = u.gen.map(|g| format!(",\"gen\":{}", g)).unwrap_or_default();
         let issues: Vec<String> = self.issues.iter().map(|i| format!("\"{}\"", esc(i))).collect();
+        let ground = match &u.ground {
+            Some(gr) => format!(
+                "{{\"packet\":{},\"firstT\":{},\"lastT\":{},\"copies\":{},\"expected\":{}}}",
+                ground_json(&gr.packet),
+                js_num(gr.first_t),
+                js_num(gr.last_t),
+                gr.copies.count_ones(),
+                GROUND_COPIES
+            ),
+            None => "null".into(),
+        };
         format!(
             concat!(
                 "\"csid\":{},{}\"sourceRx\":{},\"fromChip\":{},\"label\":\"{}\",\"live\":{},\"firstT\":{},\"lastT\":{},",
                 "\"packets\":{},\"missed\":{},\"resets\":{},\"repeats\":{},\"lastCounter\":{},\"gaps\":{},\"intervalMs\":{},",
                 "\"latest\":{},\"latestSource\":{},\"receptions\":[{}],\"bestRssi\":{},\"bestSnr\":{},\"lastValid\":{{{}}},\"fixT\":{},",
-                "\"saturatedCount\":{}{},\"state\":\"{}\",\"age\":{},\"issues\":[{}],\"rxPercent\":{},\"staleAfterMs\":{},\"runs\":{}"
+                "\"saturatedCount\":{}{},\"state\":\"{}\",\"age\":{},\"issues\":[{}],\"rxPercent\":{},\"staleAfterMs\":{},\"runs\":{},",
+                "\"ground\":{}"
             ),
             u.csid,
             boot,
@@ -1140,7 +1251,8 @@ impl Row<'_> {
             issues.join(","),
             js_num(self.rx_percent),
             js_num(self.stale_after_ms),
-            self.runs
+            self.runs,
+            ground
         )
     }
 
@@ -1255,6 +1367,16 @@ mod tests {
         format!("PKT,55,{},{},{},0", crate::decode::bytes_to_hex(&b), rssi, snr)
     }
 
+    // A ground packet: board csid at 42.44335, -76.50188, charge code 50 unless given, as copy n
+    fn gpkt(csid: u8, copy: u8, charge: u8, rssi: &str) -> String {
+        let mut b = crate::decode::hex_to_bytes("15275D3C4299C9F2B8087B77").unwrap();
+        b[0] = csid;
+        b[7] = b[7] & 0xC0 | charge;
+        b[9] = b[9] & 0x1F | copy << 5;
+        b[11] = crate::decode::crc8(&b[..11]);
+        format!("PKT,12,{},{},7.5,0,sf=7", crate::decode::bytes_to_hex(&b), rssi)
+    }
+
     fn feed(f: &mut Fleet, rx: &str, line: &str, t: f64) -> &'static str {
         f.ingest(&parse_line(line), rx, t);
         f.last_result
@@ -1286,6 +1408,37 @@ mod tests {
         assert_eq!(d.value("counter"), Some(COUNTER as f64));
         assert_eq!(d.value("battery"), Some(BATTERY as f64));
         assert_eq!(d.value("validity"), Some(VALIDITY as f64));
+    }
+
+    // Copies of one burst are one reading with the best RSSI and how many arrived; the same copy
+    // from a second receiver is a duplicate; a new burst, or one copy with other bytes, starts a new
+    // reading; and the next flight packet ends it
+    #[test]
+    fn ground_copies_merge_into_one_reading() {
+        let mut f = Fleet::new(Config::default());
+        let t0 = 1_000_000.0;
+        assert_eq!(feed(&mut f, "a", &gpkt(21, 0, 50, "-110"), t0), "ground");
+        assert_eq!(feed(&mut f, "b", &gpkt(21, 0, 50, "-98"), t0 + 20.0), "duplicate");
+        assert_eq!(feed(&mut f, "a", &gpkt(21, 3, 50, "-105"), t0 + 17000.0), "ground");
+        assert_eq!(feed(&mut f, "a", &gpkt(21, 7, 50, "-112"), t0 + 38000.0), "ground");
+        let u = f.unit("21").unwrap();
+        let gr = u.ground.as_ref().unwrap();
+        assert_eq!((gr.copies.count_ones(), u.best_rssi, u.packets, u.latest.is_none()), (3, -98.0, 0, true));
+        assert_eq!(f.receivers(0.0)[0].by_sf[0].sf, 7);
+        let row = f.row(u, t0 + 40000.0).to_json();
+        assert!(row.contains(r#""issues":[]"#) && row.contains(r#","ground":{"packet":{"csid":21,"#), "{}", row);
+        assert!(row.ends_with(&format!(r#""firstT":{},"lastT":{},"copies":3,"expected":8}}}}"#, t0, t0 + 38000.0)), "{}", row);
+
+        // a copy past the window, and one inside it with another charge, are each a new reading
+        feed(&mut f, "a", &gpkt(21, 1, 50, "-100"), t0 + 61000.0);
+        assert_eq!(f.unit("21").unwrap().ground.as_ref().unwrap().copies, 0b10);
+        feed(&mut f, "a", &gpkt(21, 2, 5, "-100"), t0 + 65000.0);
+        let u = f.unit("21").unwrap();
+        assert_eq!((u.ground.as_ref().unwrap().copies, f.issues(u)), (0b100, vec![String::from("low battery")]));
+
+        assert_eq!(feed(&mut f, "a", &pkt(21, 0, "-90", "8", 127, 0.0), t0 + 70000.0), "new");
+        let u = f.unit("21").unwrap();
+        assert!(u.ground.is_none() && u.packets == 1 && f.row(u, t0 + 70000.0).to_json().ends_with(r#""ground":null}"#));
     }
 
     #[test]

@@ -109,6 +109,146 @@ impl Decoded {
     }
 }
 
+// The 12-byte ground packet a parked board sends in copies instead (fsw app/Telemetry.h, built with
+// CHIPSAT_PARKED_BURST): byte 0 the CSID, 1-3 and 4-6 latitude and longitude in 24 bits as a 2.7.2
+// packet has them, 7-9 24 status bits (charge 6, sun top 4, sun bottom 4, fix age 4, fix accuracy 3,
+// copy 3, from bit 0 up), 10 the temperature in 0.5 C from -40, 11 the CRC-8/SMBUS of bytes 0-10.
+// Kept as the codes; ground_json gives the ranges they stand for beside them.
+pub const GROUND_LENGTH: usize = 12;
+// How many copies a burst holds (fsw config.h kParkedCopies). One number for every board until the
+// board's settings say it
+pub const GROUND_COPIES: u8 = 8;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ground {
+    pub csid: u8,
+    pub lat: f64,
+    pub lon: f64,
+    pub charge: u8,       // 0-62, 63 no reading
+    pub sun_top: u8,      // 0-14, 15 no reading
+    pub sun_bottom: u8,
+    pub fix_age: u8,      // 0-14, 15 no position
+    pub fix_acc: u8,      // 0-7
+    pub copy: u8,         // 0-7
+    pub temp: u8,         // 255 no reading
+}
+
+// polynomial 0x07, initial 0, no reflection, no final XOR
+pub fn crc8(bytes: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for b in bytes {
+        crc ^= b;
+        for _ in 0..8 {
+            crc = if crc & 0x80 != 0 { crc << 1 ^ 0x07 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+// None for anything that is not 12 bytes with its CRC-8 right
+pub fn decode_ground(bytes: &[u8]) -> Option<Ground> {
+    if bytes.len() != GROUND_LENGTH || crc8(&bytes[..11]) != bytes[11] {
+        return None;
+    }
+    let i24 = |o: usize| (i32::from_le_bytes([0, bytes[o], bytes[o + 1], bytes[o + 2]]) >> 8) as f64;
+    let s = u32::from_le_bytes([bytes[7], bytes[8], bytes[9], 0]);
+    Some(Ground {
+        csid: bytes[0],
+        lat: i24(1) * 90.0 / 8388608.0,
+        lon: i24(4) * 180.0 / 8388608.0,
+        charge: (s & 0x3F) as u8,
+        sun_top: (s >> 6 & 0xF) as u8,
+        sun_bottom: (s >> 10 & 0xF) as u8,
+        fix_age: (s >> 14 & 0xF) as u8,
+        fix_acc: (s >> 18 & 0x7) as u8,
+        copy: (s >> 21 & 0x7) as u8,
+        temp: bytes[10],
+    })
+}
+
+// Bytes 1-10 with the copy number cleared: every copy of one wake has the same
+pub fn ground_key(bytes: &[u8]) -> [u8; 10] {
+    let mut key = [0u8; 10];
+    key.copy_from_slice(&bytes[1..11]);
+    key[8] &= 0x1F;
+    key
+}
+
+impl Ground {
+    pub fn position(&self) -> bool {
+        self.lat != 0.0 || self.lon != 0.0
+    }
+
+    pub fn charge_pct(&self) -> Option<f64> {
+        (self.charge != 63).then(|| self.charge as f64 * 100.0 / 62.0)
+    }
+
+    pub fn temp_c(&self) -> Option<f64> {
+        (self.temp != 255).then(|| -40.0 + self.temp as f64 / 2.0)
+    }
+}
+
+// What a sun code stands for, in mV: x1.5 a step from 2, the last open-ended. None for no reading
+pub fn sun_mv(code: u8) -> Option<(f64, Option<f64>)> {
+    match code {
+        0 => Some((0.0, Some(2.0))),
+        1..=13 => Some((2.0 * 1.5f64.powi(code as i32 - 1), Some(2.0 * 1.5f64.powi(code as i32)))),
+        14 => Some((2.0 * 1.5f64.powi(13), None)),
+        _ => None,
+    }
+}
+
+// A fix age code in minutes: doubling from 1, the last open-ended. None for no position
+pub fn fix_age_min(code: u8) -> Option<(f64, Option<f64>)> {
+    match code {
+        0 => Some((0.0, Some(1.0))),
+        1..=13 => Some((2f64.powi(code as i32 - 1), Some(2f64.powi(code as i32)))),
+        14 => Some((8192.0, None)),
+        _ => None,
+    }
+}
+
+pub fn fix_acc_m(code: u8) -> (f64, Option<f64>) {
+    const FROM: [f64; 8] = [0.0, 2.0, 4.0, 6.0, 10.0, 15.0, 20.0, 30.0];
+    (FROM[code as usize & 7], FROM.get(code as usize + 1).copied())
+}
+
+fn range_json(r: Option<(f64, Option<f64>)>) -> String {
+    match r {
+        Some((from, to)) => format!("[{},{}]", js_num(from), to.map_or(String::from("null"), js_num)),
+        None => "null".into(),
+    }
+}
+
+// The codes as sent, and beside each what it stands for: null where the board had no reading
+pub fn ground_json(g: &Ground) -> String {
+    let opt = |v: Option<f64>| v.map_or(String::from("null"), js_num);
+    let (lat, lon) = if g.position() { (js_num(g.lat), js_num(g.lon)) } else { ("null".into(), "null".into()) };
+    format!(
+        concat!(
+            "{{\"csid\":{},\"lat\":{},\"lon\":{},\"charge\":{},\"chargePct\":{},\"sunTop\":{},\"sunTopMv\":{},",
+            "\"sunBottom\":{},\"sunBottomMv\":{},\"fixAge\":{},\"fixAgeMin\":{},\"fixAcc\":{},\"fixAccM\":{},",
+            "\"copy\":{},\"temp\":{},\"tempC\":{}}}"
+        ),
+        g.csid,
+        lat,
+        lon,
+        g.charge,
+        opt(g.charge_pct()),
+        g.sun_top,
+        range_json(sun_mv(g.sun_top)),
+        g.sun_bottom,
+        range_json(sun_mv(g.sun_bottom)),
+        g.fix_age,
+        range_json(fix_age_min(g.fix_age)),
+        g.fix_acc,
+        range_json(Some(fix_acc_m(g.fix_acc))),
+        g.copy,
+        g.temp,
+        opt(g.temp_c())
+    )
+}
+
 // Ok, or the error packet.js puts in { ok: false, error }
 pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
     if bytes.len() != PACKET_LENGTH {
@@ -316,6 +456,51 @@ mod tests {
         b[10] ^= 1;
         let bad = decode(&b).unwrap();
         assert!(!bad.crc_ok && bad.sun_mv.is_none(), "a bad CRC reads as the old layout, as before");
+    }
+
+    // Off the fsw encoder test (test_ground_packet.cpp), whose bytes were worked out from the layout
+    // by hand: Ithaca, 80 %, sun 5 and 400 mV, 3 min, 4.5 m, 21.3 C, then the same as copy 5
+    const GROUND: &str = "15 27 5D 3C 42 99 C9 F2 B8 08 7B 77";
+    const GROUND_COPY5: &str = "15 27 5D 3C 42 99 C9 F2 B8 A8 7B 6F";
+    const GROUND_NONE: &str = "09 00 00 00 00 00 00 FF FF 03 FF D1";
+
+    #[test]
+    fn a_ground_packet_decodes_to_its_codes_and_ranges() {
+        assert_eq!(crc8(b"123456789"), 0xF4);
+        let g = decode_ground(&hex_to_bytes(GROUND).unwrap()).unwrap();
+        assert_eq!((g.csid, g.charge, g.sun_top, g.sun_bottom, g.fix_age, g.fix_acc, g.copy, g.temp), (21, 50, 3, 14, 2, 2, 0, 123));
+        assert!((g.lat - 42.44335).abs() <= 45.0 / 8388608.0 && (g.lon + 76.50188).abs() <= 90.0 / 8388608.0, "{} {}", g.lat, g.lon);
+        assert_eq!(
+            ground_json(&g),
+            format!(
+                concat!(
+                    r#"{{"csid":21,"lat":{},"lon":{},"charge":50,"chargePct":80.64516129032258,"sunTop":3,"sunTopMv":[4.5,6.75],"#,
+                    r#""sunBottom":14,"sunBottomMv":[389.239013671875,null],"fixAge":2,"fixAgeMin":[2,4],"fixAcc":2,"fixAccM":[4,6],"#,
+                    r#""copy":0,"temp":123,"tempC":21.5}}"#
+                ),
+                js_num(g.lat),
+                js_num(g.lon)
+            )
+        );
+        let c5 = hex_to_bytes(GROUND_COPY5).unwrap();
+        assert_eq!(decode_ground(&c5).unwrap().copy, 5);
+        assert_eq!(ground_key(&c5), ground_key(&hex_to_bytes(GROUND).unwrap()));
+
+        let none = decode_ground(&hex_to_bytes(GROUND_NONE).unwrap()).unwrap();
+        assert!(ground_json(&none).contains(r#""lat":null,"lon":null,"charge":63,"chargePct":null,"sunTop":15,"sunTopMv":null"#));
+        assert!(ground_json(&none).contains(r#""fixAge":15,"fixAgeMin":null,"fixAcc":0,"fixAccM":[0,2],"copy":0,"temp":255,"tempC":null"#));
+    }
+
+    #[test]
+    fn twelve_bytes_with_a_bad_crc8_are_not_a_ground_packet() {
+        let mut b = hex_to_bytes(GROUND).unwrap();
+        b[3] ^= 0x10;
+        assert_eq!(decode_ground(&b), None);
+        assert_eq!(decode_ground(&b[..11]), None);
+        assert_eq!(decode(&b), Err("length 12, expected 55".into()));
+        assert_eq!(fix_age_min(14), Some((8192.0, None)));
+        assert_eq!(fix_acc_m(7), (30.0, None));
+        assert_eq!(sun_mv(15), None);
     }
 
     #[test]
