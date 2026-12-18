@@ -273,7 +273,7 @@ constexpr uint32_t kParkedFixMs = CHIPSAT_PARKED_FIX_S * 1000UL;
 #define CHIPSAT_PARKED_COPIES 8
 #endif
 #ifndef CHIPSAT_PARKED_BURST_S
-#define CHIPSAT_PARKED_BURST_S 40
+#define CHIPSAT_PARKED_BURST_S 10
 #endif
 constexpr uint8_t  kParkedCopies = CHIPSAT_PARKED_COPIES;   // 1 to 8, the packet numbers them in 3 bits
 constexpr uint32_t kParkedBurstMs = CHIPSAT_PARKED_BURST_S * 1000UL;

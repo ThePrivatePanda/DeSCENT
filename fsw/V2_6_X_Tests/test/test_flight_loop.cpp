@@ -2422,15 +2422,21 @@ static void testBurst()
   check(same, "every copy of a wake the same bytes but its number 0 to n-1, each with its CRC-8");
   check(content, "the held position, charge 50, sun as read (15 on 2.7.1), fix age 10 then 20 min, 4-6 m, 0 C");
 
+  // A copy keeps the board up for about half a second (the SF switch, the air time, the heartbeat
+  // blink), so two copies that land closer than that in neighbouring slots go back to back
+  constexpr uint32_t kCopiesApartMs = 600;
   bool stopped = true;
   size_t previous = std::string::npos;
+  size_t copy = first;
   for (size_t at = world.events.find('t', eventsFrom); at != std::string::npos; at = world.events.find('t', at + 1)) {
-    stopped = stopped && (previous == std::string::npos || world.events.find('s', previous) < at);
+    const bool apart = previous != std::string::npos && world.txStart[copy] - world.txStart[copy - 1] > kCopiesApartMs;
+    stopped = stopped && (!apart || world.events.find('s', previous) < at);
     previous = at;
+    ++copy;
   }
   check(stopped && world.sleepsFlashOn == 0 && world.sleepsAwakeParts == 0 && world.sleepsWithRing == 0 &&
         world.longestUnfedMs < ChipSatConfig::kWatchdogTimeoutMs,
-        "Stop1 between every two copies, the chip, IMU and GPS off, the watchdog fed");
+        "Stop1 between every two copies more than 0.6 s apart, the chip, IMU and GPS off, the watchdog fed");
   check(world.radioSleeps - sleepsBefore >= static_cast<int>(2 * n) && world.radioAsleep && world.sfAsked == 12,
         "the radio asleep after each copy and on the settings' SF12 again");
   spreadingFactor(sfWas);
