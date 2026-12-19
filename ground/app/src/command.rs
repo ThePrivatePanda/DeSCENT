@@ -99,7 +99,8 @@ const SETTINGS_HEADER: &str = "# The SDR on the sdr = line of descent-ground.con
 # on yes|no\n\
 # gain <dB>|auto, passed to the program as --gain. With no gain line it is started without one.\n";
 
-// No file is the program as its conf line has it, on and with no --gain; or the built-in SDR, off.
+// No file is on with no --gain, for the conf line's program and the built-in SDR alike: a release
+// with a dongle plugged in listens from its first start, and only someone who turned it off finds it off.
 fn load(path: &Path, on: bool) -> (bool, Option<String>) {
     let mut on = on;
     let mut gain = None;
@@ -141,7 +142,7 @@ pub fn start(commands: &[String], sdr: Option<&str>, dir: &Path, data: &Path, tx
 
 impl Source {
     fn new(key: &str, command: &str, file: Option<PathBuf>, builtin: Option<PathBuf>, tx: &Sender<Event>) -> Source {
-        let (on, gain) = file.as_deref().map_or((true, None), |f| load(f, builtin.is_none()));
+        let (on, gain) = file.as_deref().map_or((true, None), |f| load(f, true));
         let seen = Seen {
             header: None,
             header_line: None,
