@@ -155,10 +155,9 @@ pub enum Bound {
 // got 8765 has no way to notice. Our own copy already on it is still worth reporting as
 // that rather than as a failure.
 //
-// host is 127.0.0.1 unless --host says otherwise, and it should stay that way on a laptop:
-// this app flashes boards and writes files, so anything that can reach it can do both
-// without asking. The flag exists for a machine in a rack with the boards plugged into it,
-// where the person using it is somewhere else.
+// host is 0.0.0.0, every interface, unless --host says otherwise (the user's choice,
+// 2026-12-19, knowing the cost): this app flashes boards and writes files, so anything on the
+// network that can reach it can do both without asking. --host 127.0.0.1 keeps it to this machine.
 pub fn bind(host: &str, want: Option<u16>) -> Result<Bound, String> {
     if let Some(port) = want {
         return match Server::http((host, port)) {
@@ -1160,8 +1159,8 @@ fn handle(mut request: Request, ctx: Arc<Ctx>) {
         return;
     }
 
-    // How a launcher stops us without keeping a pid. Only reachable from this machine,
-    // because the listener is bound to 127.0.0.1.
+    // How a launcher stops us without keeping a pid. Anything that reaches the listener can call
+    // it, from another machine too unless --host 127.0.0.1.
     if path == "/api/quit" {
         if request.method().as_str() != "POST" {
             let _ = request.respond(

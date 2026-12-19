@@ -17,9 +17,9 @@ DeSCENT ChipSat: flashes and reads ChipSats and T-Beam receivers, and serves the
                     docs/sdr-receiver.md, then what it heard. Exits 1 if any line does
   sdr               run the built-in SDR on its own and print its receiver lines
   --port <n>        listen on this port only, and stop if it is taken
-  --host <addr>     listen on this address instead of 127.0.0.1. 0.0.0.0 is every
-                    interface. Anything that can reach it can flash a board, so this
-                    is for a machine whose boards are plugged in somewhere else
+  --host <addr>     listen on this address instead of every interface (0.0.0.0).
+                    Anything that can reach the app can flash a board, so on a shared
+                    network use 127.0.0.1 to keep it to this machine
   --no-browser      do not open a browser; just print the address
   --browser         open one, overriding the settings file
   --stop            ask a running copy to exit, and say what happened

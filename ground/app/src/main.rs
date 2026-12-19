@@ -77,7 +77,7 @@ fn main() {
         std::process::exit(stop(&dir, opts.port));
     }
 
-    let on = opts.host.clone().unwrap_or_else(|| String::from("127.0.0.1"));
+    let on = opts.host.clone().unwrap_or_else(|| String::from("0.0.0.0"));
     let (server, port) = match server::bind(&on, opts.port) {
         Ok(Bound::Ours(s, p)) => (s, p),
         Ok(Bound::AlreadyRunning(p)) => {
