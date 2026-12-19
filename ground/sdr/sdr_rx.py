@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SDR receiver for the ground app: decodes SF10, SF11 and SF12 at once on 915.0 MHz and prints the
+# SDR receiver for the ground app: decodes SF7, SF10, SF11 and SF12 at once on 915.0 MHz and prints the
 # receiver lines (PKT, ERR, HB, #DG,RX) on stdout. The app starts it from descent-ground.conf:
 #
 #   sdr = python3 /path/to/ground/sdr/sdr_rx.py --decoder /path/to/file_lora
@@ -25,8 +25,8 @@ import numpy as np
 if sys.platform == 'linux':
     import fcntl
 
-VERSION = '0.3.0'
-SFS = (10, 11, 12)
+VERSION = '0.3.1'
+SFS = (7, 10, 11, 12)
 CHANNEL_HZ = 915_000_000
 TUNE_HZ = CHANNEL_HZ + 250_000
 RATE = 1_000_000
@@ -244,7 +244,7 @@ def write_lines(events, counts, level, header, live, done):
 
 
 def main():
-    ap = argparse.ArgumentParser(description='SDR receiver for SF10-12 at 915.0 MHz')
+    ap = argparse.ArgumentParser(description='SDR receiver for SF7 and SF10-12 at 915.0 MHz')
     ap.add_argument('--decoder', required=True, help='path to rxx_lora file_lora, LDRO-patched')
     ap.add_argument('--gain', default='auto', help='rtl_sdr tuner gain in dB, or auto for its AGC')
     ap.add_argument('--cu8', help='play a rtl_sdr recording made at 915.25 MHz, 1 MS/s, in real time')
