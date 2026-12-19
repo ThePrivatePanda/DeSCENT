@@ -10,42 +10,42 @@
 
 :root {
   color-scheme: light;
-  --color-bg: #faf8f5;
-  --color-surface: #f1eee8;
-  --color-text: #201e1d;
-  --color-accent: #c67139;
-  --color-accent-2: #7a8a5e;
+  --color-bg: #dde0e4;
+  --color-surface: #d7dbe0;
+  --color-text: #111419;
+  --color-accent: #2a78d6;
+  --color-accent-2: #6f9c7d;
   --color-divider: color-mix(in srgb, var(--color-text) 16%, transparent);
 
-  --color-neutral-100: #ffffff;
-  --color-neutral-200: #f3f0eb;
-  --color-neutral-300: #e3dfd8;
-  --color-neutral-400: #c9c4bb;
-  --color-neutral-500: #a19786;
-  --color-neutral-600: #82796a;
-  --color-neutral-700: #645c50;
-  --color-neutral-800: #474238;
-  --color-neutral-900: #2e2b25;
+  --color-neutral-100: #eceef1;
+  --color-neutral-200: #e3e6ea;
+  --color-neutral-300: #cfd4da;
+  --color-neutral-400: #b8bec6;
+  --color-neutral-500: #9aa2ad;
+  --color-neutral-600: #747e8a;
+  --color-neutral-700: #4a535d;
+  --color-neutral-800: #353c45;
+  --color-neutral-900: #252a30;
 
-  --color-accent-100: #fff2eb;
-  --color-accent-200: #ffe1d0;
-  --color-accent-300: #ffc6a5;
-  --color-accent-400: #f6a06b;
-  --color-accent-500: #d67f48;
-  --color-accent-600: #b2622d;
-  --color-accent-700: #8c491a;
-  --color-accent-800: #643312;
-  --color-accent-900: #402310;
+  --color-accent-100: #edf4fd;
+  --color-accent-200: #d6e6fb;
+  --color-accent-300: #b3cff5;
+  --color-accent-400: #7eaaec;
+  --color-accent-500: #4a8ae0;
+  --color-accent-600: #2a6fc4;
+  --color-accent-700: #1a5aa8;
+  --color-accent-800: #123f78;
+  --color-accent-900: #0c2a52;
 
-  --color-accent-2-100: #f0fae1;
-  --color-accent-2-200: #e1eecc;
-  --color-accent-2-300: #ccdbb2;
-  --color-accent-2-400: #aebf92;
-  --color-accent-2-500: #8fa073;
-  --color-accent-2-600: #728157;
-  --color-accent-2-700: #56633f;
-  --color-accent-2-800: #3d472b;
-  --color-accent-2-900: #272e1b;
+  --color-accent-2-100: #eef7f1;
+  --color-accent-2-200: #dcefe2;
+  --color-accent-2-300: #bfdcc8;
+  --color-accent-2-400: #98c2a5;
+  --color-accent-2-500: #79a888;
+  --color-accent-2-600: #578a68;
+  --color-accent-2-700: #3d6b4c;
+  --color-accent-2-800: #2a4a35;
+  --color-accent-2-900: #1a2f22;
 
   --font-heading: "Caprasimo", system-ui, sans-serif;
   --font-heading-weight: 400;
@@ -63,34 +63,46 @@
   --radius-md: 16px;
   --radius-lg: 28px;
 
-  --shadow-sm: 0 1px 2px color-mix(in srgb, #2e2b25 14%, transparent);
-  --shadow-md: 0 3px 10px color-mix(in srgb, #2e2b25 16%, transparent);
-  --shadow-lg: 0 12px 32px color-mix(in srgb, #2e2b25 22%, transparent);
+  --shadow-sm: 0 1px 2px color-mix(in srgb, #252a30 14%, transparent);
+  --shadow-md: 0 3px 10px color-mix(in srgb, #252a30 16%, transparent);
+  --shadow-lg: 0 12px 32px color-mix(in srgb, #252a30 22%, transparent);
 
   /* Legibility floor, not in the handoff. Muted text is 70 % of the text colour: 55 % is
-     3.6:1 on the surface. Solid fills under white text use accent-700 (6.8:1); #c67139 is
-     3.6:1 and accent-600 4.49:1. Same in both themes, so not redefined for dark. */
+     3.7:1 on the surface. Solid fills under white text use accent-700 (6.8:1); #2a78d6 is
+     4.4:1 and accent-600 5.0:1. Same in both themes, so not redefined for dark. */
   --color-text-70: color-mix(in srgb, var(--color-text) 70%, transparent);
-  --color-fill: #8c491a;
-  --color-fill-hover: #643312;
-  --color-fill-2: #56633f;
+  /* Blue is action only. Trouble has its own two hues: amber for caution (a warn mark, the second click
+     before a write, a restart), red for a fault (a bad mark, a low cell, a failed step) */
+  /* Selection (a picked tab, filter, toggle, segment) and the small headings: blue and slate here; dark
+     keeps them on its sage */
+  --color-select-200: #d6e6fb;
+  --color-select-800: #123f78;
+  --color-select-fill: #1a5aa8;
+  --color-kicker: #4a535d;
+  --color-caution-200: #fbefd5;
+  --color-caution-800: #6b4500;
+  --color-alarm-700: #b3261e;
+  --color-alarm-fill: #b3261e;   /* a solid red mark under white text, the same in both themes */
+  --color-fill: #1a5aa8;
+  --color-fill-hover: #123f78;
+  --color-fill-2: #3d6b4c;
   /* A control's fill: one step off whatever it sits on. On a surface box the card colour instead */
   --color-control: var(--color-surface);
   --color-control-on-surface: var(--color-neutral-100);
-  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235f5c5a' stroke-width='2.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235b626c' stroke-width='2.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 
   /* Old names, plain hex: charts.js reads them through getComputedStyle,
      which hands back a color-mix() unresolved. */
-  --bg: #faf8f5;
-  --panel: #ffffff;
-  --sunk: #f1eee8;
-  --rule: #f3f0eb;
-  --rule-strong: #e3dfd8;
-  --ink: #201e1d;
-  --ink-2: #585656;
-  --ink-3: #5f5c5a;
-  --accent: #c67139;
-  --critical: #8c491a;
+  --bg: #dde0e4;
+  --panel: #eceef1;
+  --sunk: #d7dbe0;
+  --rule: #e3e6ea;
+  --rule-strong: #cfd4da;
+  --ink: #111419;
+  --ink-2: #474e57;
+  --ink-3: #4c535c;
+  --accent: #2a78d6;
+  --critical: #b3261e;
   /* E and W lines on a board's console: red and amber, as consoles print them */
   --console-e: #b3261e; --console-w: #8a5a00;
   /* a chart segment across missed packets, dashed; far enough from the orange series */
@@ -122,6 +134,8 @@
     --color-neutral-700: #b8b2ae; --color-neutral-800: #d7d3d3; --color-neutral-900: #f3f2f2;
     --color-accent-100: #4d170e; --color-accent-200: #5c2a1a; --color-accent-700: #f2a477; --color-accent-800: #ffc4b8;
     --color-accent-2-200: #272e1b; --color-accent-2-700: #b3c398; --color-accent-2-800: #ccdbb2;
+    --color-select-200: #272e1b; --color-select-800: #ccdbb2; --color-select-fill: #56633f; --color-kicker: #b3c398;
+    --color-caution-200: #4a3812; --color-caution-800: #f2d08a; --color-alarm-700: #f08a83;
     --color-control: #3a3736; --color-control-on-surface: #3a3736;
     --shadow-lg: 0 0 0 1px color-mix(in srgb, #f3f2f2 12%, transparent), 0 12px 32px rgba(0, 0, 0, .5);
     --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b6b4b4' stroke-width='2.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -140,6 +154,8 @@
   --color-neutral-700: #b8b2ae; --color-neutral-800: #d7d3d3; --color-neutral-900: #f3f2f2;
   --color-accent-100: #4d170e; --color-accent-200: #5c2a1a; --color-accent-700: #f2a477; --color-accent-800: #ffc4b8;
   --color-accent-2-200: #272e1b; --color-accent-2-700: #b3c398; --color-accent-2-800: #ccdbb2;
+    --color-select-200: #272e1b; --color-select-800: #ccdbb2; --color-select-fill: #56633f; --color-kicker: #b3c398;
+    --color-caution-200: #4a3812; --color-caution-800: #f2d08a; --color-alarm-700: #f08a83;
   --color-control: #3a3736; --color-control-on-surface: #3a3736;
   --shadow-lg: 0 0 0 1px color-mix(in srgb, #f3f2f2 12%, transparent), 0 12px 32px rgba(0, 0, 0, .5);
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b6b4b4' stroke-width='2.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -166,8 +182,8 @@ h2, h3 { margin: 0; font-weight: 600; }
 .spacer { flex: 1; }
 .muted { color: var(--color-text-70); }
 .good { color: var(--color-accent-2-700); }
-.warn, .serious { color: var(--color-accent-700); }
-.bad { color: var(--color-accent-700); font-weight: 600; }
+.warn, .serious { color: var(--color-caution-800); }
+.bad { color: var(--color-alarm-700); font-weight: 600; }
 
 /* ---------- controls ---------- */
 /* Pills. Buttons are transparent with a hairline, inputs and selects sit on the surface. */
@@ -197,12 +213,12 @@ button.primary:hover, .button.primary:hover { background: var(--color-fill-hover
 button.ghost, .button.ghost { border-color: transparent; background: transparent; color: var(--color-accent-700); padding: 0 6px; }
 button.ghost:hover, .button.ghost:hover { background: transparent; color: var(--color-accent-800); text-decoration: underline; }
 .block { width: 100%; justify-content: center; }
-button.on { background: var(--color-accent-2-200); border-color: transparent; color: var(--color-accent-2-800); }
+button.on { background: var(--color-select-200); border-color: transparent; color: var(--color-select-800); }
 button:disabled, select:disabled, input:disabled, .button.disabled { opacity: .45; cursor: default; }
 button:disabled:hover { background-color: transparent; }
 button.primary:disabled:hover { background: var(--color-fill); }
 .button.disabled { pointer-events: none; }
-input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--color-fill-2); }
+input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--color-select-fill); }
 input[type=range] { accent-color: var(--color-accent); }
 button.icon { width: var(--ch); padding: 0; justify-content: center; }
 button.icon svg { width: 18px; height: 18px; }
@@ -219,7 +235,7 @@ button.icon svg { width: 18px; height: 18px; }
 /* ---------- shared pieces ---------- */
 .kicker, .pane-head .kicker {
   font: 600 11px/1.3 var(--font-body); text-transform: uppercase; letter-spacing: .08em;
-  color: var(--color-accent-2-700); margin: 0;
+  color: var(--color-kicker); margin: 0;
 }
 .big { font-weight: 700; letter-spacing: -.02em; line-height: 1; }
 .note { color: var(--color-text-70); font-size: 12.5px; }
@@ -243,7 +259,7 @@ button.icon svg { width: 18px; height: 18px; }
   border: 1.5px solid var(--color-neutral-300); border-radius: 999px; background: transparent;
   color: var(--color-neutral-700); font: 600 12.5px/1.2 var(--font-body); cursor: pointer;
 }
-.fpill.on { background: var(--color-accent-2-200); border-color: var(--color-accent-2-200); color: var(--color-accent-2-800); }
+.fpill.on { background: var(--color-select-200); border-color: var(--color-select-200); color: var(--color-select-800); }
 /* "All 3 ▾": opens a list in place */
 button.expander, .expander { border: 0; background: none; padding: 0 4px; min-height: 0; color: var(--color-accent-700); font: 600 13px/1.4 var(--font-body); cursor: pointer; }
 .expander::after { content: " ▾"; }
@@ -277,8 +293,8 @@ pre.raw, .raw {
 }
 .mark.good { background: var(--color-accent-2-200); color: var(--color-accent-2-800); }
 .mark.off { background: var(--color-neutral-300); color: var(--color-neutral-800); }
-.mark.warn { background: var(--color-accent-200); color: var(--color-accent-800); }
-.mark.bad { background: var(--color-fill); color: #fff; }
+.mark.warn { background: var(--color-caution-200); color: var(--color-caution-800); }
+.mark.bad { background: var(--color-alarm-fill); color: #fff; }
 
 /* Validity letters L G M Q P S E F */
 .bits { display: inline-flex; gap: 3px; vertical-align: middle; }
@@ -286,8 +302,8 @@ pre.raw, .raw {
   display: inline-block; width: 17px; height: 17px; border-radius: 50%; border: 1.5px solid var(--color-divider);
   font: 700 11px/14px var(--font-body); text-align: center; color: var(--color-text);
 }
-.bits span.off, .bit.off { background: var(--color-accent-200); color: var(--color-accent-800); border-color: transparent; text-decoration: line-through; }
-.flag { color: var(--color-accent-700); font-weight: 600; font-size: 12.5px; margin-left: 6px; }
+.bits span.off, .bit.off { background: var(--color-caution-200); color: var(--color-caution-800); border-color: transparent; text-decoration: line-through; }
+.flag { color: var(--color-alarm-700); font-weight: 600; font-size: 12.5px; margin-left: 6px; }
 
 /* ---------- top bar ---------- */
 .bar {
@@ -295,7 +311,7 @@ pre.raw, .raw {
   min-height: 68px; padding: 10px 28px;
 }
 .brand { font: 400 22px/1 var(--font-heading); white-space: nowrap; }
-.brand span { font: 600 14px/1 var(--font-body); color: var(--color-accent-2-700); }
+.brand span { font: 600 14px/1 var(--font-body); color: var(--color-accent-700); }
 .views { display: flex; gap: 4px; min-width: 0; }
 .views button {
   display: inline-block; flex: none; max-width: 34ch; overflow: hidden; text-overflow: ellipsis;
@@ -305,7 +321,7 @@ pre.raw, .raw {
 /* Which screen is up changes at once: a fade left Live lit after a ?screen= load, and a
    background tab never finished it */
 .views button, .tabs button { transition: none; }
-.views button[aria-selected="true"] { background: var(--color-accent-2-200); color: var(--color-accent-2-800); }
+.views button[aria-selected="true"] { background: var(--color-select-200); color: var(--color-select-800); }
 .bar-right { flex: 1 1 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .mode { color: var(--color-text-70); font-size: 13px; }
 .strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
@@ -356,9 +372,9 @@ pre.raw, .raw {
 .banner {
   flex: none; display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   margin: 0 20px 16px; padding: 12px 20px; border-radius: var(--radius-md);
-  background: var(--color-accent-100); color: var(--color-accent-800); font-size: 13.5px;
+  background: var(--color-caution-200); color: var(--color-caution-800); font-size: 13.5px;
 }
-.banner button { color: inherit; border-color: color-mix(in srgb, var(--color-accent-800) 30%, transparent); }
+.banner button { color: inherit; border-color: color-mix(in srgb, var(--color-caution-800) 30%, transparent); }
 .grow { flex: 1; min-width: 0; }
 .replaybar {
   flex: none; display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap;
@@ -395,7 +411,7 @@ pre.raw, .raw {
 .units > .ghost { align-self: flex-start; margin: 0 14px 12px; }
 .summary { display: flex; gap: 4px 14px; flex-wrap: wrap; padding: 0 20px 2px; font-size: 13px; color: var(--color-text-70); }
 .summary b { font-weight: 700; color: var(--color-text); }
-.summary .issue b { color: var(--color-accent-700); }
+.summary .issue b { color: var(--color-alarm-700); }
 .issues { padding: 0 20px 4px; font-size: 13px; }
 .issues:empty { display: none; }
 .receivers { display: flex; flex-direction: column; gap: 4px; padding: 0 20px 14px; }
@@ -430,7 +446,7 @@ table { border-collapse: collapse; width: 100%; }
 .batt { display: inline-flex; align-items: center; gap: 7px; }
 .batt i { width: 26px; height: 10px; border: 1px solid var(--color-text-70); border-radius: 3px; padding: 1px; display: block; }
 .batt i b { display: block; height: 100%; background: var(--color-text-70); border-radius: 1px; }
-.batt.low { color: var(--color-accent-700); } .batt.low i { border-color: var(--color-accent-700); } .batt.low i b { background: var(--color-accent-700); }
+.batt.low { color: var(--color-alarm-700); } .batt.low i { border-color: var(--color-alarm-700); } .batt.low i b { background: var(--color-alarm-700); }
 
 .gens, .act { min-height: 22px; font-size: 12.5px; padding: 0 8px; margin-left: 4px; }
 tr.gen td { background: var(--color-neutral-200); font-size: 12.5px; }
@@ -463,7 +479,7 @@ tr.gen td.csid { font-weight: 600; padding-left: 20px; white-space: nowrap; }
 .list dd.v { text-align: right; font-weight: 700; font-size: 13px; padding-left: 8px; white-space: nowrap; }
 .list dd.u { color: var(--color-text-70); font-size: 11px; padding-left: 5px; align-self: center; }
 .list dd.v.stale { color: var(--color-text-70); font-weight: 400; }
-.list dd.v.sat { color: var(--color-accent-700); }
+.list dd.v.sat { color: var(--color-alarm-700); }
 
 /* The clear choices, opened in place under the detail head */
 .clear-opts { margin: 0 20px 10px; gap: 8px 16px; font-size: 13px; }
@@ -572,7 +588,7 @@ label.check { display: inline-flex; align-items: center; gap: 8px; cursor: point
 .foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 22px; border-top: 1px solid var(--color-neutral-200); }
 .seg { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--color-divider); border-radius: 999px; }
 .seg button { min-height: 30px; border: 0; }
-.seg button.on { background: var(--color-fill-2); color: #fff; }
+.seg button.on { background: var(--color-select-fill); color: #fff; }
 
 /* The second click before anything is written */
 .confirm {
@@ -580,7 +596,7 @@ label.check { display: inline-flex; align-items: center; gap: 8px; cursor: point
   border-radius: var(--radius-md); background: var(--color-accent-100); color: var(--color-accent-800);
 }
 .pane > .confirm { margin: 0 14px 14px; }
-.confirm button:not(.primary) { color: inherit; border-color: color-mix(in srgb, var(--color-accent-800) 30%, transparent); }
+.confirm button:not(.primary) { color: inherit; border-color: color-mix(in srgb, var(--color-caution-800) 30%, transparent); }
 .confirm .note { color: inherit; }
 
 /* A running job: its steps as the app reports them, then the bar */
@@ -594,7 +610,7 @@ label.check { display: inline-flex; align-items: center; gap: 8px; cursor: point
 .steps div > span:last-child:empty { display: none; }
 .steps .done { color: var(--color-text-70); }
 .steps .now { font-weight: 700; }
-.steps .failed { font-weight: 700; color: var(--color-accent-700); }
+.steps .failed { font-weight: 700; color: var(--color-alarm-700); }
 .track, .bar-track { height: 4px; background: var(--color-neutral-300); border-radius: 999px; margin: 8px 0 4px; overflow: hidden; }
 .bar-fill { height: 4px; background: var(--color-accent); border-radius: 999px; transition: width 300ms ease-out; }
 
@@ -633,7 +649,7 @@ p.step, p.outcome { margin-block: 8px; }
 .benchlive .boot { border-bottom: 1px solid var(--color-neutral-200); }
 .benchlive .boot .when { font-family: var(--font-mono); font-size: 12.5px; color: var(--color-text-70); }
 .benchlive pre.raw { border-radius: 0; padding: 8px 16px; }
-.benchlive pre.raw .boot { display: block; background: var(--color-accent-100); color: var(--color-accent-800); font-weight: 600; border: 0; padding: 0; }
+.benchlive pre.raw .boot { display: block; background: var(--color-caution-200); color: var(--color-caution-800); font-weight: 600; border: 0; padding: 0; }
 .benchlive pre.raw .bad { color: var(--console-e); font-weight: 600; }
 .benchlive pre.raw .warn { color: var(--console-w); }
 .benchlive .grid { margin: 0 16px 10px; width: calc(100% - 32px); }
@@ -686,7 +702,7 @@ details.fold > .pane > h3:first-child { display: none; }
 .toggle { grid-column: 2; grid-row: 1 / span 2; justify-self: start; position: relative; display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--color-control); cursor: pointer; }
 .toggle input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .toggle span { padding: 5px 14px; border-radius: 999px; font: 600 13px/1.2 var(--font-body); color: var(--color-neutral-700); }
-.toggle input:checked ~ .t-on { background: var(--color-accent-2-200); color: var(--color-accent-2-800); }
+.toggle input:checked ~ .t-on { background: var(--color-select-200); color: var(--color-select-800); }
 .toggle input:not(:checked) ~ .t-off { background: var(--color-neutral-300); color: var(--color-neutral-800); }
 .toggle:has(input:focus-visible) { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 

@@ -42,7 +42,7 @@
 #dash .stalebar b.lost { background: var(--color-accent); }
 #dash .ucard .u3 { display: flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; min-width: 0; }
 #dash .ucard .u3 i { font-style: normal; color: var(--color-text-70); }
-#dash .ucard .u3 .low { color: var(--color-accent-700); }
+#dash .ucard .u3 .low { color: var(--color-alarm-700); }
 #dash .ucard .u3 .rxn { margin-left: auto; font-size: 12.5px; color: var(--color-text-70); }
 #dash .ucard .u4 { margin-top: 7px; }
 #dash .ucard .u4 .sun { margin-left: 10px; font-size: 13px; vertical-align: middle; }
@@ -101,13 +101,13 @@
   display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
   margin: 0; padding: 3px 0; font: var(--font-heading-weight) 16px/1.3 var(--font-heading);
 }
-#dash .group h3 .kicker.bad { color: var(--color-accent-700); }
+#dash .group h3 .kicker.bad { color: var(--color-alarm-700); }
 /* Tight rows: on a Surface with browser chrome (1368 x 780) the charts need the height */
 #dash .group .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 2px 0; font-size: 13px; line-height: 1.35; }
 #dash .group .row .l { color: var(--color-text-70); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 #dash .group .row .v { font-weight: 700; white-space: nowrap; }
 #dash .group .row .v small { font-size: 12.5px; font-weight: 400; color: var(--color-text-70); }
-#dash .group .row .sat { color: var(--color-accent-700); }
+#dash .group .row .sat { color: var(--color-alarm-700); }
 /* Not valid: the kicker says it; the rows go to the muted ink, not the handoff's 45 %
    opacity, which is under the legibility floor */
 #dash .group.off .row .v { font-weight: 400; color: var(--color-text-70); }
