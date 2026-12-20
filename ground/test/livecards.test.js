@@ -228,8 +228,8 @@ test('a parked board heard by its ground packet shows the burst merged, each cod
 
   const u = fleetFrom([rx('A', 3), row({ fixAgeMin: [128, 256], fixAccM: [30, null] })]).units.get(21);
   const d = text(V.detailHtml(u, { state: 'OK', t: 38100, run: 1, runs: 1, rx: [{ name: 'Mast', rssi: -98, snr: 7.5 }], cfg }));
-  for (const w of ['Last ground packet', 'Position 42.443351, -76.501880 °', 'Fix age 2.1 h to 4.3 h', 'Fix accuracy 30 m and over',
-    'State of charge 80.6 %', 'Temperature 21.5 °C', 'Sun top 4.5–6.8 mV', 'Copies heard 3 of 8', 'Spreading factor SF7', 'Mast -98.0 / 7.50']) {
+  for (const w of ['Last ground packet', 'Latitude 42.443351 °', 'Longitude -76.501880 °', 'Fix age 2.1 h to 4.3 h', 'Fix accuracy 30 m and over',
+    'State of charge 80.6 %', 'Temperature 21.5 °C', 'Sun Top 4.5–6.8 mV', 'Copies heard 3 of 8', 'Spreading factor SF7', 'Mast -98.0 / 7.50']) {
     assert.ok(d.includes(w), w + ' in ' + d);
   }
 });

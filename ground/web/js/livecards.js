@@ -100,18 +100,18 @@
       : 'Last ground packet <b>' + clock(u.lastT) + '</b> · ' + ago(o.t - u.lastT) + ' ago';
     const head = '<div class="uhead"><span class="csid"><small>CSID</small>' + u.csid + '</span>' + stateMark(o.state) + mark('off', 'parked') +
       '<span class="when">' + when + ' · run ' + o.run + ' of ' + o.runs + '</span></div>';
-    const rows = [
-      row('Position', position(g), g.lat === null ? '' : '°'),
-      row('Fix age', fixAgeWords(g.fixAgeMin)),
-      row('Fix accuracy', g.lat === null ? '—' : accWords(g.fixAccM)),
-      row('State of charge', num(g.chargePct, 1), '%'),
-      row('Temperature', num(g.tempC, 1), '°C'),
-      row('Sun top', sunWords(g.sunTopMv), 'mV'),
-      row('Sun bottom', sunWords(g.sunBottomMv), 'mV'),
-      row('Copies heard', gr.copies + ' of ' + gr.expected),
-      row('Spreading factor', heardSf(u) || '—'),
-    ].concat((o.rx || []).map((r) => row(esc(r.name), num(r.rssi, 1) + ' / ' + num(r.snr, 2), 'dBm/dB')));
-    return head + '<div class="readings"><div class="col">' + group('Ground packet', rows) + '</div></div>';
+    const none = g.lat === null;
+    const cols = [
+      [group('Link', [row('Copies heard', gr.copies + ' of ' + gr.expected), row('Spreading factor', heardSf(u) || '—')]
+        .concat(rxRows(o.rx)))],
+      [group('GPS', [row('Latitude', none ? 'no position' : num(g.lat, 6), none ? '' : '°'),
+        row('Longitude', none ? '—' : num(g.lon, 6), none ? '' : '°'), row('Fix age', fixAgeWords(g.fixAgeMin)),
+        row('Fix accuracy', none ? '—' : accWords(g.fixAccM))], none)],
+      [group('Battery', [row('State of charge', num(g.chargePct, 1), '%')]),
+        group('Environment', [row('Temperature', num(g.tempC, 1), '°C')])],
+      [group('Sun', [row('Top', sunWords(g.sunTopMv), 'mV'), row('Bottom', sunWords(g.sunBottomMv), 'mV')])],
+    ];
+    return head + '<div class="readings">' + cols.map((c) => '<div class="col">' + c.join('') + '</div>').join('') + '</div>';
   }
 
   // o: {runs, staleMs, sel, cfg: {lowBatteryPct, weakRssiDbm}, heardBy}
@@ -179,6 +179,20 @@
   const row = (label, value, unit, cls) => '<div class="row' + (cls ? ' ' + cls : '') + '"><span class="l">' + label +
     '</span><span class="v">' + value + (unit ? ' <small>' + unit + '</small>' : '') + '</span></div>';
 
+  // One row a receiver: a parked board's burst reaches the same receiver once per copy, so its copies
+  // fold into a count with the best signal of them
+  function rxRows(list) {
+    const by = new Map();
+    for (const r of list || []) {
+      const g = by.get(r.name) || { name: r.name, n: 0, rssi: NaN, snr: NaN };
+      g.n += 1;
+      if (Number.isFinite(r.rssi) && !(r.rssi <= g.rssi)) g.rssi = r.rssi;
+      if (Number.isFinite(r.snr) && !(r.snr <= g.snr)) g.snr = r.snr;
+      by.set(r.name, g);
+    }
+    return [...by.values()].map((g) => row(esc(g.name) + (g.n > 1 ? ' · ' + g.n + ' copies' : ''), num(g.rssi, 1) + ' / ' + num(g.snr, 2), 'dBm/dB'));
+  }
+
   // A field whose validity bit is clear shows the last trusted value, or a dash
   function field(u, cfg, label, key, dec, unit) {
     const fd = P.FIELDS.find((x) => x.key === key);
@@ -236,7 +250,7 @@
       row('CRC', crc, Number.isFinite(d.crcReceived) ? d.crcReceived.toString(16).toUpperCase().padStart(4, '0') : ''),
       row('Packets', num(u.packets, 0)), row('Missed', num(u.missed, 0)), row('Resets', num(u.resets, 0)),
       row('Received', expected ? num(100 * u.packets / expected, 1) : '—', '%'),
-    ].concat((o.rx || []).map((r) => row(esc(r.name), num(r.rssi, 1) + ' / ' + num(r.snr, 2), 'dBm/dB')));
+    ].concat(rxRows(o.rx));
     const axes = (pre, dec, unit) => ['x', 'y', 'z'].map((a) => field(u, cfg, a.toUpperCase(), pre + a, dec, unit));
     const cols = [
       [group('Link', link)],

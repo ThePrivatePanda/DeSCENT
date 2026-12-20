@@ -703,6 +703,7 @@ impl Fleet {
                 u.receptions.clear();
                 u.best_rssi = f64::NAN;
                 u.best_snr = f64::NAN;
+                push_ground_history(&self.cfg, u, g, t);
             }
         }
         add_reception(u, rx, rssi, snr, sf, t);
@@ -1130,6 +1131,27 @@ fn push_history(cfg: &Config, u: &mut Unit, d: &Decoded, t: f64) {
     trim_history(cfg, u, false);
 }
 
+// One point a burst, not a copy: what the ground packet carries (position, charge, temperature),
+// and a gap in every field it doesn't, so a parked board's charts keep moving without inventing values
+fn push_ground_history(cfg: &Config, u: &mut Unit, g: &Ground, t: f64) {
+    let h = &mut u.history;
+    h.t.push(js_round(t) / 1000.0);
+    for s in &mut h.series[..3] {
+        s.push(f64::NAN);
+    }
+    for (k, (name, _, _)) in GROUPED.iter().enumerate() {
+        let v = match *name {
+            "lat" if g.position() => g.lat,
+            "lon" if g.position() => g.lon,
+            "temp" => g.temp_c().unwrap_or(f64::NAN),
+            "battery" => g.charge_pct().unwrap_or(f64::NAN),
+            _ => f64::NAN,
+        };
+        h.series[3 + k].push(v);
+    }
+    trim_history(cfg, u, false);
+}
+
 // How many points to drop off the front: everything older than the retention time,
 // which is honoured exactly since it decides what the charts show, and whatever is past
 // the point cap. The cap is only a memory guard, so ingest lets it drift by SLACK points
@@ -1408,6 +1430,23 @@ mod tests {
         assert_eq!(d.value("counter"), Some(COUNTER as f64));
         assert_eq!(d.value("battery"), Some(BATTERY as f64));
         assert_eq!(d.value("validity"), Some(VALIDITY as f64));
+    }
+
+    // A parked board's charts move with its bursts: one point a burst, what the packet carries
+    #[test]
+    fn ground_bursts_add_one_chart_point_each() {
+        let mut f = Fleet::new(Config::default());
+        let t0 = 1_000_000.0;
+        for (copy, at) in [(0, 0.0), (1, 1300.0), (5, 6400.0)] {
+            feed(&mut f, "a", &gpkt(21, copy, 50, "-110"), t0 + at);
+        }
+        feed(&mut f, "a", &gpkt(21, 0, 5, "-110"), t0 + 300_000.0);
+        let h = &f.unit("21").unwrap().history;
+        let at = |name: &str| 3 + GROUPED.iter().position(|g| g.0 == name).unwrap();
+        assert_eq!(h.t, [t0 / 1000.0, (t0 + 300_000.0) / 1000.0], "one point a burst, not a copy");
+        assert_eq!(h.series[at("battery")], [50.0 * 100.0 / 62.0, 5.0 * 100.0 / 62.0]);
+        assert_eq!((h.series[at("temp")][0], h.series[at("lat")][0] > 42.4), (21.5, true));
+        assert!(h.series[at("ax")][0].is_nan() && h.series[at("pressure")][1].is_nan(), "a gap where the packet carries nothing");
     }
 
     // Copies of one burst are one reading with the best RSSI and how many arrived; the same copy
