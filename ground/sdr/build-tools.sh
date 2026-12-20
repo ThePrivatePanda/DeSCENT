@@ -99,7 +99,9 @@ cp fftw-$FFTW/COPYING "$t/fftw-COPYING"
 cp libusb-$LIBUSB/COPYING "$t/libusb-COPYING"
 cp "$here/rxx_lora-ldro.patch" "$here/rxx_lora-stdin.patch" "$here/rtl-sdr-stdout.patch" "$t/patches/"
 if [ $os = linux ]; then
-    curl -fsSL -o "$t/musl-COPYRIGHT" https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT
+    # musl's own git server is often unreachable from CI; the same file from a GitHub mirror of musl
+    curl -fsSL -m 30 -o "$t/musl-COPYRIGHT" https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT ||
+        curl -fsSL -o "$t/musl-COPYRIGHT" https://raw.githubusercontent.com/kraj/musl/master/COPYRIGHT
 fi
 if [ $os = windows ]; then
     cp "$MINGW_PREFIX/share/licenses/winpthreads/COPYING" "$t/winpthreads-COPYING"
