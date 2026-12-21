@@ -370,12 +370,14 @@ static bool pollUntil(I2cBus &bus, System &system, uint16_t timeoutMs, bool (*do
 enum class Enable : uint8_t { NotSent, Sent, Confirmed };
 
 // Set Feature (BNO085 datasheet Figure 1-33)
-static Status sendSetFeature(I2cBus &bus, uint8_t reportId, uint8_t flags, uint32_t intervalUs)
+static Status sendSetFeature(I2cBus &bus, uint8_t reportId, uint8_t flags, uint32_t intervalUs, uint16_t change = 0)
 {
   uint8_t command[kSh2SetFeatureLength] = {0};
   command[0] = kSh2SetFeature;
   command[1] = reportId;
   command[2] = flags;
+  command[3] = static_cast<uint8_t>(change);
+  command[4] = static_cast<uint8_t>(change >> 8);
   command[5] = static_cast<uint8_t>(intervalUs);
   command[6] = static_cast<uint8_t>(intervalUs >> 8);
   command[7] = static_cast<uint8_t>(intervalUs >> 16);
@@ -904,7 +906,8 @@ Status Imu::sleep()
   // queued are read by drainAsleep(). Not armed, it still sleeps, and the tilt check at each wake is left
   stabilityExited = false;
   if (kWakeOnMotion &&
-      sendSetFeature(bus_, kSh2StabilityDetector, kSh2FeatureWake | kSh2FeatureAlwaysOn, kSh2StabilityIntervalUs) != Status::Ok) {
+      sendSetFeature(bus_, kSh2StabilityDetector, kSh2FeatureChangeEnabled | kSh2FeatureWake | kSh2FeatureAlwaysOn,
+                     kSh2StabilityIntervalUs, 1) != Status::Ok) {
     LOG_W(Imu, "sleep") {
       line.field("ok", false);
       line.field("step", "arm");

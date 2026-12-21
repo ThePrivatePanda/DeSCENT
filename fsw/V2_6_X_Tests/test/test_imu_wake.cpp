@@ -35,6 +35,7 @@ struct Hub
   int stabilityArms = 0;   // Set Features for the stability detector
   uint8_t stabilityFlags = 0;
   uint32_t stabilityUs = 0;
+  uint16_t stabilityChange = 0;
   int resets = 0;
   uint32_t lastReportMs = 0;
   uint8_t seq[5] = {0, 0, 0, 0, 0};
@@ -120,6 +121,7 @@ struct Hub
       if (cargo[1] == kSh2StabilityDetector) {
         ++stabilityArms;
         stabilityFlags = cargo[2];
+        stabilityChange = static_cast<uint16_t>(cargo[3] | cargo[4] << 8);
         stabilityUs = static_cast<uint32_t>(cargo[5] | cargo[6] << 8 | cargo[7] << 16) | static_cast<uint32_t>(cargo[8]) << 24;
       }
       for (uint8_t i = 0; i < 4; ++i) {
@@ -374,8 +376,9 @@ int main()
   // parked: each sleep turns the stability detector on as an always-on wake sensor first, and its
   // reports come on the wake channel, which only drainAsleep() reads while asleep
   hub.stabilityArms = 0;
-  check(imu.sleep() == Status::Ok && hub.stabilityArms == 1 && hub.stabilityFlags == (kSh2FeatureWake | kSh2FeatureAlwaysOn) &&
-        hub.stabilityUs == kSh2StabilityIntervalUs && !hub.awake, "sleep: Set Feature 0x1C first, wake and always-on, 1 Hz, then the sleep");
+  check(imu.sleep() == Status::Ok && hub.stabilityArms == 1 &&
+        hub.stabilityFlags == (kSh2FeatureChangeEnabled | kSh2FeatureWake | kSh2FeatureAlwaysOn) && hub.stabilityChange == 1 &&
+        hub.stabilityUs == kSh2StabilityIntervalUs && !hub.awake, "sleep: Set Feature 0x1C first, on a change of 1, wake and always-on, then the sleep");
   check(!imu.drainAsleep() && hub.out.empty(), "asleep: its 0xFC reply read out, no movement");
   hub.send(kShtpChannelWake, {kSh2StabilityDetector, 0, 0, 0, 1, 0});
   check(!imu.drainAsleep() && hub.out.empty(), "stable entered on the wake channel: read, no movement");
@@ -433,7 +436,7 @@ int main()
   serviceFor(200);
   check(imu.data().valid, "reports flowing after the pin reset");
   hub.stabilityArms = 0;
-  check(imu.sleep() == Status::Ok && hub.stabilityArms == 1 && hub.stabilityFlags == (kSh2FeatureWake | kSh2FeatureAlwaysOn),
+  check(imu.sleep() == Status::Ok && hub.stabilityArms == 1 && hub.stabilityFlags == (kSh2FeatureChangeEnabled | kSh2FeatureWake | kSh2FeatureAlwaysOn),
         "after the pin reset the next sleep arms the detector again");
   imu.wake();
   imu.resetHub();
