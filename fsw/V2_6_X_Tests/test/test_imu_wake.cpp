@@ -38,6 +38,7 @@ struct Hub
   int resets = 0;
   uint32_t lastReportMs = 0;
   uint8_t seq[5] = {0, 0, 0, 0, 0};
+  bool zeroQuaternion = false;   // the rotation vector all zeros, as a waking hub can send it
   std::deque<std::vector<uint8_t>> out;
   bool inPacket = false;
   size_t offset = 0;
@@ -141,6 +142,9 @@ struct Hub
       std::vector<uint8_t> r(i == 3 ? kSh2RotationVectorLength : kSh2ReportLength, 0);
       r[0] = kReportIds[i];
       r[4] = 0x10;
+      if (i == 3 && !zeroQuaternion) {
+        r[11] = 0x40;   // real 1.0 in Q14, a unit quaternion
+      }
       cargo.insert(cargo.end(), r.begin(), r.end());
     }
     send(kShtpChannelReports, cargo);
@@ -283,6 +287,23 @@ int main()
   const uint32_t healthyMs = fakeNow - start;
   printf("     healthy wake took %u ms\n", healthyMs);
   check(woke == Status::Ok && healthyMs < ChipSatConfig::kImuWakeBudgetMs, "a hub that answers wakes Ok inside the budget");
+
+  imu.sleep();
+  hub.zeroQuaternion = true;
+  fakeNow += 150;
+  const uint32_t asleepAt = fakeNow;
+  imu.wake();
+  for (int i = 0; i < 20; ++i, fakeNow += 10) {
+    imu.service();
+  }
+  const ChipSatSensors::IMUData &zero = imu.data();
+  check(zero.orientationUpdatedMs < asleepAt && zero.linearAccelerationUpdatedMs > asleepAt,
+        "a zero quaternion is no orientation, the other reports still count");
+  hub.zeroQuaternion = false;
+  for (int i = 0; i < 20; ++i, fakeNow += 10) {
+    imu.service();
+  }
+  check(imu.data().orientationUpdatedMs > asleepAt && imu.data().orientation.real > 0.99f, "and the next unit one is");
 
   imu.sleep();
   hub.answering = false;   // takes writes, says nothing

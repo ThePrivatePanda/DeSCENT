@@ -857,6 +857,13 @@ bool Imu::update()
       continue;
     }
     const float *v = slots[i].v;
+    // The hub can send a zero quaternion as it wakes. That is no orientation, and taken as one it reads
+    // as lying flat: board 21 standing at 72 degrees woke 29 times "tilted" on 2026-12-19
+    const float norm2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3];
+    if (i == 3 && (norm2 < 0.9f || norm2 > 1.1f)) {
+      slots[i].fresh = false;
+      continue;
+    }
     if (i < 3) {
       vectors[i]->x = v[0];
       vectors[i]->y = v[1];
