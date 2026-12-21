@@ -8,7 +8,8 @@
 // build.rs), unpacked into the data folder the first time the SDR is turned on. They are started
 // directly, never through a shell. rtl_sdr gets a process group of its own so command.rs can end
 // it alone; the decoders then see the end of their stdin and finish. If the app dies, rtl_sdr's
-// next write fails and it exits, and the decoders follow it the same way.
+// next write fails and it exits, and the decoders follow it the same way. A decoder that exits, or
+// stops taking samples, while rtl_sdr runs ends the whole run, and command.rs starts it again.
 use crate::json::{bool_field, int_field, num_field, str_field};
 use nusb::MaybeFuture;
 use sha2::{Digest, Sha256};
@@ -16,6 +17,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +30,10 @@ const RATE: f64 = 1_000_000.0;
 const CHUNK: usize = 1 << 18;   // bytes of u8 IQ, 131 ms
 const TAPS: usize = 64;
 const QUEUED: usize = 64;       // chunks waiting for one decoder, 8 s
+// A decoder whose queue has stayed full this long has stopped taking samples. On 2026-12-19 all four
+// stopped decoding at once and hung for hours before they exited
+const STALLED: Duration = Duration::from_secs(30);
+const LAST_WORDS: usize = 5;    // lines of a decoder's stderr kept for when it ends
 
 // The RTL2832U sticks rtl-sdr 2.0.3 knows (known_devices in librtlsdr.c), by USB vendor and product.
 const DONGLES: &[(u16, u16)] = &[
@@ -65,6 +71,8 @@ const DONGLE_FAILURES: [(&str, u8, &str); 8] = [
     ("Library error", 4, GONE),
     ("samples lost, exiting", 4, GONE),
 ];
+
+const DECODER_GONE: &str = "A LoRa decoder (file_lora) stopped or stopped taking samples, so the SDR starts again";
 
 // What file_lora warns about once it has a LoRa header, as the spec's ERR codes
 const DECODER_WARNINGS: [(&str, i32); 2] = [("header checksum invalid", -24), ("frame ended after", -1)];
@@ -256,7 +264,7 @@ struct Counts {
 enum Heard {
     Frame(u32, String),
     Warning(u32, i32),
-    Ended,             // a decoder's stdout closed
+    Ended(u32, Vec<String>),   // a decoder's stdout closed, with the last lines of its stderr
     Said(String),      // a line rtl_sdr wrote on stderr
 }
 
@@ -331,22 +339,32 @@ fn spawn_decoder(tools: &Path, sf: u32, heard: &mpsc::Sender<Heard>) -> Result<(
         .map_err(|e| format!("could not start {}: {}", path.display(), e))?;
     let (out, err, mut stdin) = (child.stdout.take().unwrap(), child.stderr.take().unwrap(), child.stdin.take().unwrap());
     let tx = heard.clone();
+    let said = std::thread::spawn(move || {
+        let mut last = std::collections::VecDeque::new();
+        for raw in BufReader::new(err).split(b'\n').map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&raw).trim_end().to_string();
+            let warning = DECODER_WARNINGS.iter().find(|(text, _)| line.contains(text));
+            match warning {
+                Some(&(_, code)) => {
+                    let _ = tx.send(Heard::Warning(sf, code));
+                }
+                None if !line.is_empty() => {
+                    if last.len() == LAST_WORDS {
+                        last.pop_front();
+                    }
+                    last.push_back(line);
+                }
+                None => {}
+            }
+        }
+        Vec::from(last)
+    });
+    let tx = heard.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             let _ = tx.send(Heard::Frame(sf, line));
         }
-        let _ = tx.send(Heard::Ended);
-    });
-    let tx = heard.clone();
-    std::thread::spawn(move || {
-        for raw in BufReader::new(err).split(b'\n').map_while(Result::ok) {
-            let line = String::from_utf8_lossy(&raw);
-            for (text, code) in DECODER_WARNINGS {
-                if line.contains(text) {
-                    let _ = tx.send(Heard::Warning(sf, code));
-                }
-            }
-        }
+        let _ = tx.send(Heard::Ended(sf, said.join().unwrap_or_default()));
     });
     // One writer each, so a decoder that falls behind loses its own samples and holds up no other.
     let (queue, chunks) = mpsc::sync_channel::<Arc<Vec<u8>>>(QUEUED);
@@ -441,11 +459,16 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
     drop(tx);
 
     let counts = Arc::new(Mutex::new(Counts::default()));
+    // set by the reader: the samples have ended, so a decoder ending now is the end of the run; and a
+    // decoder has stopped taking them
+    let samples_ended = Arc::new(AtomicBool::new(false));
+    let stalled = Arc::new(AtomicBool::new(false));
     std::thread::spawn({
-        let counts = counts.clone();
+        let (counts, samples_ended, stalled) = (counts.clone(), samples_ended.clone(), stalled.clone());
         move || {
             let mut front = FrontEnd::new();
             let mut raw = vec![0u8; CHUNK];
+            let mut full_since = vec![None; queues.len()];
             loop {
                 let n = fill(&mut reader, &mut raw) & !1;
                 if n == 0 {
@@ -454,9 +477,15 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
                 let (iq, clipped, floor) = front.push(&raw[..n]);
                 let iq = Arc::new(iq);
                 let mut lost = false;
-                for q in &queues {
+                for (q, since) in queues.iter().zip(&mut full_since) {
                     if live {
-                        lost |= matches!(q.try_send(iq.clone()), Err(TrySendError::Full(_)));
+                        let full = matches!(q.try_send(iq.clone()), Err(TrySendError::Full(_)));
+                        lost |= full;
+                        if !full {
+                            *since = None;
+                        } else if since.get_or_insert_with(Instant::now).elapsed() >= STALLED {
+                            stalled.store(true, Ordering::Relaxed);
+                        }
                     } else {
                         let _ = q.send(iq.clone());
                     }
@@ -481,12 +510,14 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
                     }
                 }
             }
+            samples_ended.store(true, Ordering::Relaxed);
         }
     });
 
     let (mut ok, mut errors) = (0u32, 0u32);
     let mut fatal: Option<(u8, &str)> = None;
     let mut open = SFS.len();
+    let mut decoder_gone = false;
     let mut next_header = began;
     let mut next_hb = began;
     let heartbeat = |ok: u32, errors: u32, out: &mut dyn FnMut(Out)| {
@@ -501,6 +532,14 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
         out(Out::Line(format!("HB,{},{},{},ovf={},drop=0{}", began.elapsed().as_millis(), ok, errors, ovf, level_fields(&mut c))));
     };
     while open > 0 {
+        // a decoder gone while the samples still come: end the whole run, so the app starts it again
+        // instead of running deaf with rtl_sdr blocked on a pipe nobody reads
+        if stalled.load(Ordering::Relaxed) && !decoder_gone {
+            decoder_gone = true;
+            for c in rtl.iter_mut().chain(&mut children) {
+                let _ = c.kill();
+            }
+        }
         let now = Instant::now();
         if now >= next_header {
             out(Out::Line(header.clone()));
@@ -519,8 +558,19 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
                 }
             },
             Ok(Heard::Warning(sf, code)) => format!("ERR,{},,,sf={}", code, sf),
-            Ok(Heard::Ended) => {
+            Ok(Heard::Ended(sf, last)) => {
                 open -= 1;
+                if live && !samples_ended.load(Ordering::Relaxed) || stalled.load(Ordering::Relaxed) {
+                    for text in last {
+                        out(Out::Said(format!("file_lora at SF{}: {}", sf, text)));
+                    }
+                    if !decoder_gone {
+                        decoder_gone = true;
+                        for c in rtl.iter_mut().chain(&mut children) {
+                            let _ = c.kill();
+                        }
+                    }
+                }
                 continue;
             }
             Ok(Heard::Said(text)) => {
@@ -558,6 +608,7 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
     Ok(Some(match fatal {
         Some((3, _)) if without_winusb() => (3, ZADIG),
         Some(f) => f,
+        None if decoder_gone => (1, DECODER_GONE),
         None => (1, "rtl_sdr stopped without saying why"),
     }))
 }
@@ -703,6 +754,36 @@ mod tests {
         let none = r#"{"packet":"AA==","len":1,"snr_db":1.0,"crc_present":false,"crc_valid":null,"cfo_hz":0.0}"#;
         assert_eq!(frame_line(11, none).unwrap(), "ERR,-1,,1.00,sf=11,hex=00");
         assert_eq!(frame_line(11, "decoder says hello"), None);
+    }
+
+    // Stand-ins: rtl_sdr streams zeros at about the real rate, and every file_lora takes its samples
+    // but SF10's, which says why and exits
+    #[cfg(unix)]
+    #[test]
+    fn a_decoder_that_dies_ends_the_run_with_its_last_words() {
+        use std::os::unix::fs::PermissionsExt;
+        let tools = std::env::temp_dir().join(format!("dg-sdr-dies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tools);
+        std::fs::create_dir_all(&tools).unwrap();
+        let scripts = [
+            ("rtl_sdr", "#!/bin/sh\nwhile :; do head -c 262144 /dev/zero || exit; sleep 0.13; done\n"),
+            ("file_lora", "#!/bin/sh\ncase \"$*\" in \"-s 10 \"*) echo 'std::bad_alloc' >&2; sleep 0.3; exit 1;; esac\nexec cat >/dev/null\n"),
+        ];
+        for (name, text) in scripts {
+            std::fs::write(tools.join(name), text).unwrap();
+            std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let began = Instant::now();
+        let mut said = Vec::new();
+        let ran = run(&tools, Input::Dongle { gain: None }, "T", |_| {}, &mut |o| {
+            if let Out::Said(text) = o {
+                said.push(text);
+            }
+        });
+        assert_eq!(ran, Ok(Some((1, DECODER_GONE))));
+        assert!(began.elapsed() < Duration::from_secs(5), "took {:?}", began.elapsed());
+        assert!(said.contains(&String::from("file_lora at SF10: std::bad_alloc")), "{:?}", said);
+        std::fs::remove_dir_all(&tools).unwrap();
     }
 
     #[test]
