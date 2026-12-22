@@ -108,10 +108,12 @@ constexpr size_t   kConsoleTxBufferBytes = 2048;
 constexpr uint8_t kLedLevelAtBoot = LOW;
 constexpr uint8_t kLedLevelDuringTx = LOW;
 constexpr uint8_t kLedLevelAfterTx = LOW;
-// One blink when the watchdog is fed, at most once per Stop1 stretch (kSleepMaxMs). The blink waits
-// with the chip awake: lit through the next Stop1 it would cost what it saves
-constexpr uint32_t kLedBlinkEveryMs = 4000;
-constexpr uint32_t kLedBlinkUs = 300000;   // shorter can't be seen (the user, 2026-12-15)
+// A 1 s blink every 30 s (the user, 2026-12-22). Never a wait: awake the loop turns it off again a
+// second later, as a 300 ms delay filled the GPS port's 64 bytes and lost NAV-PVTs. Parked the lit
+// second is a Stop1 of its own, the pin keeping its level, so the LED costs its current / 30; 300 ms
+// every 4 s waited out awake cost 0.59 mA
+constexpr uint32_t kLedBlinkEveryMs = 30000;
+constexpr uint32_t kLedBlinkMs = 1000;
 
 // How the loop runs. Sensors keep their own pace, a packet takes the newest reading each one has as
 // long as it is younger than its limit here, and anything older goes out with its validity bit clear
@@ -284,17 +286,40 @@ constexpr uint32_t kParkedCopyGuardMs = 100;
 constexpr uint8_t  kGroundPacketSf = 7;
 static_assert(kParkedCopies >= 1 && kParkedCopies <= 8, "the ground packet's copy field is 3 bits");
 static_assert(kParkedCopySlotMs > 2 * kParkedCopyGuardMs, "a window this short leaves no room to spread the copies");
-// Parked, one barometer reading every kParkedBaroEveryChunks Stop1 chunks (kSleepMaxMs), about 20 s. One
+// Parked in Nominal, 1 chooses the wake interval from the fuel gauge (Battery.h parkedWakeFromGauge),
+// once a kParkedBucketMs, from the last hour parked; 0 keeps the settings' parked wake interval. Without
+// an hour parked, or a gauge reading, it is the settings' one either way. Low and Critical keep
+// kParkedWakeLowMs. Our gauge driver only, the library one doesn't read CRATE
+#ifndef CHIPSAT_PARKED_ADAPTIVE
+#define CHIPSAT_PARKED_ADAPTIVE 0
+#endif
+#if CHIPSAT_PARKED_ADAPTIVE && CHIPSAT_GAUGE_DRIVER != CHIPSAT_DRIVER_OWN
+#error "CHIPSAT_PARKED_ADAPTIVE=1 needs our gauge driver (CHIPSAT_GAUGE_DRIVER=2): only it reads the gauge's charge rate"
+#endif
+constexpr bool     kParkedAdaptive = CHIPSAT_PARKED_ADAPTIVE != 0;
+// ms, shortest first: the shortest whose predicted drain fits the budget, the longest when none does
+// (the user, 2026-12-22)
+constexpr uint32_t kParkedRungsMs[] = {300000, 600000, 1800000, 7200000, 14400000, 21600000};
+constexpr float    kParkedReservePct = 20.0f;   // % the budget never spends; at or under it, the longest rung
+constexpr float    kParkedHorizonH = 24.0f;     // h the charge over the reserve has to last
+constexpr uint32_t kParkedBucketMs = 600000;    // the drain and the wakes are kept per this much parked time
+constexpr uint8_t  kParkedBuckets = 6;          // the hour the drain is averaged over
+// mAh one wake costs, by kind. Provisional until measured on the supply: the 55-byte SF12 packet from a
+// measured 510 mAs, the burst of SF7 copies modelled, not measured
+constexpr float    kPacketWakeMah = 0.142f;
+constexpr float    kBurstWakeMah = 0.034f;
+// Parked, one barometer reading every kParkedBaroEveryChunks Stop1 chunks (kSleepMaxMs), about 30 s. One
 // more than kParkedStepM off the ground keeps the MCU up reading it every kEnvIntervalMs for
 // kParkedWatchMs, each reading to the phase, so a climb or a descent (kDescentM) wakes the board for
 // good. Both provisional until the barometer is tested
 constexpr float    kParkedStepM = 3.0f;
 constexpr uint32_t kParkedWatchMs = 10000;
-// Not every chunk: the motion wake catches a board being moved, so this is for one carried up level,
-// seen within the ~20 s (decided 2026-12-03). The gauge is read on the same chunk, and a wake's packet
-// takes that reading while it is younger than kParkedGaugeMaxAgeMs; 5 s under kGaugeMaxAgeMs leaves the
-// wake time to reach its packet with the soc still valid
-constexpr uint32_t kParkedBaroEveryChunks = 5;
+// Every chunk, a chunk being most of the LED's 30 s: the motion wake catches a board being moved,
+// so this is for one carried up level, seen within the ~30 s (decided 2026-12-03, 2026-12-22).
+// The gauge is read on the same chunk, and a wake's packet takes that reading while it is younger than
+// kParkedGaugeMaxAgeMs; 5 s under kGaugeMaxAgeMs leaves the wake time to reach its packet with the soc
+// still valid
+constexpr uint32_t kParkedBaroEveryChunks = 1;
 constexpr uint32_t kParkedGaugeMaxAgeMs = kGaugeMaxAgeMs - 5000;
 // Gravity this far from where it lay when it fell asleep is a board that was moved: awake again. The
 // same 15 deg as kTurnedRad, picked, not measured. Gravity only, so the heading the magnetometer
@@ -356,7 +381,11 @@ constexpr uint32_t kTxIntervalMs = CHIPSAT_TX_INTERVAL_MS;
 // Resets the board if the code hangs. Longest stretch with no wait in it is ~1.8 s (GPS setup with no
 // receiver), by reading, not measured. 32 s at most on this chip
 constexpr uint32_t kWatchdogTimeoutMs = 5000;
+// Parked, over a whole Stop1 chunk (kSleepMaxMs). The IWDG and LPTIM1, which times the Stop1, both
+// count LSI, so its few % of error moves both alike
+constexpr uint32_t kParkedWatchdogMs = 32000;
 static_assert(kWatchdogTimeoutMs >= 1 && kWatchdogTimeoutMs <= 32000, "IWatchdog ignores anything outside this");
+static_assert(kParkedWatchdogMs >= 1 && kParkedWatchdogMs <= 32000, "IWatchdog ignores anything outside this");
 
 // At boot a packet goes out between sensor starts if the last one is older than this
 constexpr uint32_t kBootKeepAliveMs = 1000;
@@ -515,7 +544,10 @@ constexpr bool kWakeOnMotion = CHIPSAT_IMU_DRIVER == CHIPSAT_DRIVER_OWN;
 constexpr bool kBenchSleep = CHIPSAT_BENCH_SLEEP != 0;
 constexpr bool kBenchParked = CHIPSAT_BENCH_PARKED != 0 || kBenchSleep;
 constexpr bool kBenchNoCell = CHIPSAT_BENCH_NO_CELL != 0;
-constexpr uint32_t kSleepMaxMs = 4000;   // one Stop1 at most: the IWDG (kWatchdogTimeoutMs) keeps counting through it
+// One Stop1 at most: the IWDG (kParkedWatchdogMs) keeps counting through it. The LED's dark part, so a
+// parked cycle is 29 s dark and 1 s lit
+constexpr uint32_t kSleepMaxMs = kLedBlinkEveryMs - kLedBlinkMs;
+static_assert(kSleepMaxMs < kParkedWatchdogMs, "a Stop1 chunk has to end before the watchdog does");
 
 // Sensor watchdogs (app/Health.h), all ms
 constexpr uint32_t kHealthGapMs = 200;                 // between any two recovery steps

@@ -359,7 +359,10 @@ FlightController::Send FlightController::sendHow() const
 
 uint32_t FlightController::parkedWakeMs() const
 {
-  return band_ == Band::Nominal ? ChipSatSettings::parkedWakeMs(ChipSatSettings::active()) : kParkedWakeLowMs;
+  if (band_ != Band::Nominal) {
+    return kParkedWakeLowMs;
+  }
+  return gaugeWakeMs_ != 0 ? gaugeWakeMs_ : ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
 }
 
 bool FlightController::configRadio()
@@ -428,13 +431,22 @@ void FlightController::loop()
   system_.feedWatchdog();
   if (kBenchSleep && asleep_ && !(flashLog_.ready() && (flashLog_.waiting() > 0 || flashLog_.busy()))) {
     flash_.pause();
+    led_.off();
     LOG_I(Boot, "bench") { line.field("sleep", true); }
     console_.flush();
     system_.sleepForever();
   }
-  if (system_.nowMs() - ledBlinkMs_ >= kLedBlinkEveryMs) {
+  // Off again here kLedBlinkMs later, never a wait; parked the lit second is a Stop1 (restUntilDue).
+  // Never lit through a parked wake, which can be a 2 min GPS search
+  const uint32_t ledMs = system_.nowMs() - ledBlinkMs_;
+  const bool waking = asleep_ && transmitDue();
+  if (ledLit_ && (ledMs >= kLedBlinkMs || waking)) {
+    led_.off();
+    ledLit_ = false;
+  } else if (!ledLit_ && ledMs >= kLedBlinkEveryMs && !waking) {
     ledBlinkMs_ = system_.nowMs();
-    led_.blink();
+    led_.on();
+    ledLit_ = true;
   }
   if (const char *lost = system_.takeClockFailure()) {
     LOG_E(Boot, "clock") {
@@ -465,9 +477,9 @@ void FlightController::loop()
 }
 
 // Parked between wakes. The chip only stays up while something waits to be written or an erase runs,
-// then Stop1 until the next wake, kSleepMaxMs at a time, with the gauge and a barometer reading after
-// every kParkedBaroEveryChunks of them. The IMU's INT is looked at before every Stop1, so after each
-// one too
+// then Stop1 until the next wake or the LED's next change, so its lit second is a Stop1 of its own,
+// with the gauge and a barometer reading after every kParkedBaroEveryChunks of the dark ones. The
+// IMU's INT is looked at before every Stop1, so after each one too
 void FlightController::restUntilDue()
 {
   if (flashLog_.ready() && (flashLog_.waiting() > 0 || flashLog_.busy())) {
@@ -488,15 +500,17 @@ void FlightController::restUntilDue()
 #endif
   if (kDeepSleepWhenLanded) {
     console_.flush();
-#if CHIPSAT_PARKED_BURST
     uint32_t forMs = previousReadMs_ + txIntervalMs_ - system_.nowMs();
+    const uint32_t ledMs = ledBlinkMs_ + (ledLit_ ? kLedBlinkMs : kLedBlinkEveryMs) - system_.nowMs();
+    if (ledMs < forMs) {
+      forMs = ledMs;
+    }
+#if CHIPSAT_PARKED_BURST
     if (copiesLeft_ > 0 && copyDueMs_ - now < forMs) {
       forMs = copyDueMs_ - now;
     }
-    imuIntFell_ = system_.sleepFor(forMs).imuInt || imuIntFell_;
-#else
-    imuIntFell_ = system_.sleepFor(previousReadMs_ + txIntervalMs_ - system_.nowMs()).imuInt || imuIntFell_;
 #endif
+    imuIntFell_ = system_.sleepFor(forMs).imuInt || imuIntFell_;
   } else {
     system_.idleUntilTick();
   }
@@ -519,6 +533,9 @@ void FlightController::watchBarometer()
   gauge_.read();
   gaugeQuiet_ = true;
   judgeBand();
+  if (kParkedAdaptive) {
+    chooseParkedWake();
+  }
   if (!readBarometerParked()) {
     return;
   }
@@ -540,6 +557,37 @@ void FlightController::watchBarometer()
   }
 }
 
+// The chunk's CRATE into the bucket filling. Once a kParkedBucketMs of parked time, that bucket into the
+// hour and the interval chosen again, any rung from any other. The wake already waiting moves with it,
+// so a 6 h one isn't sat out once the cell has charged
+void FlightController::chooseParkedWake()
+{
+  const ChipSatSensors::StateOfChargeData &soc = gauge_.data();
+  if (soc.valid) {
+    bucket_.crateSumPctPerHour += soc.chargeRatePctPerHour;
+    ++bucket_.crateReads;
+  }
+  if (system_.nowMs() - bucketFromMs_ < kParkedBucketMs) {
+    return;
+  }
+  bucketFromMs_ += kParkedBucketMs;
+  hour_[bucketsDone_ % kParkedBuckets] = bucket_;
+  ++bucketsDone_;
+  bucket_ = ParkedBucket();
+  const uint32_t was = parkedWakeMs();
+  gaugeWakeMs_ = parkedWakeFromGauge(hour_, bucketsDone_ < kParkedBuckets ? bucketsDone_ : kParkedBuckets, soc.valid,
+                                     soc.cellPercentage, CHIPSAT_PARKED_BURST ? kBurstWakeMah : kPacketWakeMah,
+                                     ChipSatSettings::parkedWakeMs(ChipSatSettings::active()));
+  if (parkedWakeMs() != was) {
+    txIntervalMs_ = parkedWakeMs();
+    LOG_I(Soc, "wake") {
+      line.field("nexts", txIntervalMs_ / 1000);
+      line.field("was", was / 1000);
+      line.field("pct", soc.cellPercentage, 1);
+    }
+  }
+}
+
 // The BME280 converts on its own, so the MCU can be in Stop1 for it (x16 takes up to 113 ms)
 bool FlightController::readBarometerParked()
 {
@@ -558,15 +606,21 @@ bool FlightController::readBarometerParked()
   return true;
 }
 
-// One wake while parked. The IMU and the barometer first, for a board that was moved or carried up,
-// and the gauge unless a chunk read it lately, then the packet with the held fix, its record, and back
-// to sleep. Every so many wakes (the settings' parked GPS search) the GPS first looks up to the
-// settings' parked search time for a fresh fix, the others leave it in standby. The phase gets the barometer and no IMU readings: parked is no movement
-// until gravity says otherwise. Health isn't run, an IMU that won't wake gets one pin reset a wake here
+// One wake while parked. The gauge, then the IMU and the barometer, for a board that was moved or
+// carried up, then the packet with the held fix, its record, and back to sleep. Every so many wakes
+// (the settings' parked GPS search) the GPS first looks up to the settings' parked search time for a
+// fresh fix, the others leave it in standby. The phase gets the barometer and no IMU readings: parked is
+// no movement until gravity says otherwise. Health isn't run, an IMU that won't wake gets one pin reset
+// a wake here
 void FlightController::cycleAsleep()
 {
   fixDue_ = false;
   const uint32_t startMs = system_.nowMs();
+  // straight out of Stop1 as a chunk reads it: the last chunk's can be 30 s old, too old for the packet,
+  // and read again after the IMU wakes it would come from under its 20 Hz
+  gauge_.read();
+  gaugeQuiet_ = true;
+  judgeBand();
   const bool imuUp = wakeImu();
   readForPacket();
   phase_.imuLost(startMs);
@@ -633,6 +687,9 @@ void FlightController::cycleAsleep()
   flash_.resume();
   const uint32_t builtMs = system_.nowMs();
   runCycle();
+  if (kParkedAdaptive) {
+    ++(CHIPSAT_PARKED_BURST ? bucket_.burstWakes : bucket_.packetWakes);
+  }
   flashLog_.append(packet_, builtMs);
   // the system events noted since the last wake, asleep's own among them: nothing else writes them
   // while parked
@@ -640,6 +697,9 @@ void FlightController::cycleAsleep()
   imu_.sleep();
   system_.watchImuInt(kWakeOnMotion && imu_.sleeping());
   baroCheckedMs_ = system_.nowMs();
+  // The LED's cycle starts over from this barometer reading, its 29 s dark ending a whole chunk on: out
+  // of step, the next chunk's reading would wait for the dark part after, up to a minute
+  ledBlinkMs_ = baroCheckedMs_ - kLedBlinkMs;
   if (!imuUp) {
     ChipSatLog::noteSystem(ChipSatLog::kSourceSensor, ChipSatLog::kSensorAside, ChipSatLog::kPartImu,
                            ChipSatLog::kWhyAsleep, txIntervalMs_, system_.nowMs());
@@ -767,9 +827,8 @@ void FlightController::sampleSensors()
   followPhase();
 }
 
-// The gauge is read here, under the IMU's 20 Hz, only without a chunk's reading young enough for the
-// packet (kParkedGaugeMaxAgeMs): the first wake of a park with no chunk before it, or after a long
-// search
+// The gauge is read here, under the IMU's 20 Hz, only without a quiet reading young enough for the
+// packet (kParkedGaugeMaxAgeMs): after a long search, or when the wake's own failed
 void FlightController::readForPacket()
 {
   if (!gaugeQuiet_ || !gauge_.data().valid || system_.nowMs() - gauge_.data().updatedMs > kParkedGaugeMaxAgeMs) {
@@ -954,6 +1013,12 @@ void FlightController::goAsleep(uint32_t nowMs)
   }
   heldFix_.valid = false;
   const bool holding = heldFix_.latitudeE7 != 0 || heldFix_.longitudeE7 != 0;
+  system_.setWatchdog(kParkedWatchdogMs);
+  // an hour parked before the gauge chooses: what came before was awake
+  bucketsDone_ = 0;
+  bucket_ = ParkedBucket();
+  bucketFromMs_ = nowMs;
+  gaugeWakeMs_ = 0;
   txIntervalMs_ = parkedWakeMs();
   if (kBenchParked) {
     // the first wake at once: the boot packet goes out before the sensors start, so without it the
@@ -990,6 +1055,7 @@ void FlightController::goAsleep(uint32_t nowMs)
 void FlightController::wakeUp(uint8_t part, uint8_t why, uint32_t detail)
 {
   asleep_ = false;
+  system_.setWatchdog(kWatchdogTimeoutMs);
 #if CHIPSAT_PARKED_BURST
   copiesLeft_ = 0;
 #endif

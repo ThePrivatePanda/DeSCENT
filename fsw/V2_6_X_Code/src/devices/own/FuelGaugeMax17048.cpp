@@ -150,6 +150,20 @@ Status FuelGauge::read()
   }
   data_.cellVoltage = static_cast<float>(rawVolts) * 78.125e-6f;
 
+  // what the parked wake interval is chosen from (FlightController::chooseParkedWake)
+  uint16_t rawRate = 0;
+  const Status rateStatus = read16(kGaugeRegCrate, rawRate);
+  if (rateStatus != Status::Ok) {
+    data_.valid = false;
+    rawPercent_ = 0.0f;
+    LOG_W(Soc, "read") {
+      line.field("ok", false);
+      line.field("reason", "crate");
+    }
+    return rateStatus;
+  }
+  data_.chargeRatePctPerHour = static_cast<int16_t>(rawRate) * kGaugeCratePctPerHour;
+
   // constrain is a macro that evaluates its args twice, keep it on a local
   data_.cellPercentage = constrain(percentage, 0.0f, 100.0f);
   data_.updatedMs = system_.nowMs();

@@ -77,6 +77,8 @@ public:
   // like a spin inside the HAL
   void startWatchdog(uint32_t timeoutMs);
   void feedWatchdog() const;
+  // A new timeout for the running watchdog, fed with it. Nothing before startWatchdog (BENCH_SLEEP)
+  void setWatchdog(uint32_t timeoutMs);
 
   // Clears the flags so the next boot only shows its own reset cause
   ResetCause readAndClearResetCause();

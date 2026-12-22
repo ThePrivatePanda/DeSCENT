@@ -13,6 +13,7 @@
 #include "../platform/System.h"
 #include "../platform/Uart.h"
 #include "../Settings.h"
+#include "../config.h"
 #include "../devices/Flash.h"
 #include "Battery.h"
 #include "FlashLog.h"
@@ -26,7 +27,7 @@ namespace ChipSatApp
 // Boot sequence and the telemetry cycle. Landed, after a flight or on the pad, it first puts what it
 // logged as air on the chip and looks for a fix to hold (kFixesHeld under the hAcc limit, or what it
 // found in the time allowed), then parks: the IMU, GPS, radio and flash chip off, Stop1
-// (kDeepSleepWhenLanded), the gauge and the barometer read every few Stop1 chunks. Once a parked wake
+// (kDeepSleepWhenLanded), the gauge and the barometer read every Stop1 chunk. Once a parked wake
 // interval it wakes for one packet and its record, and a board turned, moved (kWakeOnMotion) or carried
 // up stays awake (docs/phases.md). The battery band (Battery.h) changes each of these:
 //   start:       Nominal the boot packet; Low and Critical none, kStartListenMs at 20 Hz for a
@@ -34,8 +35,8 @@ namespace ChipSatApp
 //   ground:      Nominal the ground rate; never flown, Low and Critical park at once
 //   air:         Nominal the air rate; Low every other slot; Critical logs only, the GPS in standby
 //   landed:      Nominal the fix search; Low one kFixLowMs window; Critical parks with what it holds
-//   parked wake: Nominal as set; Low and Critical every kParkedWakeLowMs, no GPS search, Critical at
-//                kLowPowerDbm
+//   parked wake: Nominal as set, or from the gauge (kParkedAdaptive); Low and Critical every
+//                kParkedWakeLowMs, no GPS search, Critical at kLowPowerDbm
 // Every packet also goes through the transmit gate (sendHow) on the last quiet voltage and sag
 class FlightController
 {
@@ -97,6 +98,7 @@ private:
   void readForPacket();     // parked: one barometer reading, and the gauge without a young chunk reading
   void restUntilDue();      // parked between wakes
   void watchBarometer();    // parked, every kParkedBaroEveryChunks Stop1 chunks, the gauge with it
+  void chooseParkedWake();  // parked, the chunk's gauge reading to the hour kParkedAdaptive chooses from
   bool readBarometerParked();   // one reading with the MCU in Stop1 through the conversion, to the phase. false without one
   uint32_t imuMaxAgeMs() const;
   const ChipSatSettings::Rate &transmitRate() const;
@@ -144,7 +146,8 @@ private:
   uint16_t packetCounter_ = 0;
   uint16_t sentCounter_ = 0;   // the counter on the last packet handed to the radio, sent or not
   uint32_t previousReadMs_ = 0;
-  uint32_t ledBlinkMs_ = 0;
+  uint32_t ledBlinkMs_ = 0;   // when the LED last lit
+  bool ledLit_ = false;
   bool phaseDue_ = false;   // a phase change wants the next packet now
   bool fixDue_ = false;     // a fix just arrived, and the ground should hear it now
   bool hadFix_ = false;
@@ -184,6 +187,11 @@ private:
   bool restUpKnown_ = false;
   bool imuIntFell_ = false;   // parked, a sleepFor saw the IMU's INT fall and nothing has read the hub since
   bool fixKept_ = false;      // awake from a motion wake: parks again on the fix it held
+  ParkedBucket hour_[ChipSatConfig::kParkedBuckets];   // parked, the last hour's buckets as a ring
+  uint32_t bucketsDone_ = 0;   // since parking
+  ParkedBucket bucket_;        // the one filling
+  uint32_t bucketFromMs_ = 0;
+  uint32_t gaugeWakeMs_ = 0;   // the wake interval chooseParkedWake chose, 0 for none yet
 
 #if CHIPSAT_PARKED_BURST
   void startBurst();    // parked, the wake's ground packet in place of its 55-byte one

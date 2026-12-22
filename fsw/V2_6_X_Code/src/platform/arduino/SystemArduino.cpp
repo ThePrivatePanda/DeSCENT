@@ -344,6 +344,14 @@ void System::feedWatchdog() const
   IWatchdog.reload();
 }
 
+// set() waits for the IWDG to take the new values, a few LSI cycles (not measured), then reloads it
+void System::setWatchdog(uint32_t timeoutMs)
+{
+  if (IWatchdog.isEnabled()) {
+    IWatchdog.set(timeoutMs * 1000UL);
+  }
+}
+
 ResetCause System::readAndClearResetCause()
 {
   ResetCause cause;

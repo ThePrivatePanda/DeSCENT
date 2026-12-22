@@ -58,6 +58,7 @@ struct StateOfChargeData
 {
   float cellPercentage = 0.0f;
   float cellVoltage = 0.0f;   // V, for the console; the packet carries the percentage
+  float chargeRatePctPerHour = 0.0f;   // the gauge's CRATE, negative discharging; not in the packet
 
   bool valid = false;
   uint32_t updatedMs = 0;

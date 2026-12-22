@@ -22,10 +22,13 @@ void Led::transmitEnded()
   digitalWrite(ChipSatConstants::kLedPin, ChipSatConfig::kLedLevelAfterTx);
 }
 
-void Led::blink()
+void Led::on()
 {
   digitalWrite(ChipSatConstants::kLedPin, HIGH);
-  delayMicroseconds(ChipSatConfig::kLedBlinkUs);
+}
+
+void Led::off()
+{
   digitalWrite(ChipSatConstants::kLedPin, LOW);
 }
 

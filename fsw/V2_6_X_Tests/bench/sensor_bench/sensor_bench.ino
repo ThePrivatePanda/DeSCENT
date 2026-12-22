@@ -1181,8 +1181,8 @@ static void sleepOrWake(uint8_t part, bool sleep)
 }
 
 // Stop1 in kSleepMaxMs pieces as FlightController::restUntilDue sleeps, sleepFor feeding the watchdog
-// before each. Nothing is read meanwhile, a command typed then is lost, and the time is the LSI's,
-// a few percent out
+// before each, set to the parked kParkedWatchdogMs for it. Nothing is read meanwhile, a command
+// typed then is lost, and the time is the LSI's, a few percent out
 static void stop1(uint32_t seconds)
 {
   finishOnAir();
@@ -1192,6 +1192,7 @@ static void stop1(uint32_t seconds)
     line.field("asleep", asleepWord());
   }
   console.flush();
+  chipSystem.setWatchdog(kParkedWatchdogMs);
   uint32_t sleptMs = 0;
   unsigned int chunks = 0;
   unsigned int early = 0;   // pieces cut short by something other than the timer
@@ -1207,6 +1208,7 @@ static void stop1(uint32_t seconds)
     }
     sleptMs += ms;
   }
+  chipSystem.setWatchdog(kWatchdogTimeoutMs);
   stop1Ms += sleptMs;
   if ((asleep & kHealthParts) == 0) {
     restartHealth();
