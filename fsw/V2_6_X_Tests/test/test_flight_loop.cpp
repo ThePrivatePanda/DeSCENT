@@ -123,7 +123,9 @@ struct World
   ResetCause resetCause;
   std::vector<int> txCounter;   // per transmission, what setPacketCounter was last given
   int counter = -1;
+  bool resetInGauge = false;   // the board resets in the start's first gauge read
 };
+struct ResetInSetup {};
 static World world;
 
 // the chip, as in test_flash_log
@@ -443,6 +445,9 @@ Status FuelGauge::read()
 {
   world.events += 'g';
   started('g');
+  if (world.resetInGauge) {
+    throw ResetInSetup();
+  }
   if (world.gaugeReadMs.size() < 4) {
     world.gaugeReadMs.push_back(fakeNow);
   }
@@ -3018,6 +3023,38 @@ static void testSlotsAfterReset()
   }
   printf("     cut under load, 0.1 mV apart: %u and %u ms\n", atMs[0], atMs[1]);
   check(atMs[0] != 0 && atMs[1] != 0 && atMs[0] != atMs[1], "power gone with VL set: a random place in the period, not the same one each time");
+
+  // The cut's own boot reset before its first loop, 4 s after the power came back: once in the gauge
+  // read, before the schedule has started, and once with the setup done
+  const auto afterThat = [&watchdog](const World &before) {
+    return [&watchdog, before] {
+      std::copy(before.kept, before.kept + 5, world.kept);
+      world.rtcTicks = before.rtcTicks + 4000;
+      world.resetCause = watchdog;
+    };
+  };
+  bool reset = false;
+  try {
+    boot(0xFFFFFFFF, [&again, &power] {
+      again(power, false, 3.9f)();
+      world.resetInGauge = true;
+    });
+  } catch (const ResetInSetup &) {
+    reset = true;
+  }
+  board = boot(0xFFFFFFFF, afterThat(World(world)));
+  check(reset && countOf("schedule from=poweron atms=300 ") == 1,
+        "power gone, then a watchdog reset in the first gauge read: not the time from before the cut");
+  board = boot(0xFFFFFFFF, [&again, &power] {
+    again(power, false, 3.9f)();
+    world.lsi = 1.0;
+  });
+  board = boot(0xFFFFFFFF, afterThat(World(world)));
+  check(countOf("schedule from=restored atms=4300 ") == 1, "power gone, then a watchdog reset before the first loop: counted from the power coming back");
+
+  board = boot(0xFFFFFFFF);
+  board = boot(0xFFFFFFFF, afterThat(World(world)));
+  check(countOf("schedule from=restored atms=4300 ") == 1, "a power-on, then a watchdog reset late in the setup: counted from the power-on");
 }
 #endif
 

@@ -138,6 +138,14 @@ void FlightController::setup()
     }
   }
   logResetCause();
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  if (resetCause_.brownOut) {
+    // The words can outlast a short cut with the LSI stopped. Cleared before the gauge read, where a
+    // watchdog reset would otherwise find them again with nothing left to say the power had gone
+    const uint32_t none[TxSchedule::kWords] = {};
+    system_.keepWords(none, TxSchedule::kWords);
+  }
+#endif
   if (!kBenchSleep) {
     system_.startWatchdog(kWatchdogTimeoutMs);
   }
@@ -252,6 +260,9 @@ void FlightController::startSchedule()
                         static_cast<uint32_t>(isnan(quietVolts_) ? 0.0f : quietVolts_ * 1000000.0f);
   const TxSchedule::Start from = schedule_.start(system_.clockUs(), system_.rtcTicks(), kept, resetCause_.brownOut,
                                                  gauge_.diedUnderLoad(), seed);
+  // now and not at the loop's first save, for a reset in the rest of the setup
+  schedule_.save(system_.clockUs(), system_.rtcTicks(), kept);
+  system_.keepWords(kept, TxSchedule::kWords);
   LOG_BOOT(Tx, "schedule") {
     line.field("from", from == TxSchedule::Start::Restored ? "restored" : from == TxSchedule::Start::Random ? "random" : "poweron");
     line.field("atms", schedule_.timeMs(system_.clockUs()));

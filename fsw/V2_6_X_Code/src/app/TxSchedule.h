@@ -10,8 +10,9 @@ namespace ChipSatApp
 // each period, counted from power-on. Boards switched on together at a release then take turns, with
 // nothing said between them. The time is a free-running microsecond count that a reset zeroes and a
 // Stop1 holds still, so what has to outlive a reset is kept in five words of the RTC's backup registers
-// with the RTC's own count, which runs on the LSI through a reset. A woken board has lost its place: the
-// time asleep isn't added, since the LSI drifts by more than a slot over a parked wake interval
+// with the RTC's own count, which runs on the LSI through a reset (RM0461 6.2.15). A woken board has
+// lost its place: the time asleep isn't added, since the LSI drifts by more than a slot over a parked
+// wake interval
 class TxSchedule
 {
 public:
@@ -33,8 +34,8 @@ public:
   uint32_t timeMs(uint64_t clockUs) const { return static_cast<uint32_t>((clockUs + aheadUs_) / 1000); }
   uint32_t wholePeriodsMs(uint32_t ms) const;   // ms rounded up to them
 
-  // Once every kScheduleSaveMs true, with the words to keep. Measures the LSI on the way, over
-  // kRateSpanUs at a time
+  // True the first time and then once every kScheduleSaveMs, with the words to keep. Measures the LSI
+  // on the way, over kRateSpanUs at a time
   bool save(uint64_t clockUs, uint32_t rtcTicks, uint32_t words[kWords]);
   void woken() { rateFromTicks_ = 0; }   // the clock stood still and the RTC didn't
 

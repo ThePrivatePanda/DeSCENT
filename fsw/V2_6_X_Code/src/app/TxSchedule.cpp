@@ -62,7 +62,7 @@ uint32_t TxSchedule::wholePeriodsMs(uint32_t ms) const
 
 bool TxSchedule::save(uint64_t clockUs, uint32_t rtcTicks, uint32_t words[kWords])
 {
-  if (clockUs - savedUs_ < kScheduleSaveMs * 1000) {
+  if (savedUs_ != 0 && clockUs - savedUs_ < kScheduleSaveMs * 1000) {
     return false;
   }
   savedUs_ = clockUs;
