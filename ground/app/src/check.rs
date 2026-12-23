@@ -1731,13 +1731,18 @@ fn dump_console(text: &str) -> (Vec<Session>, usize, Vec<String>, usize) {
 // but the dump firmware's first line. It seems to always be there, and when it is not, or
 // nothing follows it, the whole file is read.
 fn read_printing(text: &str) -> Dump {
+    // a whole one without a packet is a log too: boot events only, or an empty chip
+    let read = |text: &str| {
+        let parsed = dump::parse_what_arrived(text);
+        if parsed.records.is_empty() { dump::last_whole(text) } else { parsed }
+    };
     if let Some(at) = text.rfind(DUMP_FIRMWARE_START) {
-        let parsed = dump::parse_what_arrived(&text[at..]);
-        if !parsed.records.is_empty() {
+        let parsed = read(&text[at..]);
+        if !parsed.records.is_empty() || parsed.complete() {
             return parsed;
         }
     }
-    dump::parse_what_arrived(text)
+    read(text)
 }
 
 fn check_dump(name: &str, file: &str, text: &str, bytes: usize, uid: Option<String>) -> PullCheck {
@@ -1782,7 +1787,7 @@ fn pull_from(
             "log"
         } else if parsed.raw {
             "raw"
-        } else if parsed.records.is_empty() {
+        } else if parsed.records.is_empty() && !parsed.complete() {
             "none"
         } else {
             "text"
@@ -3092,6 +3097,23 @@ I BOOT 0 c0: start test=flashdump\r\n";
         assert!(json.contains("\"reset\":\"PIN+BOR+SFT\""), "{}", json);
         assert!(json.contains("\"dropped\":52"), "{}", json);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // A board that never got as far as a packet, and a chip cleared before the flight
+    #[test]
+    fn a_whole_pull_without_a_packet_is_a_log() {
+        let boot_only = [CONSOLE.to_string(), event(0, 3, 3700, 1, PIN_BOR_SFT), found(1)].concat();
+        let p = pull(&boot_only);
+        assert!(p.complete);
+        assert_eq!(p.boots.iter().map(|b| b.n).collect::<Vec<_>>(), [3]);
+        assert!(printed(&p).contains("log: 1 records read of 1 the board counted"), "{}", printed(&p));
+
+        let p = pull(&[CONSOLE.to_string(), found(0)].concat());
+        assert!(printed(&p).contains("log: 0 records read of 0 the board counted, 0 failed their check, 0 missing, complete"), "{}", printed(&p));
+
+        // it is this pull's, whatever an older printing on the port before it had
+        let p = pull(&format!("{}{}", pull_text(), boot_only));
+        assert_eq!(p.boots.iter().map(|b| b.n).collect::<Vec<_>>(), [3]);
     }
 
     #[test]
