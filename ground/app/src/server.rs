@@ -702,10 +702,12 @@ fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request
 // was built with, as it was before they could be set.
 fn settings_words(asked: &crate::settings::Asked) -> String {
     use crate::settings::{LOG_ZERO_WORDS, TRANSMIT_ZERO_WORDS};
+    // an LR-FHSS board sends only at its slot
+    let transmit_zero = if asked.fhss.is_some() { "every slot" } else { TRANSMIT_ZERO_WORDS };
     let mut parts: Vec<String> = crate::settings::PHASE_WORDS
         .iter()
         .enumerate()
-        .map(|(p, name)| format!("{} transmit {}, log {}", name, asked.transmit[p].words(TRANSMIT_ZERO_WORDS), asked.log[p].words(LOG_ZERO_WORDS)))
+        .map(|(p, name)| format!("{} transmit {}, log {}", name, asked.transmit[p].words(transmit_zero), asked.log[p].words(LOG_ZERO_WORDS)))
         .collect();
     if asked.park_ms != 0 || asked.park_wakes != 0 {
         let wake = if asked.park_ms == 0 { String::from("as built") } else { format!("every {} s", asked.park_ms as f64 / 1000.0) };
@@ -2189,6 +2191,13 @@ mod tests {
             let fhss = crate::radio::Request { fhss: Some([2, 40, 12_000]), ..wanted.clone() };
             let words = set_for(image.bytes, image.module, &radio, &fhss).unwrap().1;
             assert!(words.starts_with(&format!("set for board 9, LR-FHSS, Ours, 40 boards per 12 s at {} dBm; ", power)), "{}", words);
+            let mut nonstop = wanted.clone();
+            nonstop.rates[1].fixed_ms = 0;
+            let words = set_for(image.bytes, image.module, &radio, &nonstop).unwrap().1;
+            assert!(words.contains("air transmit back to back,"), "{}", words);
+            nonstop.fhss = Some([1, 0, 0]);
+            let words = set_for(image.bytes, image.module, &radio, &nonstop).unwrap().1;
+            assert!(words.contains("air transmit every slot,") && !words.contains("back to back"), "{}", words);
             let e = set_for(image.bytes, image.module, &radio, &crate::radio::Request { fhss: Some([2, 0, 3000]), ..wanted.clone() }).unwrap_err();
             assert!(e.contains("3657 ms on air"), "{}", e);
             let mut fast = wanted.clone();
