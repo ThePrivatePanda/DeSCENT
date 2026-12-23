@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <numeric>
 #include <string>
 #include <vector>
 #include "app/Battery.h"
@@ -1672,6 +1673,25 @@ static void testAsleepClimb()
         "lifted 0.4 m/s: the next reading starts a watch and the watch sees the climb, within a barometer period plus the watch");
 }
 
+// The same bus error twice between two wakes: the second writes the first one's run, with the flash
+// chip powered down. It is woken for that and the board goes on sleeping
+static void testAsleepRecord()
+{
+  std::unique_ptr<Board> board = asleep();
+  const auto busError = [] {
+    ChipSatLog::noteSystem(ChipSatLog::kSourceBus, ChipSatLog::kBusTimeout, ChipSatLog::kPartGauge, 0, 1000, fakeNow);
+  };
+  busError();
+  runUntil(*board, fakeNow + 60000);
+  busError();
+  const uint32_t fromMs = fakeNow;
+  const size_t sleeps = world.sleeps.size();
+  runUntil(*board, fakeNow + 120000);
+  const uint32_t sleptMs = std::accumulate(world.sleeps.begin() + sleeps, world.sleeps.end(), 0u);
+  check(sleptMs + 2000 > fakeNow - fromMs && currentLog->waiting() == 0 && currentFlash->paused(),
+        "a record while parked: written, then Stop1 again");
+}
+
 // Parked, the gauge is read straight out of every Stop1 chunk, before the barometer starts, and straight
 // out of the Stop1 that ends in a wake, before the IMU, so a wake's packet carries a quiet reading, soc
 // valid, not one taken with the IMU at 20 Hz, which here reads 10 % low. A search wake that finds no
@@ -2877,6 +2897,7 @@ int main()
   testFixSentAtOnce();
   testMoveDuringSearch();
   testAsleep();
+  testAsleepRecord();
   testAsleepGauge();
   testAsleepGps();
   testAsleepTilt();

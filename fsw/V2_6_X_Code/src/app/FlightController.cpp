@@ -497,6 +497,7 @@ void FlightController::loop()
 void FlightController::restUntilDue()
 {
   if (flashLog_.ready() && (flashLog_.waiting() > 0 || flashLog_.busy())) {
+    flash_.resume();   // a record can come between wakes, with the chip powered down
     flashLog_.ensureSpace();
     system_.idleUntilTick();
     return;
@@ -514,8 +515,12 @@ void FlightController::restUntilDue()
 #endif
   if (kDeepSleepWhenLanded) {
     console_.flush();
-    uint32_t forMs = previousReadMs_ + txIntervalMs_ - system_.nowMs();
-    const uint32_t ledMs = ledBlinkMs_ + (ledLit_ ? kLedBlinkMs : kLedBlinkEveryMs) - system_.nowMs();
+    // none if either came due since loop() looked
+    const uint32_t sinceWakeMs = system_.nowMs() - previousReadMs_;
+    const uint32_t sinceBlinkMs = system_.nowMs() - ledBlinkMs_;
+    const uint32_t blinkMs = ledLit_ ? kLedBlinkMs : kLedBlinkEveryMs;
+    uint32_t forMs = sinceWakeMs < txIntervalMs_ ? txIntervalMs_ - sinceWakeMs : 0;
+    const uint32_t ledMs = sinceBlinkMs < blinkMs ? blinkMs - sinceBlinkMs : 0;
     if (ledMs < forMs) {
       forMs = ledMs;
     }
