@@ -41,11 +41,14 @@ pub fn part_for(kind: &str, module: &str) -> Option<&'static Part> {
     PARTS.iter().find(|p| p.kind == kind && p.module == Some(module))
 }
 
-// a flight image at another log level or frequency is another file: "flight-le.log3-903.5"
+// A flight image at another log level or frequency is another file: "flight-le-lora.log3-903.5".
+// lora because a plain flight-le can be from an app that built whatever downlink config.h said, so
+// those are never looked up again
 fn cache_name(name: &str, options: Option<Options>) -> String {
+    let lora = if matches!(name, "flight-le" | "flight-hp") { "-lora" } else { "" };
     match options {
-        Some(o) => format!("{}.{}", name, o.key()),
-        None => name.to_string(),
+        Some(o) => format!("{}{}.{}", name, lora, o.key()),
+        None => format!("{}{}", name, lora),
     }
 }
 
@@ -337,7 +340,7 @@ impl Local {
 
     // every log level and frequency this part has been built at from these sources
     fn variants(&self, origin: &Origin, name: &str) -> Vec<Identity> {
-        let prefix = format!("{}.", name);
+        let prefix = format!("{}.", cache_name(name, None));
         let mut out: Vec<Identity> = std::fs::read_dir(self.folder(&origin.source))
             .into_iter()
             .flatten()
@@ -698,7 +701,7 @@ mod tests {
         assert_eq!(bytes, b"flight-le built from aaaaaaaa");
         assert_eq!(fake.builds.load(Ordering::SeqCst), 1);
         assert!(said.lock().unwrap()[0].starts_with("building the flight LE at log level 4 on 915.0 MHz from the flight software in"), "{:?}", said);
-        assert!(data.join(FOLDER).join(&SRC_A[..16]).join("flight-le.log4-915.0").is_file());
+        assert!(data.join(FOLDER).join(&SRC_A[..16]).join("flight-le-lora.log4-915.0").is_file());
         // cache hit, no build, nothing said
         said.lock().unwrap().clear();
         let (again, again_id) = l.get("flight-le", D, &|s| said.lock().unwrap().push(s.to_string())).unwrap();
@@ -824,6 +827,26 @@ mod tests {
     }
 
     #[test]
+    fn a_flight_image_kept_before_the_downlink_was_in_its_name_is_built_again() {
+        let (l, fake, data) = local("downlink-name", &[]);
+        let quiet = Some(Options { log: 3, tenths: 9035 });
+        let (bytes, id) = l.get("flight-le", quiet, &|_| {}).unwrap();
+        let at = data.join(FOLDER).join(&SRC_A[..16]);
+        std::fs::remove_dir_all(&at).unwrap();
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("flight-le.log3-903.5"), &bytes).unwrap();
+        std::fs::write(at.join("flight-le.log3-903.5.id"), id.line()).unwrap();
+        assert!(l.built("flight-le", quiet).is_none());
+        assert!(!l.state_json().contains("903.5"), "{}", l.state_json());
+        l.get("flight-le", quiet, &|_| {}).unwrap();
+        assert_eq!(fake.builds.load(Ordering::SeqCst), 2);
+        // and the LR-FHSS one is never taken for it
+        l.get("flight-le-fhss", quiet, &|_| {}).unwrap();
+        assert_eq!(l.state_json().matches("\"mhz\":903.5").count(), 2, "one variant of each part: {}", l.state_json());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
     fn the_words_say_the_commit_and_the_changed_files_by_name() {
         let o = |commit: Option<&str>, dirty: Option<bool>, changed: &[&str]| Origin {
             source: SRC_A.into(),
@@ -945,7 +968,7 @@ mod tests {
         *fake.edit.lock().unwrap() = Some(SRC_B.to_string());
         let e = l.get("flight-le", D, &|_| {}).unwrap_err();
         assert!(e.contains("changed while the flight LE was building"), "{}", e);
-        assert!(!data.join(FOLDER).join(&SRC_A[..16]).join("flight-le.log4-915.0").exists());
+        assert!(!data.join(FOLDER).join(&SRC_A[..16]).join("flight-le-lora.log4-915.0").exists());
         assert!(l.registered().is_empty());
         assert_eq!(l.get("flight-le", D, &|_| {}).unwrap().0, b"flight-le built from bbbbbbbb");
         let _ = std::fs::remove_dir_all(&data);
