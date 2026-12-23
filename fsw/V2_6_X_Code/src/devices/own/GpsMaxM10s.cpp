@@ -337,7 +337,8 @@ void Gps::service()
       // the time in the frame belongs to this moment, not to when the last byte turns up 100 ms later
       frameStartMs = system_.nowMs();
     }
-    if (complete && frameClass == kUbxClassNav && frameId == kUbxIdNavPvt &&
+    // in standby the end of a frame already on its way would make the old position valid again, for good
+    if (complete && !standby_ && frameClass == kUbxClassNav && frameId == kUbxIdNavPvt &&
         framePayloadLength == kNavPvtLength) {
       takePvt();
     }

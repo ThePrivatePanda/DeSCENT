@@ -185,6 +185,11 @@ int main()
   runFor(gps, 5000, true);
   check(gps.utcValid() && gps.data().horizontalAccuracyMm == 4000, "fixes and time coming in");
 
+  // half a NAV-PVT is in when the standby comes
+  rx.pvt(4000);
+  std::deque<uint8_t> rest(rx.out.begin() + 50, rx.out.end());
+  rx.out.resize(50);
+  gps.read();
   const size_t before = rx.written.size();
   gps.standby();
   const std::vector<uint8_t> sent(rx.written.begin() + static_cast<long>(before), rx.written.end());
@@ -200,6 +205,10 @@ int main()
   check(rx.pmreqs == 1 && rx.asleep, "the receiver is in standby");
 #endif
   check(!gps.data().valid && !gps.utcValid() && !gps.timeOfDayValid(), "standby: position and time invalid");
+
+  rx.out = rest;
+  gps.read();
+  check(!gps.data().valid && !gps.utcValid() && !gps.timeOfDayValid(), "standby: the rest of a frame changes nothing");
 
   const size_t asleepAt = rx.written.size();
   runFor(gps, 60000, false);
