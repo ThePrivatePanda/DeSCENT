@@ -1567,6 +1567,33 @@ test('an LR-FHSS carrier keeps every hop in the band, and the built-in SDR is no
   }
 });
 
+test('off the probe, the T-Beam warning goes by the downlink last read off the board, not the one last written', async () => {
+  const FHSS = readOf(UID9, { kind: 'flight', module: 'le', downlink: 'lrfhss', id: 'aa' }, block({ downlink: 'lrfhss', preset: 1, slotBoards: 0, slotMs: 0 }));
+  const warned = /transmits on 903\.5 MHz, and T-Beam A4C1F3 listens on 915\.0 MHz/;
+  for (const [wrote, reads, warns] of [['lrfhss', FLIGHT, true], ['lora', FHSS, false]]) {
+    const storage = {
+      ['dg-draft-' + UID9]: JSON.stringify(Object.assign({}, REMEMBERED, { downlink: wrote })),
+      ['dg-written-' + UID9]: JSON.stringify({ log: 3, mhz: '903.5', at: 1, downlink: wrote }),
+    };
+    const p = await chipsats({ read: reads, chips: [FLIGHT9], health: FHSS_APP, storage, ports: [TBEAM('rx1', 'A4C1F3')] });
+    p.live.receivers.set('rx1', { id: 'A4C1F3', info: { f: '915.0', sf: '7' } });
+    await p.every(1000);
+    assert.equal(warned.test(p.words()), warns, 'on the probe, written ' + wrote);
+    // a file flash that changed it: the read at its end counts
+    const other = reads === FHSS ? FLIGHT : FHSS;
+    for (const read of [other, reads]) {
+      p.jobs.chip = { running: false, what: 'flash', uid: UID9, steps: ['x'], error: null, read };
+      await p.jobEnded('chip');
+      assert.equal(JSON.parse(p.storage['dg-draft-' + UID9]).downlink, read === FHSS ? 'lrfhss' : 'lora');
+    }
+    p.o.probes = [];
+    await p.ticks(1);
+    await p.every(1000);
+    assert.doesNotMatch(p.sheet(), /data-buildembed="1"(?![^>]*disabled)/, 'off the probe');
+    assert.equal(warned.test(p.words()), warns, 'off the probe, written ' + wrote);
+  }
+});
+
 test('a preset this app does not know is shown by its number and replaced', async () => {
   const p = await chipsats({ read: readOf(UID9, FLIGHT.firmware, block({ downlink: 'lrfhss', preset: 3, slotBoards: 0, slotMs: 0 })), chips: [FLIGHT9], health: FHSS_APP });
   assert.match(p.words(), /On the board: preset 3 changed/);

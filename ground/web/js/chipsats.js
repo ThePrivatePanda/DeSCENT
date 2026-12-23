@@ -547,7 +547,7 @@ async function buildAndFlash() {
         how.way === 'build' ? Object.assign({ embedded: 'built', module: r.module }, options) : { embedded: 'flight' }));
       // kept once the flash has ended well, for the next time this board has no block, and to
       // hold the board's next start line against
-      state.sent = { uid: r.uid, draft: Object.assign({}, d), written: Object.assign({ at: Date.now(), downlink: d.downlink }, options) };
+      state.sent = { uid: r.uid, draft: Object.assign({}, d), written: Object.assign({ at: Date.now() }, options) };
       toast(how.way === 'build' ? 'Building the flight software for ' + nameOf(r) : 'Flashing ' + nameOf(r));
     } catch (e) {
       state.buildError = e.missing ? CANNOT : (e.message || String(e));
@@ -811,7 +811,7 @@ async function buildAndFlash() {
   // T-Beam this board's frequency; nothing is sent without it.
   function tbeamWarning(r) {
     const now = runs(r);
-    const sends = (r.onProbe && !state.stale && state.read && state.read.settings) || written(r.uid);
+    const sends = (r.onProbe && !state.stale && state.read && state.read.settings) || remembered(r.uid);
     if (!now || !now.mhz || B.isFhss(sends)) return '';
     const off = tbeams().filter((t) => t.mhz && t.mhz !== now.mhz);
     if (!off.length) return '';
