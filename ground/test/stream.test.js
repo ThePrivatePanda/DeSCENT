@@ -378,3 +378,26 @@ test('a held fix is the packet\'s position with the GPS flag clear, dated by the
   assert.strictEqual(held({ lat: 0, lon: 0, validity: 0xef }, 30000), null, '0, 0 is no position, as flight.js has it');
   assert.strictEqual(held({ lat: null, lon: null, validity: 0xef }, 30000), null);
 });
+
+// The app's messages for a parked board's burst: a packet with ground and no values, then its row
+const GROUND = { csid: 21, lat: 42.443, lon: -76.501, charge: 50, chargePct: 80.6, temp: 123, tempC: 21.5, copy: 0 };
+const burst = (t, firstT, copies, more) => [
+  { kind: 'packet', csid: 21, label: '21', t, rx: 'rx1', rssi: -100, snr: 5, crcOk: true, dup: false, hex: 'G' + t, ground: GROUND },
+  unit(21, Object.assign({ firstT: 1000, lastT: t, packets: 0, latest: null, bestRssi: -100, bestSnr: 5,
+    ground: { packet: GROUND, firstT, lastT: t, copies, expected: 8 } }, more)),
+];
+
+test('a parked board\'s burst adds one graph point as it comes in, with what the ground packet carries', () => {
+  const { net, f } = client();
+  const ws = net.last().open().send(numbered([burst(1000, 1000, 1)[1], { kind: 'snapshot-end' }]));
+  assert.deepStrictEqual(f.unit('21').history.t, [], 'the snapshot\'s own burst comes with the history');
+  ws.send(numbered([...burst(301000, 301000, 1), ...burst(302300, 301000, 2, { bestRssi: -90 }), ...burst(601000, 601000, 1)], 3));
+  const u = f.unit('21');
+  const h = u.history;
+  assert.deepStrictEqual(h.t, [301, 601]);
+  assert.deepStrictEqual([h.lat[0], h.lon[0], h.temp[0], h.battery[0]], [42.443, -76.501, 21.5, 80.6]);
+  assert.deepStrictEqual([h.counter[0], h.ax[0], h.pressure[1]], [null, null, null]);
+  assert.deepStrictEqual(h.rssi, [-100, -100], 'as the app has it: the first copy\'s');
+  for (const [k, col] of Object.entries(h)) assert.strictEqual(col.length, 2, k);
+  assert.deepStrictEqual(u.rxHistory.rx1.t, [301, 302.3, 601]);
+});

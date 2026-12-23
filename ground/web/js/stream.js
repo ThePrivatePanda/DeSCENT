@@ -212,7 +212,7 @@
     // the dedupe window are taken as the same packet, as fleet.js did.
     packet(m) {
       this.packetsSeen++;
-      if (m.crcOk === false || !m.values) return;
+      if (m.crcOk === false || !(m.values || m.ground)) return;
       // A packet carries its csid only. It belongs to the run transmitting now, which is the
       // one the csid's own label (9, never 9a) names in the unit rows.
       const label = String(m.csid);
@@ -225,7 +225,7 @@
         : m.new !== undefined ? !m.new
           : !!m.hex && m.hex === r.lastHex && t - r.lastHexT <= this.cfg.model.dedupeWindowMs;
       const h = r.history;
-      if (!dup) {
+      if (!dup && m.values) {
         r.lastHex = m.hex || null; r.lastHexT = t;
         r.pointT = Math.round(t) / 1000;
         r.bestRssi = NaN; r.bestSnr = NaN;
@@ -239,6 +239,7 @@
       const rx = String(m.rx);
       const rh = r.rxHistory[rx] || (r.rxHistory[rx] = { t: [], rssi: [], snr: [] });
       rh.t.push(t / 1000); rh.rssi.push(rssi); rh.snr.push(snr);
+      if (m.ground) return;   // its point comes with the unit row, see groundPoint
       if (Number.isFinite(rssi) && !(rssi <= r.bestRssi)) r.bestRssi = rssi;
       if (Number.isFinite(snr) && !(snr <= r.bestSnr)) r.bestSnr = snr;
       const i = h.t.length - 1;
@@ -247,6 +248,21 @@
         h.snr[i] = Number.isFinite(r.bestSnr) ? r.bestSnr : null;
       }
       if (!dup) this.trim(r);
+    }
+
+    // One graph point a ground packet burst, as fleet.rs push_ground_history: the row says when the
+    // burst it merged was first heard, and the signal is that first copy's.
+    groundPoint(label) {
+      const row = this.appRows.get(label);
+      if (!row || !row.ground) return;
+      const { packet: g, firstT } = row.ground;
+      const r = this.run(runIdOf(row));
+      const h = r.history;
+      const t = Math.round(firstT) / 1000;
+      if (h.t.length && h.t[h.t.length - 1] >= t) return;
+      const point = { t, rssi: row.bestRssi, snr: row.bestSnr, lat: g.lat, lon: g.lon, temp: g.tempC, battery: g.chargePct };
+      for (const k of Object.keys(h)) h[k].push(Number.isFinite(point[k]) ? point[k] : null);
+      this.trim(r);
     }
 
     unitRow(m) {
@@ -681,6 +697,8 @@
       }
       const kind = this.fleet.apply(m);
       if (!kind) return;
+      // not for a snapshot's rows: the history ask brings those bursts
+      if (kind === 'unit') this.fleet.groundPoint(String(m.label));
       if (kind === 'line' && this.o.onLine) this.o.onLine(m);
       if (kind === 'packet' && this.o.onPacket) this.o.onPacket(m);
       if (kind === 'settings' && this.o.onSettings) this.o.onSettings(m);
