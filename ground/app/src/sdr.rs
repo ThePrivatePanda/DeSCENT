@@ -167,7 +167,10 @@ fn without_winusb() -> bool {
 pub fn receiver_id(home: &Path) -> Result<String, String> {
     let path = home.join(".config").join("descent").join("sdr_rx_id");
     if let Ok(text) = std::fs::read_to_string(&path) {
-        return Ok(text.trim().to_string());
+        // an empty or damaged file gets a new id: no header with it would be read
+        if let Some(id) = crate::receivers::an_id(text.trim()) {
+            return Ok(id);
+        }
     }
     let seed = format!("{:?} {}", std::time::SystemTime::now(), std::process::id());
     let id: String = Sha256::digest(seed.as_bytes()).iter().take(3).map(|b| format!("{:02X}", b)).collect();
@@ -726,6 +729,18 @@ mod tests {
     fn power(out: &[u8]) -> f64 {
         let v: Vec<f32> = out.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
         v.chunks_exact(2).skip(32).map(|p| (p[0] * p[0] + p[1] * p[1]) as f64).sum::<f64>() / (v.len() / 2 - 32) as f64
+    }
+
+    #[test]
+    fn the_id_is_kept_and_a_damaged_file_gets_a_new_one() {
+        let home = std::env::temp_dir().join(format!("dg-sdr-id-{}", std::process::id()));
+        let id = receiver_id(&home).unwrap();
+        assert_eq!(receiver_id(&home).unwrap(), id);
+        std::fs::write(home.join(".config/descent/sdr_rx_id"), "\n").unwrap();
+        let new = receiver_id(&home).unwrap();
+        assert!(crate::receivers::an_id(&new).is_some(), "{:?}", new);
+        assert_eq!(receiver_id(&home).unwrap(), new);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     // The channel is 250 kHz below where the dongle is tuned: a tone there comes through, one at

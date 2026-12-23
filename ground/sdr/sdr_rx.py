@@ -14,6 +14,7 @@ import json
 import os
 import queue
 import random
+import re
 import signal
 import subprocess
 import sys
@@ -79,11 +80,18 @@ def uptime_ms():
 
 
 def receiver_id():
-    if not os.path.exists(ID_FILE):
-        os.makedirs(os.path.dirname(ID_FILE), exist_ok=True)
-        with open(ID_FILE, 'w') as f:
-            f.write('%06X\n' % random.getrandbits(24))
-    return open(ID_FILE).read().strip()
+    try:
+        with open(ID_FILE) as f:
+            kept = f.read().strip()
+    except FileNotFoundError:
+        kept = ''
+    if re.fullmatch('[0-9A-Fa-f]{6}', kept):
+        return kept
+    os.makedirs(os.path.dirname(ID_FILE), exist_ok=True)
+    new = '%06X' % random.getrandbits(24)
+    with open(ID_FILE, 'w') as f:
+        f.write(new + '\n')
+    return new
 
 
 class FrontEnd:
