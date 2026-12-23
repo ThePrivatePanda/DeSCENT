@@ -379,12 +379,19 @@
   const BUILT_MHZ = '915.0';
   const LOG_LEVELS = ['nothing', 'errors', '+ warnings', '+ info', '+ debug'];
   const mhzWords = (v) => Number(v).toFixed(1);
-  // The band the app builds for, in the 0.1 MHz a T-Beam is told. '' when it will do
-  function mhzStop(v) {
+  // The one carrier the built-in SDR is tuned for (sdr.rs)
+  const SDR_MHZ = '915.0';
+  // The band the app builds for, in the 0.1 MHz a T-Beam is told, less what LR-FHSS hops either side.
+  // '' when it will do
+  function mhzStop(v, d) {
     const f = Number(String(v).trim());
     if (String(v).trim() === '' || !Number.isFinite(f)) return 'Fill in the carrier frequency first.';
     if (f < 902 || f > 928) return 'The carrier frequency has to be 902.0 to 928.0 MHz, the US band.';
     if (Math.abs(f * 10 - Math.round(f * 10)) > 1e-6) return 'The carrier frequency goes in 0.1 MHz steps.';
+    if (B.isFhss(d)) {
+      const [low, high] = B.PRESETS[d.preset].mhz;
+      if (f < low || f > high) return 'The carrier frequency has to be ' + low + ' to ' + high + ' MHz on this preset, to keep every hop in the US band.';
+    }
     return '';
   }
 
@@ -558,7 +565,7 @@ async function buildAndFlash() {
       : how.stop ? how.stop
         : !r.onProbe ? 'Put the board on the ST-Link and press Read the board.'
           : busy() ? 'Something else is running on this board.'
-            : (B.isFhss(d) && B.fhssMissing(state.health, state.fsw, r.module)) || B.draftStop(d) || (how.way === 'build' ? mhzStop(d.mhz) : '');
+            : (B.isFhss(d) && B.fhssMissing(state.health, state.fsw, r.module)) || B.draftStop(d) || (how.way === 'build' ? mhzStop(d.mhz, d) : '');
     const buildOff = stop ? ' disabled' : '';
     const say = (v) => (String(v).trim() === '' ? '—' : String(v));
     const options = how.way === 'build' ? ', log level ' + say(d.log) + ', ' + say(d.mhz) + ' MHz' : ', log level ' + BUILT_LOG + ', ' + BUILT_MHZ + ' MHz';
@@ -607,7 +614,7 @@ async function buildAndFlash() {
         // The firmware takes 5 to 12. The T-Beam's SX1276 has no SF5, and its SF6 is the first
         // generation format, which the ChipSat's SX1262 cannot make: tested 2026-10-17, headerless
         // on both sides, every packet heard and every CRC failed. So neither is offered
-        downlinkFields(r, d, settings, differs, field, onBoard, box, wrapChanged, () =>
+        downlinkFields(r, d, how, settings, differs, field, onBoard, box, wrapChanged, () =>
           field('Spreading factor', wrapChanged(pick('sf', [7, 8, 9, 10, 11, 12], d.sf, (v) => 'SF' + v), differs.sf),
             (AIR_MS[Number(d.sf)] ? AIR_MS[Number(d.sf)] + ' ' : '') + 'ms on air per packet', B.isFhss(settings) ? '' : onBoard(t.rows[1].onBoard, differs.sf))) +
         field('Transmit power', wrapChanged(pick('dbm', powers, d.dbm, (v) => v + ' dBm'), differs.dbm),
@@ -696,21 +703,23 @@ async function buildAndFlash() {
   }
 
   // LoRa or LR-FHSS, then what the picked one takes: a spreading factor, or a preset and the slots
-  function downlinkFields(r, d, settings, differs, field, onBoard, box, wrapChanged, sfField) {
+  function downlinkFields(r, d, how, settings, differs, field, onBoard, box, wrapChanged, sfField) {
     const fhss = B.isFhss(d);
     const missing = B.fhssMissing(state.health, state.fsw, r.module);
+    const sdrHears = how.way !== 'build' || mhzWords(d.mhz) === SDR_MHZ;
+    const sdrDeaf = ' The built-in SDR listens on ' + SDR_MHZ + ' MHz, so it hears nothing from it.';
     const seg = (key, label, choices, now) => '<span class="seg" role="group" aria-label="' + label + '">' + choices.map(([v, words, off]) =>
       '<button data-pickset="' + key + '" data-value="' + v + '" data-for="' + esc(r.uid) + '" aria-pressed="' + (String(now) === String(v)) + '"' +
         (String(now) === String(v) ? ' class="on"' : '') + (off ? ' disabled' : '') + '>' + esc(words) + '</button>').join('') + '</span>';
     const head = field('Downlink', wrapChanged(seg('downlink', 'Downlink', [['lora', 'LoRa'], ['lrfhss', 'LR-FHSS', !!missing]], fhss ? 'lrfhss' : 'lora'), differs.downlink),
-      fhss ? 'T-Beams can\'t receive LR-FHSS.' + (missing ? ' ' + missing : '') : missing || 'T-Beams and the built-in SDR hear LoRa.',
+      fhss ? 'T-Beams can\'t receive LR-FHSS.' + (missing ? ' ' + missing : '') : missing || (sdrHears ? 'T-Beams and the built-in SDR hear LoRa.' : 'T-Beams hear LoRa.' + sdrDeaf),
       differs.downlink ? onBoard(B.boardDownlink(settings), true) : '');
     if (!fhss) return head + sfField();
     const p = B.PRESETS[d.preset];
     const both = B.isFhss(settings) ? settings : null;
     // his decoder takes only hop ID 256 unless told, and an odd board id sends on 299
-    const heard = Number(d.preset) === 2 ? 'Heard by the built-in SDR only. Never tried over the air.'
-      : 'Heard by the built-in SDR and the lab lead\'s decoder' + (Number(d.csid) % 2 ? ', told to allow hop ID 299 for an odd board id.' : '.');
+    const heard = Number(d.preset) === 2 ? (sdrHears ? 'Heard by the built-in SDR only.' : 'Only the built-in SDR can decode it.' + sdrDeaf) + ' Never tried over the air.'
+      : 'Heard by ' + (sdrHears ? 'the built-in SDR and ' : '') + 'the lab lead\'s decoder' + (Number(d.csid) % 2 ? ', told to allow hop ID 299 for an odd board id.' : '.') + (sdrHears ? '' : sdrDeaf);
     return head +
       field('Preset', wrapChanged(seg('preset', 'LR-FHSS preset', Object.entries(B.PRESETS).map(([v, x]) => [v, x.label]), d.preset), differs.preset),
         (p.airMs / 1000).toFixed(2) + ' s on air per packet, coding rate ' + p.cr + '. ' + heard, both ? onBoard(B.presetWords(both.preset), differs.preset) : '') +
@@ -759,14 +768,15 @@ async function buildAndFlash() {
     const box = '<input type="text" inputmode="decimal" data-keep="build:' + esc(r.uid) + ':mhz" data-for="' + esc(r.uid) + '" data-build="mhz" value="' + esc(String(mhz)) + '"' +
       ' placeholder="915.0" aria-label="Carrier frequency in MHz" size="8"' + off + '>';
     const heard = [...new Set(tbeams().map((t) => t.mhz).filter(Boolean))];
-    const listen = B.isFhss(d) ? ' The hops reach ' + B.PRESETS[d.preset].spread + ' MHz either side.'
+    const band = B.isFhss(d) ? B.PRESETS[d.preset].mhz.join(' to ') + ', which keeps every hop in the US band,' : '902.0 to 928.0, the US band,';
+    const listen = B.isFhss(d) ? ''
       : heard.length ? ' The T-Beams listen on ' + heard.join(' and ') + ' MHz.' : ' No T-Beam has said its frequency.';
     const carried = build ? '' : ' Compiled in: with no flight software tree here the carried image is written, at level ' + BUILT_LOG + ' on ' + BUILT_MHZ + ' MHz.';
     return field('Console log level', wrapChanged(level, changed[0][3]),
         'Lines above the level are not in the image. 3 is what to fly (V2_6_X_Code/README.md), 4 is what a build gets.' + carried,
         now ? onBoard(now.log + ', ' + from, changed[0][3]) : '') +
       field('Carrier frequency, MHz', wrapChanged(box, changed[1][3]),
-        '902.0 to 928.0, the US band, in 0.1 MHz steps.' + listen + carried,
+        band + ' in 0.1 MHz steps.' + listen + carried,
         now && now.mhz ? onBoard(now.mhz + ' MHz, ' + from, changed[1][3]) : '');
   }
 
@@ -777,7 +787,7 @@ async function buildAndFlash() {
     const mhz = how.way === 'build' ? String(d.mhz).trim() : BUILT_MHZ;
     return [
       ['Console log level', now ? String(now.log) : '', String(log), !!now && Number(now.log) !== log],
-      ['Carrier frequency', now && now.mhz ? now.mhz + ' MHz' : '', mhz + ' MHz', !!now && !!now.mhz && !mhzStop(mhz) && now.mhz !== mhzWords(mhz)],
+      ['Carrier frequency', now && now.mhz ? now.mhz + ' MHz' : '', mhz + ' MHz', !!now && !!now.mhz && !mhzStop(mhz, d) && now.mhz !== mhzWords(mhz)],
     ];
   }
 
@@ -824,8 +834,8 @@ async function buildAndFlash() {
     if (!f || !f.tree || !module) return '';
     const p = (f.parts || []).find((x) => x.part === 'flight-' + module + (B.isFhss(d) ? '-fhss' : ''));
     if (!p) return '';
-    const base = Number(d.log) === BUILT_LOG && !mhzStop(d.mhz) && mhzWords(d.mhz) === BUILT_MHZ;
-    const built = base ? p.built : (p.variants || []).find((v) => v.log === Number(d.log) && !mhzStop(d.mhz) && mhzWords(v.mhz) === mhzWords(d.mhz));
+    const base = Number(d.log) === BUILT_LOG && !mhzStop(d.mhz, d) && mhzWords(d.mhz) === BUILT_MHZ;
+    const built = base ? p.built : (p.variants || []).find((v) => v.log === Number(d.log) && !mhzStop(d.mhz, d) && mhzWords(v.mhz) === mhzWords(d.mhz));
     if (built) return 'The image is the ' + built.words + '.';
     if (base && p.failed) return 'It did not build from these sources last time; it is tried again.';
     return 'It is built from ' + (f.source && f.source.words ? f.source.words.replace(/^from /, '') : 'the tree') + ' first, about 13 seconds.';

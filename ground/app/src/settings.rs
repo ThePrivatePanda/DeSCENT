@@ -85,8 +85,11 @@ pub const TIMES: usize = 4;
 pub const TIME_WORDS: [&str; TIMES] = ["air minimum", "time for a first fix", "time for more fixes", "parked GPS search"];
 const TIME_MAX_S: [u16; TIMES] = [3600, 3600, 3600, 1800];
 // The LR-FHSS presets from 1 up: what the page calls each, and its 55-byte packet's time on air in
-// ms, rounded up (1065 and 1786 bits at 488.28 bit/s)
-pub const PRESETS: [(&str, i64); 2] = [("Lead's settings", 2182), ("Ours", 3658)];
+// ms, rounded up (1065 and 1786 bits at 488.28 bit/s), and how far from the carrier it can send in Hz.
+// In steps of 488.28 Hz the outermost of 185 positions 8 apart is 736 out and of 60 positions 52
+// apart 1534, plus the device offset (Ours, up to 26), the half step a header is shifted, and one
+// for the hop's own width
+pub const PRESETS: [(&str, i64, u32); 2] = [("Lead's settings", 2182, 360_108), ("Ours", 3658, 762_452)];
 // kSlotMarginMs in the firmware's config.h, which refuses a period without it
 const SLOT_MARGIN_MS: i64 = 100;
 // Layouts 2 and 3 had four transmit slots; layout 3's log gaps sat after them.
@@ -445,10 +448,16 @@ pub fn new_times_trouble(times: &[i64; TIMES]) -> Option<String> {
     times_trouble(times)
 }
 
+// The carriers, in tenths of a MHz, that keep every hop of a preset between 902 and 928 MHz
+pub fn carriers(reach_hz: u32) -> std::ops::RangeInclusive<u16> {
+    let in_by = reach_hz.div_ceil(100_000) as u16;
+    9020 + in_by..=9280 - in_by
+}
+
 // What a preset, a number of boards and a period in ms have to be to go in a block. A period
 // too short for one packet would run it into the board's own next slot.
 pub fn fhss_trouble(preset: i64, boards: i64, period_ms: i64) -> Option<String> {
-    let Some((name, air_ms)) = usize::try_from(preset).ok().and_then(|p| PRESETS.get(p.wrapping_sub(1))) else {
+    let Some((name, air_ms, _)) = usize::try_from(preset).ok().and_then(|p| PRESETS.get(p.wrapping_sub(1))) else {
         return Some(format!("LR-FHSS preset {}, which has to be 1 or 2", preset));
     };
     if !(0..=255).contains(&boards) {
@@ -1392,6 +1401,13 @@ mod tests {
             let e = patch(&before, at, &Asked { fhss: Some(Fhss { preset, boards, period_ms }), ..asked() }).unwrap_err();
             assert!(e.starts_with("not written: ") && e.contains(says), "{}", e);
         }
+        // the reach is the grid's, whatever hop ID and board id: positions, steps between them, offset
+        for ((_, _, reach), (positions, cell, offset)) in PRESETS.iter().zip([(185, 8, 0), (60, 52, 26)]) {
+            let steps = (positions - 1) as f64 * cell as f64 / 2.0 + offset as f64 + 0.5 + 1.0;
+            assert_eq!((steps * 488.28125).ceil() as u32, *reach);
+        }
+        assert_eq!(PRESETS.map(|p| carriers(p.2)), [9024..=9276, 9028..=9272]);
+
         assert!(fhss_trouble(1, 256, 0).is_some() && fhss_trouble(1, -1, 0).is_some() && fhss_trouble(1, 0, 65_536).is_some());
 
         for (word, change) in [

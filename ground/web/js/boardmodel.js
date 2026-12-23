@@ -228,10 +228,10 @@
   }
 
   // The LR-FHSS presets by their byte in the block: a 55-byte packet's time on air, rounded up as
-  // the app has it (settings.rs PRESETS), and how far the hops reach either side of the carrier
+  // the app has it (settings.rs PRESETS), and the carriers in MHz that keep every hop in the US band
   const PRESETS = {
-    1: { label: "Lead's settings", airMs: 2182, cr: '2/3', spread: '0.37' },
-    2: { label: 'Ours', airMs: 3658, cr: '1/3', spread: '0.78' },
+    1: { label: "Lead's settings", airMs: 2182, cr: '2/3', mhz: [902.4, 927.6] },
+    2: { label: 'Ours', airMs: 3658, cr: '1/3', mhz: [902.8, 927.2] },
   };
   // what the firmware wants in a period beside the packet
   const SLOT_MARGIN_MS = 100;

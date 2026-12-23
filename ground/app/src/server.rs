@@ -831,6 +831,27 @@ fn receiver_setting(body: &str) -> Result<String, String> {
     }
 }
 
+// The log level and the carrier to build with. LR-FHSS hops either side of the carrier, so it has to
+// stay further in from the edges of the band than LoRa does.
+fn build_options(q: &[(String, String)], fhss: Option<[i64; 3]>) -> Result<crate::fswbuild::Options, String> {
+    let options = crate::fswbuild::Options::asked(asked(q, "log"), asked(q, "mhz"))?;
+    if let Some([preset, _, _]) = fhss {
+        let preset = usize::try_from(preset).ok().and_then(|p| crate::settings::PRESETS.get(p.wrapping_sub(1)));
+        let (name, _, reach) = preset.ok_or_else(|| String::from("the LR-FHSS preset has to be 1 or 2"))?;
+        let range = crate::settings::carriers(*reach);
+        if !range.contains(&options.tenths) {
+            return Err(format!(
+                "carrier frequency {} MHz is outside {:.1} to {:.1} MHz, which keeps every hop of LR-FHSS on {} in the US band",
+                options.mhz(),
+                *range.start() as f64 / 10.0,
+                *range.end() as f64 / 10.0,
+                name
+            ));
+        }
+    }
+    Ok(options)
+}
+
 fn chip_flash(url: &str, body: Vec<u8>, ctx: &Ctx) -> Result<(), String> {
     let q = query(url).ok_or_else(|| String::from("the request's query string does not read"))?;
     let uid = asked(&q, "uid").ok_or_else(|| String::from("no uid in the request, so there is no saying which board this is for"))?;
@@ -856,7 +877,7 @@ fn chip_flash(url: &str, body: Vec<u8>, ctx: &Ctx) -> Result<(), String> {
             .ok_or_else(|| String::from("no radio module given and none remembered for this board"))?;
         // checked against the tree's own radio table before any build
         let wanted = settings_asked(&q)?.ok_or_else(|| String::from("no settings given to build with"))?;
-        let options = crate::fswbuild::Options::asked(asked(&q, "log"), asked(&q, "mhz"))?;
+        let options = build_options(&q, wanted.fhss)?;
         if wanted.fhss.is_some() && !ctx.local.lrfhss() {
             return Err(String::from("the flight software tree on this computer is from before LR-FHSS, so it can only build a LoRa image"));
         }
@@ -2045,6 +2066,21 @@ mod tests {
         assert_eq!(settings_asked(&pairs(&lora)).unwrap().unwrap().fhss, None);
         let e = settings_asked(&pairs(&all.iter().chain(&[("downlink", "fsk")]).copied().collect::<Vec<_>>())).unwrap_err();
         assert!(e.contains("lora or lrfhss"), "{}", e);
+
+        // LR-FHSS keeps its hops in the band, LoRa keeps the whole of it
+        for (preset, low, high, under, over) in [(1, "902.4", "927.6", "902.3", "927.7"), (2, "902.8", "927.2", "902.7", "927.3")] {
+            for mhz in [low, high, "915.0"] {
+                assert_eq!(build_options(&pairs(&[("mhz", mhz)]), Some([preset, 0, 0])).unwrap().mhz(), mhz);
+            }
+            for mhz in [under, over, "902.0", "928.0"] {
+                let e = build_options(&pairs(&[("mhz", mhz)]), Some([preset, 0, 0])).unwrap_err();
+                assert!(e.contains(&format!("{} MHz is outside {} to {} MHz", mhz, low, high)), "{}", e);
+            }
+        }
+        for mhz in ["902.0", "928.0"] {
+            assert_eq!(build_options(&pairs(&[("mhz", mhz)]), None).unwrap().mhz(), mhz);
+        }
+        assert!(build_options(&pairs(&[]), Some([3, 0, 0])).unwrap_err().contains("1 or 2"));
         // A page from before the parked values or the times still says layout 4: it is told to
         // reload, not given the firmware's defaults behind its back.
         for cut in [1, 4, 5, 6] {

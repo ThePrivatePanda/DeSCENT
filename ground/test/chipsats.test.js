@@ -1537,6 +1537,36 @@ test('a board on LR-FHSS shows its preset and slots, no factor to go back to, an
   assert.match(p.words(), /Downlink LR-FHSS, Ours, 100 boards per 12 s → SF—/);
 });
 
+test('an LR-FHSS carrier keeps every hop in the band, and the built-in SDR is not said to hear one it is not tuned for', async () => {
+  const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9], health: { fswTree: true }, fsw: { ok: true, lrfhss: true, parts: [] } });
+  const carrier = (value) => p.fire('screen-chipsats', 'input', { 'data-build': 'mhz' }, { tagName: 'INPUT', value });
+  const DEAF = /The built-in SDR listens on 915\.0 MHz, so it hears nothing from it\./;
+  assert.match(p.words(), /T-Beams and the built-in SDR hear LoRa\./);
+  await carrier('902.0');
+  assert.match(p.sheet(), /data-buildembed="1"(?![^>]*disabled)/, 'LoRa has the whole band');
+  assert.match(p.words(), /T-Beams hear LoRa\. The built-in SDR listens on 915\.0 MHz/);
+  await pickset(p, 'downlink', 'lrfhss');
+  for (const [preset, low, high, under, over] of [['1', '902.4', '927.6', '902.3', '927.7'], ['2', '902.8', '927.2', '902.7', '927.3']]) {
+    await pickset(p, 'preset', preset);
+    const range = low + ' to ' + high;
+    for (const mhz of [under, over]) {
+      await carrier(mhz);
+      assert.ok(p.words().includes('has to be ' + range + ' MHz on this preset'), mhz);
+      assert.match(p.sheet(), /data-buildembed="1"[^>]*disabled/, mhz);
+    }
+    for (const mhz of [low, high]) {
+      await carrier(mhz);
+      assert.match(p.sheet(), /data-buildembed="1"(?![^>]*disabled)/, mhz);
+      assert.match(p.words(), DEAF);
+      assert.doesNotMatch(p.words(), /Heard by the built-in SDR/);
+    }
+    assert.ok(p.words().includes(range + ', which keeps every hop in the US band, in 0.1 MHz steps.'));
+    await carrier('915');
+    assert.match(p.words(), /Heard by the built-in SDR/);
+    assert.doesNotMatch(p.words(), DEAF);
+  }
+});
+
 test('a preset this app does not know is shown by its number and replaced', async () => {
   const p = await chipsats({ read: readOf(UID9, FLIGHT.firmware, block({ downlink: 'lrfhss', preset: 3, slotBoards: 0, slotMs: 0 })), chips: [FLIGHT9], health: FHSS_APP });
   assert.match(p.words(), /On the board: preset 3 changed/);
