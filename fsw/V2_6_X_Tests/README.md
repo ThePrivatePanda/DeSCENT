@@ -14,8 +14,8 @@ Board is V2.5.x hardware, CSID 9 with the LE radio unless it says otherwise.
 Copy the g++ line out of the file you want and run it. The python ones just run
 
 ```
-python3 tools/test_descent_decode.py
-python3 tools/test_imu_power_analyze.py
+python3 ../tools/test_descent_decode.py
+python3 ../tools/test_imu_power_analyze.py
 ```
 
 - test_telemetry and test_v25_telemetry each write out 20000 packets. diff the two files, they come out identical, so the ground station can still decode us. vectors.txt is a copy from before 2026-10-17 and ours matches it again: byte 51 carried the cell voltage from then to 2026-12-03 and is percent x2 again

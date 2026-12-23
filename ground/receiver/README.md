@@ -13,7 +13,7 @@ descent-ground.conf and reads off its stdout. It prints these same lines with a 
 
 ## Flash it
 
-`./tbeam.py --flash ../../ground/receiver/firmware/descent-raw-receiver-1.2.1.bin` from fsw/tools,
+`./tbeam.py --flash ../../ground/receiver/firmware/descent-raw-receiver-1.2.2.bin` from fsw/tools,
 then `--name 01` to label it. Or build it yourself with arduino-cli for `esp32:esp32:t-beam`;
 firmware/README.md has the command.
 

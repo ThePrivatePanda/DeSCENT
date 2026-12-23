@@ -210,6 +210,8 @@ def main():
     fixes = [p for p in packets if p['valid_gnss'] and p['lat_deg'] != 0]
     fall = [p for p in fixes if release['t'] <= p['t'] <= touch['t']]
     still = [p for p in fixes if touch['t'] <= p['t'] <= touch['t'] + FIX_WINDOW_S]
+    if not fixes:
+        raise SystemExit('no GPS fix in this log')
     touch_fix = min(fixes, key=lambda p: abs(p['t'] - touch['t']))
     print(f'touchdown fix {clock(touch_fix["t"])}  {touch_fix["lat_deg"]:.6f}, {touch_fix["lon_deg"]:.6f}  (gps altitude {touch_fix["gps_alt_m"]:.0f} m)')
     if not still:
