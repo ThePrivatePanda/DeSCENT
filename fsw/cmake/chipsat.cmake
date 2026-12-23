@@ -21,6 +21,12 @@ set(DEFINES "")
 set(i 3)
 while(i LESS CMAKE_ARGC)
   set(arg "${CMAKE_ARGV${i}}")
+  if(arg MATCHES "^--(probe|sketch)$")
+    math(EXPR next "${i} + 1")
+    if(next EQUAL CMAKE_ARGC OR "${CMAKE_ARGV${next}}" MATCHES "^(-.*)?$")
+      message(FATAL_ERROR "${arg} needs a value")
+    endif()
+  endif()
   if(arg STREQUAL "--probe")
     math(EXPR i "${i} + 1")
     set(PROBE "${CMAKE_ARGV${i}}")
@@ -325,12 +331,14 @@ if(ACTION STREQUAL "reset")
   if(PROBE)
     set(select -c "adapter serial ${PROBE}")
   endif()
-  execute_process(COMMAND "${OPENOCD_DIR}/bin/openocd${EXE}"
-                          -s "${OPENOCD_DIR}/openocd/scripts"
-                          -f interface/stlink.cfg ${select}
-                          -f target/stm32wlx.cfg
-                          -c "init; reset run; exit"
+  set(openocd "${OPENOCD_DIR}/bin/openocd${EXE}" -s "${OPENOCD_DIR}/openocd/scripts" -f interface/stlink.cfg ${select})
+  set(restart -f target/stm32wlx.cfg -c "init; reset run; exit")
+  # under reset first, as flash does: a parked board answers no plain attach
+  execute_process(COMMAND ${openocd} -c "reset_config srst_only srst_nogate connect_assert_srst" ${restart}
                   RESULT_VARIABLE rc)
+  if(NOT rc EQUAL 0)
+    execute_process(COMMAND ${openocd} ${restart} RESULT_VARIABLE rc)
+  endif()
   if(NOT rc EQUAL 0)
     message(FATAL_ERROR "reset failed. Is the ST-Link plugged in and the board powered?")
   endif()
@@ -368,6 +376,8 @@ if(EXISTS "${BUILD}/sketch.txt")
 endif()
 set(want "${SKETCH_INO}|${DEFINES}")
 if(NOT EXISTS "${BUILD}/build.ninja" OR NOT stamp STREQUAL "${want}")
+  # a configure that stops halfway leaves its options in CMake's cache
+  file(REMOVE "${BUILD}/sketch.txt")
   execute_process(COMMAND "${CMAKE_COMMAND}" -S "${ROOT}" -B "${BUILD}" -G Ninja
                           "-DCMAKE_MAKE_PROGRAM=${NINJA}"
                           "-DCMAKE_TOOLCHAIN_FILE=${ROOT}/cmake/arm-none-eabi.cmake"
