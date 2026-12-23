@@ -112,9 +112,10 @@ fn separate_receivers(files: &mut [Vec<LogLine>]) {
                     &heard[i]
                 }
                 None => {
-                    let before = heard.iter().filter(|o| o.key == key).count();
-                    if before > 0 {
-                        h.name = format!("{}-{}", key, before + 1);
+                    let mut n = 1;
+                    while heard.iter().any(|o| o.name == h.name) {
+                        n += 1;
+                        h.name = format!("{}-{}", key, n);
                     }
                     heard.push(h);
                     &heard[heard.len() - 1]
@@ -419,6 +420,11 @@ mod tests {
         // no header: only two computers can have written at the same time
         assert_eq!(opened(&["1\trx1\tx\n2\trx1\tx\n", "3\trx1\tx\n"]), ["rx1 1", "rx1 2", "rx1 3"]);
         assert_eq!(opened(&["1\trx1\tx\n3\trx1\tx\n", "2\trx1\tx\n"]), ["rx1 1", "rx1-2 2", "rx1 3"]);
+        // one of the files a saved merge, with a rx1-2 of its own
+        assert_eq!(
+            opened(&[&format!("1\trx1\t{}\n2\trx1-2\t{}\n", a, b), "3\trx1\t#DG,RX,v1,id=0A0B0C,sf=12\n"]),
+            ["rx1 1", "rx1-2 2", "rx1-3 3"]
+        );
         // the logs pulled off two boards
         let src = |t: u32, n: u32| format!("{}\tflash-boot3\t#DG,SRC,v1,kind=flash,boot=3,packets={}\n", t, n);
         assert_eq!(opened(&[&src(1, 40), &src(2, 50)]), ["flash-boot3 1", "flash-boot3-2 2"]);
