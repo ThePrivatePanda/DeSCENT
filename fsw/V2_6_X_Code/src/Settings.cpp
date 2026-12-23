@@ -96,6 +96,9 @@ constexpr BlockBytes buildBlock()
   }
   // the parked fields and the times stay 0, the defaults, so a ground app that wants 138 to 157 clear
   // can still write it
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  out.b[kOffFhssPreset] = kFhssPresetDefault;
+#endif
   const uint16_t crc = calculateCRC16(out.b, kOffCrc);
   out.b[kOffCrc] = crc & 0xFF;
   out.b[kOffCrc + 1] = (crc >> 8) & 0xFF;
@@ -127,7 +130,7 @@ Settings compiledDefaults()
   out.fixMoreS = 0;
   out.parkedFixS = 0;
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-  out.fhssPreset = 0;
+  out.fhssPreset = kFhssPresetDefault;
   out.slotBoards = 0;
   out.slotPeriodMs = 0;
 #endif

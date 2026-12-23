@@ -81,7 +81,8 @@ constexpr size_t kOffFixMore     = 148;
 constexpr size_t kOffParkedFixTime = 150;
 // The LR-FHSS image's own, which a LoRa image never reads: the preset (0 the compiled default, 1 the lab
 // lead's, 2 ours), how many boards share a period (0 is 100) and the period in ms (uint16, 0 is 8000).
-// The build writes 0
+// An LR-FHSS build writes its preset, which is how a tool tells its block from a LoRa one, and 0 in the
+// other two. A LoRa build writes 0 in all three
 constexpr size_t kOffFhssPreset  = 152;
 constexpr size_t kOffSlotBoards  = 153;
 constexpr size_t kOffSlotPeriod  = 154;

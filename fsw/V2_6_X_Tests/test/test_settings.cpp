@@ -76,6 +76,15 @@ static Parse run(const uint8_t block[kBlockBytes], Settings* out, const char** w
 
 int main()
 {
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  // 0 there would look like a LoRa image's block to a tool
+  check(active().fhssPreset == ChipSatConfig::kFhssPresetDefault, "the compiled defaults name the preset");
+  begin();
+  check(source() == Source::kBlock && active().fhssPreset == ChipSatConfig::kFhssPresetDefault &&
+        active().slotBoards == 0 && active().slotPeriodMs == 0,
+        "and so does the block in the image, with the boards and the period left 0");
+#endif
+
   uint8_t block[kBlockBytes];
   Settings got;
   const char* why = nullptr;
