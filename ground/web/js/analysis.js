@@ -591,7 +591,8 @@
       '<div class="an-freadout"></div>';
     fl.pane = p;
     fl.view = new DG.FlightView(p.querySelector('.an-fview'), { live: false, toast: A.ui.toast, onDraw: () => fl.cur && setTime(fl.ms) });
-    p.querySelector('.an-fpick').addEventListener('change', (e) => chooseFlight(e.target.value));
+    // with the focus still in it the sheet's redraw would wait, then come without this pane
+    p.querySelector('.an-fpick').addEventListener('change', (e) => { e.target.blur(); chooseFlight(e.target.value); });
     p.querySelector('.an-fpos').addEventListener('input', (e) => setTime(Number(e.target.value)));
     p.addEventListener('click', (e) => {
       const b = e.target.closest('button');

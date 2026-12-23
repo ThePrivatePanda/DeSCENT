@@ -62,7 +62,7 @@ function page(scripts, hub, o) {
     { getAttribute: (n) => (n in attrs ? attrs[n] : null), closest: () => null, blur() {}, tagName: 'BUTTON' }, more || {});
   const settle = () => new Promise((r) => setTimeout(r, 5));
   return {
-    parts, jobs, toasts, asks, opened, sfAsks: sandbox.DGApp.sfAsks, live: sandbox.DGApp.live, settle, target, storage, taps: sandbox.DGApp.taps, packetTaps: sandbox.DGApp.packetTaps, shell: sandbox.DGApp.shell,
+    sandbox, parts, jobs, toasts, asks, opened, sfAsks: sandbox.DGApp.sfAsks, live: sandbox.DGApp.live, settle, target, storage, taps: sandbox.DGApp.taps, packetTaps: sandbox.DGApp.packetTaps, shell: sandbox.DGApp.shell,
     el, html: (id) => el(id).html,
     // What a person reads: tags out, entities back, runs of space as one
     text: (id) => el(id).html.replace(/<[^>]*>/g, ' ')

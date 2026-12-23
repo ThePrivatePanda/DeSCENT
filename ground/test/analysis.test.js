@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { page } = require('./mock/fakepage.js');
+const { makeEl } = require('./mock/fakedom.js');
 const AN = require('../web/js/analysis.js');
 
 const NOW = new Date(2026, 10, 7, 19, 0, 0);
@@ -340,4 +341,37 @@ test('a session log counts ground packet copies in a column of their own, only w
   assert.match(html([board(21, 0, 2), board(9, 40, 0)]), /CSID Packets Ground copies Missed .* 21 0 2 0 .* 9 40 0 0 /);
   assert.doesNotMatch(html([board(9, 40, 0)]), /Ground copies/);
   assert.doesNotMatch(html([board(21, 0, 2)]), /wrong length/);
+});
+
+// screens.js paint() holds the sheet's redraw while a select in it has the focus and draws it when the
+// focus goes, with none of render()'s own steps after it. The sheet here does the same.
+test('choosing a flight in another boot leaves the flight pane in the sheet', async () => {
+  const n = 3;
+  const ms = Array.from({ length: n }, (_, i) => 1000 + 1000 * i);
+  const track = { every: 1, ms, valid: ms.map(() => 0) };
+  for (const k of ['lat', 'lon', 'gpsAlt', 'envAlt', 'qr', 'qi', 'qj', 'qk', 'gx', 'gy', 'gz', 'ax', 'ay', 'az']) track[k] = ms.map(() => null);
+  const pull = Object.assign({}, PULL, { boots: [Object.assign({}, BOOTS[0], { track }), BOOTS[1], Object.assign({}, BOOTS[2], { track })] });
+  const p = page(['datamodel.js', 'flight.js', 'analysis.js'], Object.assign(hub(), { check: async () => ({ items: [pull] }) }), {});
+  p.sandbox.document = { createElement: makeEl };
+  p.sandbox.DG.FlightView = class { show() {} setTime() {} };
+  p.sandbox.DG.flightmap = { readoutHtml: () => '' };
+  const sheet = p.el('an-sheet');
+  let slot = null;
+  let focused = false;
+  let held = null;
+  const draw = (html) => { slot = html.includes('an-flightslot') ? makeEl('div') : null; };
+  Object.defineProperty(sheet, 'html', { set(html) { if (focused) held = html; else draw(html); } });
+  sheet.querySelector = (sel) => (sel === '.an-flightslot' ? slot : null);
+  sheet.querySelectorAll = () => [];
+  await p.parts.analysis.show();
+  await p.settle();
+  assert.equal(slot.children.length, 1);
+  const pick = slot.children[0].querySelector('.an-fpick');
+  assert.equal(pick.value, '2:0');
+  focused = true;
+  pick.value = '0:0';
+  pick.blur = () => { focused = false; };
+  for (const fn of pick.handlers.change) fn({ target: pick });
+  if (held) draw(held);
+  assert.equal(slot.children.length, 1);
 });
