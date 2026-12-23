@@ -5,6 +5,7 @@
 #if CHIPSAT_SYSTEM_DRIVER == CHIPSAT_DRIVER_LIBRARY
 
 #include <IWatchdog.h>
+#include <stm32wlxx_ll_rtc.h>
 #include "../System.h"
 
 extern "C" caddr_t _sbrk(int incr);
@@ -368,6 +369,82 @@ ResetCause System::readAndClearResetCause()
   __HAL_RCC_CLEAR_RESET_FLAGS();
   return cause;
 }
+
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+// Nothing else here uses TIM2 or the RTC. The core only has a use for backup registers 1, 4 and 10, in
+// its HID bootloader, which isn't built
+constexpr uint32_t kFirstKeptWord = LL_RTC_BKP_DR11;
+constexpr uint32_t kRtcInitMs = 10;   // two LSI cycles are enough
+
+void System::startSlotClock()
+{
+  __HAL_RCC_TIM2_CLK_ENABLE();
+  TIM2->PSC = clockHz() / 1000000UL - 1;
+  TIM2->EGR = TIM_EGR_UG;   // loads the prescaler, and starts at 0
+  TIM2->CR1 = TIM_CR1_CEN;
+
+  __HAL_RCC_LSI_ENABLE();
+  while ((RCC->CSR & RCC_CSR_LSIRDY) == 0) {
+  }
+  __HAL_RCC_RTCAPB_CLK_ENABLE();
+  HAL_PWR_EnableBkUpAccess();
+  if ((RCC->BDCR & (RCC_BDCR_RTCEN | RCC_BDCR_RTCSEL)) == (RCC_BDCR_RTCEN | RCC_RTCCLKSOURCE_LSI) &&
+      LL_RTC_GetBinaryMode(RTC) == LL_RTC_BINARY_ONLY) {
+    return;   // running since before the reset
+  }
+  // Its clock can only be chosen once after a backup domain reset, which clears the words too
+  __HAL_RCC_BACKUPRESET_FORCE();
+  __HAL_RCC_BACKUPRESET_RELEASE();
+  __HAL_RCC_RTC_CONFIG(RCC_RTCCLKSOURCE_LSI);
+  __HAL_RCC_RTC_ENABLE();
+  LL_RTC_DisableWriteProtection(RTC);
+  LL_RTC_EnableInitMode(RTC);
+  const uint32_t startMs = millis();
+  while (LL_RTC_IsActiveFlag_INIT(RTC) == 0 && millis() - startMs < kRtcInitMs) {
+  }
+  LL_RTC_SetAsynchPrescaler(RTC, 31);
+  LL_RTC_SetBinaryMode(RTC, LL_RTC_BINARY_ONLY);
+  LL_RTC_EnableShadowRegBypass(RTC);
+  LL_RTC_DisableInitMode(RTC);
+  LL_RTC_EnableWriteProtection(RTC);
+}
+
+uint64_t System::clockUs() const
+{
+  static uint32_t last = 0;
+  static uint32_t wraps = 0;
+  const uint32_t now = TIM2->CNT;
+  if (now < last) {
+    ++wraps;
+  }
+  last = now;
+  return static_cast<uint64_t>(wraps) << 32 | now;
+}
+
+// The sub-second register counts down through all 32 bits. Read twice to agree, it runs on another clock
+uint32_t System::rtcTicks() const
+{
+  uint32_t count = RTC->SSR;
+  while (count != RTC->SSR) {
+    count = RTC->SSR;
+  }
+  return ~count;
+}
+
+void System::keepWords(const uint32_t *words, size_t count)
+{
+  for (size_t i = 0; i < count; ++i) {
+    LL_RTC_BKP_SetRegister(RTC, kFirstKeptWord + i, words[i]);
+  }
+}
+
+void System::keptWords(uint32_t *words, size_t count) const
+{
+  for (size_t i = 0; i < count; ++i) {
+    words[i] = LL_RTC_BKP_GetRegister(RTC, kFirstKeptWord + i);
+  }
+}
+#endif
 
 // Stops 64 bytes below the stack pointer so this frame is left alone. Heap taken later shows up as
 // used too, which is fine, it's room the two share

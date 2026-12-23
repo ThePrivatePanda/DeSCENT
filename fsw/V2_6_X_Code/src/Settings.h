@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "config.h"
 
 // The things that differ between one board and the next: which board it is, which radio module is
 // on it, the spreading factor and transmit power it should use, how often it transmits and logs,
@@ -78,7 +79,13 @@ constexpr size_t kOffAirMin      = 144;
 constexpr size_t kOffFixFirst    = 146;
 constexpr size_t kOffFixMore     = 148;
 constexpr size_t kOffParkedFixTime = 150;
-constexpr size_t kOffReserved    = 152;  // zero to the CRC
+// The LR-FHSS image's own, which a LoRa image never reads: the preset (0 the compiled default, 1 the lab
+// lead's, 2 ours), how many boards share a period (0 is 100) and the period in ms (uint16, 0 is 8000).
+// The build writes 0
+constexpr size_t kOffFhssPreset  = 152;
+constexpr size_t kOffSlotBoards  = 153;
+constexpr size_t kOffSlotPeriod  = 154;
+constexpr size_t kOffReserved    = 156;  // zero to the CRC
 constexpr uint32_t kLogMinMs     = 20;
 constexpr uint32_t kParkedWakeMinMs = 5000;      // over the 2 s jitter either way, and a wake's own length
 constexpr uint32_t kParkedWakeMaxMs = 3600000;
@@ -122,6 +129,11 @@ struct Settings
   uint16_t fixFirstS;
   uint16_t fixMoreS;
   uint16_t parkedFixS;
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  uint8_t  fhssPreset;          // 0 is the default here too
+  uint8_t  slotBoards;
+  uint16_t slotPeriodMs;
+#endif
 };
 
 enum class Source : uint8_t
@@ -169,5 +181,12 @@ uint32_t airMinMs(const Settings& settings);
 uint32_t fixFirstMs(const Settings& settings);
 uint32_t fixMoreMs(const Settings& settings);
 uint32_t parkedFixMs(const Settings& settings);
+
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+// The preset and the slots in force, 0 read as the compiled default
+uint8_t fhssPreset(const Settings& settings);
+uint8_t slotBoards(const Settings& settings);
+uint32_t slotPeriodMs(const Settings& settings);
+#endif
 
 }  // namespace ChipSatSettings

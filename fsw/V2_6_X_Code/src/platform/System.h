@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace ChipSatPlatform
@@ -82,6 +83,16 @@ public:
 
   // Clears the flags so the next boot only shows its own reset cause
   ResetCause readAndClearResetCause();
+
+  // The LR-FHSS image's slot timing (app/TxSchedule.h), only there in that build. TIM2 counts SYSCLK
+  // down to 1 us from startSlotClock on, held still in Stop1; clockUs carries its 71 minute wraps, so it
+  // has to be asked at least that often. rtcTicks is the RTC's 32 bit count of LSI / 32, about 1 ms
+  // each, and the kept words are backup registers: both go on through any reset that leaves the power on
+  void startSlotClock();
+  uint64_t clockUs() const;
+  uint32_t rtcTicks() const;
+  void keepWords(const uint32_t *words, size_t count);
+  void keptWords(uint32_t *words, size_t count) const;
 
   // Stack high-water mark. paintStack fills the free RAM with a pattern at boot, stackUntouchedBytes
   // counts what's still the pattern. A few hundred us, fine once a packet

@@ -20,6 +20,7 @@
 #include "Health.h"
 #include "Phase.h"
 #include "Telemetry.h"
+#include "TxSchedule.h"
 
 namespace ChipSatApp
 {
@@ -37,7 +38,9 @@ namespace ChipSatApp
 //   landed:      Nominal the fix search; Low one kFixLowMs window; Critical parks with what it holds
 //   parked wake: Nominal as set, or from the gauge (kParkedAdaptive); Low and Critical every
 //                kParkedWakeLowMs, no GPS search, Critical at kLowPowerDbm
-// Every packet also goes through the transmit gate (sendHow) on the last quiet voltage and sag
+// Every packet also goes through the transmit gate (sendHow) on the last quiet voltage and sag. An
+// LR-FHSS image (config.h CHIPSAT_DOWNLINK) sends nothing from the setup, and awake each packet waits for
+// the board's own slot (TxSchedule.h) once its gap is over; parked nothing changes
 class FlightController
 {
 public:
@@ -192,6 +195,11 @@ private:
   ParkedBucket bucket_;        // the one filling
   uint32_t bucketFromMs_ = 0;
   uint32_t gaugeWakeMs_ = 0;   // the wake interval chooseParkedWake chose, 0 for none yet
+
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  void startSchedule();
+  TxSchedule schedule_;
+#endif
 
 #if CHIPSAT_PARKED_BURST
   void startBurst();    // parked, the wake's ground packet in place of its 55-byte one

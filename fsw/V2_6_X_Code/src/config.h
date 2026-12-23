@@ -57,6 +57,16 @@
 #define CHIPSAT_CLOCK CHIPSAT_CLOCK_HSE32
 #endif
 
+// How the 55-byte packet goes out. LR-FHSS hops across up to 1.5 MHz and starts each packet in the
+// board's own time slot (app/TxSchedule.h). A LoRa build has none of it
+#define CHIPSAT_DOWNLINK_LORA   1
+#define CHIPSAT_DOWNLINK_LRFHSS 2
+#ifndef CHIPSAT_DOWNLINK
+#define CHIPSAT_DOWNLINK CHIPSAT_DOWNLINK_LORA
+#endif
+#if CHIPSAT_DOWNLINK != CHIPSAT_DOWNLINK_LORA && CHIPSAT_DOWNLINK != CHIPSAT_DOWNLINK_LRFHSS
+#error "CHIPSAT_DOWNLINK must be 1 (LoRa) or 2 (LR-FHSS)"
+#endif
 
 // Console log level: 0 off, 1 error, 2 warn, 3 info, 4 debug
 #ifndef CHIPSAT_LOG_LEVEL
@@ -94,6 +104,9 @@ namespace ChipSatConfig
 #endif
 constexpr uint8_t kChipSatId = CHIPSAT_ID;   // per board, -DCHIPSAT_ID=12
 static_assert(kChipSatId != 0, "0 reads as a board that exists; 255 is the unset value");
+
+// Awake, every packet waits for the board's own slot, so none goes out from the setup
+constexpr bool kSlottedDownlink = CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS;
 
 constexpr uint32_t kConsoleBaud = 115200;
 // The core's TX buffer, SERIAL_TX_BUFFER_SIZE, set in CMakeLists.txt. A packet's
@@ -272,6 +285,12 @@ constexpr uint32_t kParkedFixMs = CHIPSAT_PARKED_FIX_S * 1000UL;
 #if CHIPSAT_PARKED_BURST && CHIPSAT_RADIO_DRIVER != CHIPSAT_DRIVER_OWN
 #error "CHIPSAT_PARKED_BURST=1 needs our radio driver (CHIPSAT_RADIO_DRIVER=2): only it switches to SF7 for the copies"
 #endif
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS && CHIPSAT_RADIO_DRIVER != CHIPSAT_DRIVER_OWN
+#error "CHIPSAT_DOWNLINK=2 needs our radio driver (CHIPSAT_RADIO_DRIVER=2): RadioLib 7.1.2 refills the hop table wrong past 16 hops"
+#endif
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS && CHIPSAT_PARKED_BURST
+#error "CHIPSAT_PARKED_BURST=1 is LoRa at SF7, it can't go with CHIPSAT_DOWNLINK=2"
+#endif
 #ifndef CHIPSAT_PARKED_COPIES
 #define CHIPSAT_PARKED_COPIES 8
 #endif
@@ -378,6 +397,23 @@ constexpr uint8_t  kSocPercentDefault[4] = {75, 50, 35, 20};
 constexpr uint32_t kSocIntervalMsDefault[5] = {10000, 30000, 60000, 120000, 180000};
 // The flight gap on its own, for the parts of the build that only know that one
 constexpr uint32_t kTxIntervalMs = CHIPSAT_TX_INTERVAL_MS;
+
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+// The slots of the LR-FHSS image, in the settings block, where 0 is these
+#ifndef CHIPSAT_FHSS_PRESET
+#define CHIPSAT_FHSS_PRESET 1
+#endif
+constexpr uint8_t  kFhssPresetDefault = CHIPSAT_FHSS_PRESET;   // 1 the lab lead's, 2 ours (devices/own/LrFhss.h)
+constexpr uint8_t  kSlotBoardsDefault = 100;      // slots a period, one per board
+constexpr uint32_t kSlotPeriodMsDefault = 8000;
+// A period has to hold a packet and this, what a missed TxDone costs, or a packet runs into the board's
+// own next slot
+constexpr uint32_t kSlotMarginMs = 100;
+// A packet starts this long after its slot does at most, or waits for the next one: room for a slow loop
+// pass, while an I2C transfer that times out (100 ms) costs the slot. Picked, not measured
+constexpr uint32_t kSlotWindowMs = 50;
+constexpr uint32_t kScheduleSaveMs = 1000;        // how often the time is put where a reset leaves it
+#endif
 
 // Resets the board if the code hangs. Longest stretch with no wait in it is ~1.8 s (GPS setup with no
 // receiver), by reading, not measured. 32 s at most on this chip

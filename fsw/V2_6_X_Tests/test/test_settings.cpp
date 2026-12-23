@@ -177,11 +177,34 @@ int main()
   check(run(block, &got, &why) == Parse::kGood, "1 to 19 ms is still fine for transmit: it never was refused");
 
   // The bytes layout 3 kept log gaps in hold the parked fields from 138, the four times from 144, and
-  // are reserved from 152
+  // the LR-FHSS image's from 152 (a LoRa one never looks at them), and are reserved from 156
   build(block, 9, kModuleLe, 12, 15);
   check(kOffParkedWake == 138 && kOffParkedFix == 142 && kOffAirMin == 144 && kOffFixFirst == 146 && kOffFixMore == 148 &&
-        kOffParkedFixTime == 150 && block[kOffReserved] == 0 && block[kOffCrc - 1] == 0 && kOffReserved + 6 == kOffCrc,
-        "the parked fields at 138 and 142, the times at 144 to 151, 152 to 157 reserved zero");
+        kOffParkedFixTime == 150 && kOffFhssPreset == 152 && kOffSlotBoards == 153 && kOffSlotPeriod == 154 &&
+        block[kOffReserved] == 0 && block[kOffCrc - 1] == 0 && kOffReserved + 2 == kOffCrc,
+        "the parked fields at 138 and 142, the times at 144 to 151, LR-FHSS at 152 to 155, 156 and 157 reserved zero");
+
+  struct Slots { uint8_t preset, boards; uint16_t periodMs; bool good; const char* what; };
+  for (Slots c : {Slots{0, 0, 0, true, "all 0, the defaults"}, Slots{1, 40, 2281, true, "lead, 2281 ms just holds it"},
+                  Slots{0, 0, 2280, false, "2280 ms, too short for lead"}, Slots{2, 255, 3757, true, "ours, 3757 ms just holds it"},
+                  Slots{2, 0, 3756, false, "3756 ms, too short for ours"}, Slots{2, 1, 65535, true, "one board, 65.5 s"},
+                  Slots{3, 0, 0, false, "preset 3"}, Slots{255, 0, 0, false, "preset 255"}}) {
+    build(block, 9, kModuleLe, 12, 15);
+    block[kOffFhssPreset] = c.preset;
+    block[kOffSlotBoards] = c.boards;
+    block[kOffSlotPeriod] = c.periodMs & 0xFF;
+    block[kOffSlotPeriod + 1] = c.periodMs >> 8;
+    sign(block);
+    const Parse said = run(block, &got, &why);
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+    check((said == Parse::kGood) == c.good && (c.good || why != nullptr) &&
+          (!c.good || (fhssPreset(got) == (c.preset ? c.preset : 1) && slotBoards(got) == (c.boards ? c.boards : 100) &&
+                       slotPeriodMs(got) == (c.periodMs ? c.periodMs : 8000U))), c.what);
+#else
+    check(said == Parse::kGood, "a LoRa image takes the block whatever 152 to 155 say");
+#endif
+  }
+  build(block, 9, kModuleLe, 12, 15);
   check(run(block, &got, &why) == Parse::kGood && got.parkedWakeMs == 0 && got.parkedFixEvery == 0 &&
         parkedWakeMs(got) == ChipSatConfig::kParkedWakeMsDefault && parkedFixEvery(got) == ChipSatConfig::kParkedFixEveryDefault,
         "parked fields 0, as every block written before them: the compiled defaults, 10 min and every 6th wake");

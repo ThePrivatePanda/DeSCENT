@@ -5,6 +5,7 @@
 #include "../Settings.h"
 #include "../config.h"
 #include "../constants.h"
+#include "../devices/own/LrFhss.h"
 #include "../log/Log.h"
 #include "../log/SystemEvent.h"
 
@@ -73,6 +74,9 @@ FlightController::FlightController(ChipSatPlatform::System &system,
 void FlightController::setup()
 {
   system_.paintStack();   // first, so the high-water mark covers everything after
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  system_.startSlotClock();
+#endif
   led_.begin();
 
   console_.begin(kConsoleBaud);
@@ -122,6 +126,12 @@ void FlightController::setup()
     line.field("fixfirsts", ChipSatSettings::fixFirstMs(s) / 1000);
     line.field("fixmores", ChipSatSettings::fixMoreMs(s) / 1000);
     line.field("parkfixs", ChipSatSettings::parkedFixMs(s) / 1000);
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+    line.field("mod", "lrfhss");
+    line.field("preset", ChipSatSettings::fhssPreset(s) == ChipSatDevices::LrFhss::kPresetOurs ? "ours" : "lead");
+    line.field("boards", ChipSatSettings::slotBoards(s));
+    line.field("periodms", ChipSatSettings::slotPeriodMs(s));
+#endif
     // only when something was wrong with a block that was actually written, so a plain image is quiet
     if (ChipSatSettings::rejectReason() != nullptr) {
       line.field("refused", ChipSatSettings::rejectReason());
@@ -141,6 +151,9 @@ void FlightController::setup()
   // about 3.5 V doesn't brown itself out again with its boot packet. The radio used to go first, so a
   // sensor that hung at boot still left one packet on air; the watchdog is on for that now
   startBand();
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  startSchedule();
+#endif
   radioReady_ = configRadio();
   LOG_BOOT(Boot, "clock") {
     line.field("src", system_.clockSource());
@@ -148,7 +161,7 @@ void FlightController::setup()
   }
   txIntervalMs_ = transmitRate().fixedMs;   // boot-air's
   updateLogGaps();
-  if (band_ == Band::Nominal) {
+  if (band_ == Band::Nominal && !kSlottedDownlink) {
     sendStatusPacket();
   } else if (radioReady_) {
     radio_.sleep();   // set up and asleep as after a packet, none goes out
@@ -224,6 +237,29 @@ void FlightController::startBand()
   }
 }
 
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+// The reset flags read the same for a power-on and for the supervisor cutting the 3.3 V, so the gauge,
+// which stays on the cell through a cut, tells them apart: VCELL went under kDiedUnderLoadV since the
+// last start. A cut too short for it to see counts as a power-on
+void FlightController::startSchedule()
+{
+  const ChipSatSettings::Settings &s = ChipSatSettings::active();
+  schedule_.configure(s.csid, ChipSatSettings::slotBoards(s), ChipSatSettings::slotPeriodMs(s));
+  uint32_t kept[TxSchedule::kWords];
+  system_.keptWords(kept, TxSchedule::kWords);
+  // the cell's last few counts of noise, for two cuts of one board not to land on the same phase
+  const uint32_t seed = static_cast<uint32_t>(s.csid) << 24 ^
+                        static_cast<uint32_t>(isnan(quietVolts_) ? 0.0f : quietVolts_ * 1000000.0f);
+  const TxSchedule::Start from = schedule_.start(system_.clockUs(), system_.rtcTicks(), kept, resetCause_.brownOut,
+                                                 gauge_.diedUnderLoad(), seed);
+  LOG_BOOT(Tx, "schedule") {
+    line.field("from", from == TxSchedule::Start::Restored ? "restored" : from == TxSchedule::Start::Random ? "random" : "poweron");
+    line.field("atms", schedule_.timeMs(system_.clockUs()));
+    line.field("slotms", schedule_.offsetMs());
+  }
+}
+#endif
+
 void FlightController::beginSensors()
 {
   system_.releaseUnusedPins();
@@ -272,7 +308,7 @@ void FlightController::sendStatusPacket()
 // which send nothing at a start
 void FlightController::keepAlive()
 {
-  if (band_ == Band::Nominal && system_.nowMs() - lastTxMs_ >= kBootKeepAliveMs) {
+  if (!kSlottedDownlink && band_ == Band::Nominal && system_.nowMs() - lastTxMs_ >= kBootKeepAliveMs) {
     sendStatusPacket();
   }
 }
@@ -820,6 +856,12 @@ bool FlightController::wakeOnMotion()
 void FlightController::sampleSensors()
 {
   const uint32_t now = system_.nowMs();
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  uint32_t kept[TxSchedule::kWords];
+  if (schedule_.save(system_.clockUs(), system_.rtcTicks(), kept)) {
+    system_.keepWords(kept, TxSchedule::kWords);
+  }
+#endif
   if (!envMeasuring_) {
     if (now - envStartedMs_ >= kEnvIntervalMs) {
       envMeasuring_ = env_.startMeasurement() == Status::Ok;
@@ -1080,6 +1122,9 @@ void FlightController::wakeUp(uint8_t part, uint8_t why, uint32_t detail)
 {
   asleep_ = false;
   system_.setWatchdog(kWatchdogTimeoutMs);
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  schedule_.woken();
+#endif
 #if CHIPSAT_PARKED_BURST
   copiesLeft_ = 0;
 #endif
@@ -1114,7 +1159,11 @@ uint32_t FlightController::phaseTxIntervalMs() const
 {
   const uint32_t gap = transmitRate().fixedMs;
   if (band_ == Band::Low && phase_.phase() == Phase::Air) {
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+    return gap + schedule_.wholePeriodsMs(gap + radio_.timeOnAirMs(sizeof packet_));   // what Nominal's packets are apart
+#else
     return 2 * gap + radio_.timeOnAirMs(sizeof packet_);
+#endif
   }
   return gap;
 }
@@ -1250,6 +1299,12 @@ void FlightController::anchorUtc(uint32_t nowMs)
 
 bool FlightController::transmitDue() const
 {
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  // One packet a slot, a held one included, and nothing skips the slot itself
+  if (!asleep_ && (system_.nowMs() - previousReadMs_ < kSlotWindowMs || !schedule_.inSlot(system_.clockUs()))) {
+    return false;
+  }
+#endif
   // parked, a wake's own search sends the fix, so the flag only speeds up an awake board
   return phaseDue_ || (fixDue_ && !asleep_) || system_.nowMs() - previousReadMs_ >= txIntervalMs_;
 }
@@ -1366,7 +1421,21 @@ void FlightController::transmit(const uint8_t *data, size_t length)
     return;
   }
 
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  radio_.setPacketCounter(sentCounter_);
+  LOG_D(Tx, "send") {
+    const ChipSatSettings::Settings &s = ChipSatSettings::active();
+    const uint8_t preset = ChipSatSettings::fhssPreset(s);
+    line.field("step", "start");
+    line.field("preset", preset == ChipSatDevices::LrFhss::kPresetOurs ? "ours" : "lead");
+    line.field("hop", ChipSatDevices::LrFhss::presetConfig(preset, s.csid, sentCounter_).hopId);
+    if (!asleep_) {
+      line.field("slotus", schedule_.sinceSlotUs(system_.clockUs()));   // since the slot began
+    }
+  }
+#else
   LOG_D(Tx, "send") { line.field("step", "start"); }
+#endif
 
   const uint32_t startMs = system_.nowMs();
   transmitting_ = true;

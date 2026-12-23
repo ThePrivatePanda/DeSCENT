@@ -8,7 +8,7 @@
 namespace ChipSatDevices
 {
 
-// The STM32WL's built in LoRa radio. Setup is split into steps so the caller can log each one
+// The STM32WL's built in radio, sending LoRa or LR-FHSS (config.h CHIPSAT_DOWNLINK). Setup is split into steps so the caller can log each one
 class Radio
 {
 public:
@@ -28,6 +28,9 @@ public:
   // radio is set up, and kept by begin, so a radio set up again mid-copy still sends at it. Leaves the
   // radio in standby. Our driver only (config.h CHIPSAT_PARKED_BURST)
   ChipSatPlatform::Status setSpreadingFactor(uint8_t spreadingFactor);
+
+  // LR-FHSS only: the counter in the packet about to go out, which its hop ID can come from
+  void setPacketCounter(uint16_t counter);
 
   // Transmit in three steps so the caller can do the waiting, see FlightController::transmit
   ChipSatPlatform::Status startTransmit(const uint8_t *data, size_t length);

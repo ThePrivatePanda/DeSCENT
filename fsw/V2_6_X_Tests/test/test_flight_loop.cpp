@@ -1,10 +1,10 @@
 // FlightController's loop on the laptop: the real phase, watchdogs, flash log and settings, fake
 // drivers and a chip kept in RAM, and the landed states down to the wakes while asleep. Once per
 // module
-//   for m in 1 2; do g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -DCHIPSAT_RADIO_MODULE=$m test/test_flight_loop.cpp ../V2_6_X_Code/src/app/{FlightController,FlashLog,Phase,Health,SensorWatch,Telemetry,Battery,ImuValidity}.cpp ../V2_6_X_Code/src/Settings.cpp ../V2_6_X_Code/src/log/Log.cpp -o /tmp/flightloop$m && /tmp/flightloop$m; done
+//   for m in 1 2; do g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -DCHIPSAT_RADIO_MODULE=$m test/test_flight_loop.cpp ../V2_6_X_Code/src/app/{FlightController,FlashLog,Phase,Health,SensorWatch,Telemetry,Battery,ImuValidity,TxSchedule}.cpp ../V2_6_X_Code/src/Settings.cpp ../V2_6_X_Code/src/log/Log.cpp -o /tmp/flightloop$m && /tmp/flightloop$m; done
 // Once more with -DCHIPSAT_IMU_DRIVER=1 for the motion wake turned off (kWakeOnMotion follows the driver),
 // with -DCHIPSAT_PARKED_BURST=1 for the parked wakes' ground packet, and with -DCHIPSAT_PARKED_ADAPTIVE=1
-// for the gauge choosing the parked wake interval, on each board (-DCHIPSAT_BOARD=1)
+// for the gauge choosing the parked wake interval, and with -DCHIPSAT_DOWNLINK=2 for the LR-FHSS image, on each board (-DCHIPSAT_BOARD=1)
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -17,6 +17,7 @@
 #include <vector>
 #include "app/Battery.h"
 #include "app/FlightController.h"
+#include "devices/own/LrFhss.h"
 #include "Settings.h"
 
 using namespace ChipSatPlatform;
@@ -115,6 +116,13 @@ struct World
     uint32_t sleptMs = 0;   // in Stop1s entered lit
   };
   std::vector<Blink> blinks;
+  uint32_t sleptMs = 0;   // in Stop1, which TIM2 stands still through
+  uint32_t kept[5] = {};  // the backup registers
+  uint32_t rtcTicks = 0;  // the RTC's count at this boot's start
+  double lsi = 1.0;       // its ticks a ms
+  ResetCause resetCause;
+  std::vector<int> txCounter;   // per transmission, what setPacketCounter was last given
+  int counter = -1;
 };
 static World world;
 
@@ -199,11 +207,13 @@ Slept System::sleepFor(uint32_t ms) const
   world.sleepsIntLow += world.intWatched && world.intLow ? 1 : 0;
   if (world.intWatched && world.intFallsAtMs > fakeNow && world.intFallsAtMs - fakeNow <= ms) {
     const uint32_t slept = world.intFallsAtMs - fakeNow;
+    world.sleptMs += slept;
     fakeNow = world.intFallsAtMs;
     intFalls();
     return Slept{slept, true};
   }
   fakeNow += ms;
+  world.sleptMs += ms;
   return Slept{ms, false};
 }
 void System::watchImuInt(bool on)
@@ -228,7 +238,12 @@ void System::setWatchdog(uint32_t ms)
   world.watchdogMs = ms;
   world.watchdogSets.push_back({fakeNow, ms});
 }
-ResetCause System::readAndClearResetCause() { return ResetCause(); }
+ResetCause System::readAndClearResetCause() { return world.resetCause; }
+void System::startSlotClock() {}
+uint64_t System::clockUs() const { return (fakeNow - world.sleptMs) * 1000ULL; }
+uint32_t System::rtcTicks() const { return world.rtcTicks + static_cast<uint32_t>(fakeNow * world.lsi); }
+void System::keepWords(const uint32_t *words, size_t count) { std::copy(words, words + count, world.kept); }
+void System::keptWords(uint32_t *words, size_t count) const { std::copy(world.kept, world.kept + count, words); }
 void System::paintStack() {}
 uint32_t System::stackUntouchedBytes() const { return 1000; }
 bool System::startTcxoClock() { world.clock += 'h'; return true; }
@@ -458,6 +473,7 @@ Status Radio::setCurrentLimit() { return Status::Ok; }
 float Radio::currentLimitMa() { return 140.0f; }
 Status Radio::setOutputPower() { return Status::Ok; }
 Status Radio::applyPaConfig() { return Status::Ok; }
+void Radio::setPacketCounter(uint16_t counter) { world.counter = counter; }
 Status Radio::startTransmit(const uint8_t *data, size_t length)
 {
   if (world.startFails) {
@@ -467,6 +483,7 @@ Status Radio::startTransmit(const uint8_t *data, size_t length)
   world.radioAsleep = false;   // the HAL's wake, before the first command
   world.sent.emplace_back(data, data + length);
   world.txLow.push_back(lowPower_);
+  world.txCounter.push_back(world.counter);
   world.txSf.push_back(world.sfAsked != 0 ? world.sfAsked : ChipSatSettings::active().spreadingFactor);
   started('t');
   world.onAir = true;
@@ -618,6 +635,24 @@ static void runUntil(Board &board, uint32_t untilMs)
   }
 }
 
+// When a packet due at ms may start: then in a LoRa build; in an LR-FHSS one at the board's own slot of
+// the default 100 in 8 s, from power-on and without the time in Stop1, up to 50 ms into it
+constexpr uint32_t kSlotPeriodMs = ChipSatConfig::kSlottedDownlink ? 8000 : 0;
+static uint32_t slotFrom(uint32_t ms)
+{
+  if (!ChipSatConfig::kSlottedDownlink) {
+    return ms;
+  }
+  const uint32_t into = (ms - world.sleptMs + 8000 - ChipSatSettings::active().csid % 100 * 80) % 8000;
+  return into < 50 ? ms : ms + 8000 - into;
+}
+
+// transmission i went out no later than gapMs after the one before, or the first slot after that
+static bool onTime(size_t i, uint32_t gapMs)
+{
+  return world.txStart[i] <= slotFrom(world.txEnd[i - 1] + gapMs) + 10;
+}
+
 // uptimes of this boot's packet records on the chip, sorted
 static std::vector<uint32_t> packetUptimes()
 {
@@ -652,8 +687,8 @@ static void testChangeDuringTx()
   std::unique_ptr<Board> board = boot(0xFFFFFFFF);
   world.knockEveryMs = 75000;
   runUntil(*board, 200000);
-  world.moveAtMs = world.txEnd.back() + 60000 - 700;
-  runUntil(*board, world.moveAtMs + 4000);
+  world.moveAtMs = slotFrom(world.txEnd.back() + 60000) - 700;
+  runUntil(*board, world.moveAtMs + 4000 + kSlotPeriodMs);
   const size_t line = captured.find(": now phase=1");
   const uint32_t airMs = line == std::string::npos ? 0 : static_cast<uint32_t>(atol(captured.c_str() + captured.rfind("I PHASE ", line) + 8));
   const size_t during = txAfter(world.moveAtMs);
@@ -662,7 +697,7 @@ static void testChangeDuringTx()
   if (during + 1 < world.txStart.size()) {
     const uint32_t wait = world.txStart[during + 1] - world.txEnd[during];
     printf("     next packet %u ms after that one ended\n", static_cast<unsigned int>(wait));
-    check(wait <= 20, "a phase change during the TX wait still makes the next packet due at once");
+    check(world.txStart[during + 1] <= slotFrom(world.txEnd[during]) + 20, "a phase change during the TX wait still makes the next packet due at once");
   }
 }
 
@@ -670,13 +705,13 @@ static void testChangeDuringTx()
 static void testChangeBetweenTx()
 {
   std::unique_ptr<Board> board = boot(220000);
-  runUntil(*board, 222000);
+  runUntil(*board, 222000 + kSlotPeriodMs);
   const size_t line = captured.find(": now phase=1");
   const uint32_t airMs = line == std::string::npos ? 0 : static_cast<uint32_t>(atol(captured.c_str() + captured.rfind("I PHASE ", line) + 8));
   const size_t next = txAfter(211000);
   printf("     the air at %u ms, the next packet at %u ms\n", static_cast<unsigned int>(airMs),
          static_cast<unsigned int>(next < world.txStart.size() ? world.txStart[next] : 0));
-  check(airMs > 211000 && next < world.txStart.size() && world.txStart[next] >= airMs && world.txStart[next] <= airMs + 400,
+  check(airMs > 211000 && next < world.txStart.size() && world.txStart[next] >= airMs && world.txStart[next] <= slotFrom(airMs) + 400,
         "a phase change between packets makes the next one due at once");
 }
 
@@ -842,13 +877,15 @@ static void testBootAirTransmitGap()
   const uint32_t endedMs = fakeNow;
   runUntil(*board, endedMs + 130000);
   uint32_t most = 0, count = 0;
+  bool paced = true;
   for (size_t i = 1; i < world.txStart.size() && world.txStart[i] < endedMs; ++i) {
     most = std::max(most, world.txStart[i] - world.txEnd[i - 1]);
+    paced = paced && onTime(i, 1000);
     ++count;
   }
   printf("     boot-air ended at %u ms, %u gaps before it, the longest %u ms\n", static_cast<unsigned int>(endedMs),
          static_cast<unsigned int>(count), static_cast<unsigned int>(most));
-  check(endedMs >= ChipSatConfig::kAirMinMs && endedMs < ChipSatConfig::kAirMinMs + 2000 && count >= 100 && most <= 1010,
+  check(endedMs >= ChipSatConfig::kAirMinMs && endedMs < ChipSatConfig::kAirMinMs + 2000 && count >= (ChipSatConfig::kSlottedDownlink ? 21U : 100U) && paced,
         "boot-air, still: a packet every air gap (1 s) until it ends at rest, 3 min in");
   const size_t next = txAfter(endedMs);
   bool ground = next > 0 && next + 1 < world.txStart.size();
@@ -856,19 +893,19 @@ static void testBootAirTransmitGap()
     const uint32_t gap = world.txStart[i] - world.txEnd[i - 1];
     printf("     %u ms after boot-air ended: a packet %u ms after the last\n", static_cast<unsigned int>(world.txStart[i] - endedMs),
            static_cast<unsigned int>(gap));
-    ground = gap >= 60000 && gap <= 60010;
+    ground = gap >= 60000 && onTime(i, 60000);
   }
   check(ground, "after bootairend the next packets go at the ground gap (60 s)");
 
   board = boot(11000);   // the drone starts and climbs at 10 s, still in boot-air
   runUntil(*board, 40000);
-  most = 0;
+  paced = true;
   count = 0;
   for (size_t i = 1; i < world.txStart.size(); ++i) {
-    most = std::max(most, world.txStart[i] - world.txEnd[i - 1]);
+    paced = paced && onTime(i, 1000);
     ++count;
   }
-  check(captured.find(": now phase=1") != std::string::npos && board->log.air() && count >= 20 && most <= 1010,
+  check(captured.find(": now phase=1") != std::string::npos && board->log.air() && count >= (ChipSatConfig::kSlottedDownlink ? 4U : 20U) && paced,
         "boot-air into the air: a packet every air gap throughout");
 }
 
@@ -918,7 +955,7 @@ static void testBackToBackSf12()
          static_cast<unsigned int>(records), static_cast<unsigned int>(imuValid),
          static_cast<unsigned int>(worstGap), static_cast<unsigned int>(packets),
          static_cast<unsigned int>(board->log.dropped()));
-  check(packets >= 40, "back to back at SF12: a packet about every 3.2 s");
+  check(packets >= (ChipSatConfig::kSlottedDownlink ? 18U : 40U), "back to back at SF12: a packet about every 3.2 s, or one a slot");
   check(board->log.dropped() == 0 && records >= 2990 && worstGap <= 60, "back to back at SF12: every 50 ms record is on the chip");
   check(imuValid == records, "back to back at SF12: the IMU is read through every transmission");
 }
@@ -1089,7 +1126,7 @@ static void testGroundZeroReachesTheChipAtOnce()
   ground.fromSoc = air.fromSoc = false;
   ground.fixedMs = 0;
   air.fixedMs = 200000;
-  runUntil(*board, 222000);   // boot-air over at 3 min
+  runUntil(*board, 221100 + ChipSatConfig::kLogPageMaxWaitMs);   // boot-air over at 3 min
   uint32_t least, most, count;
   gapsBetween(211000, 221000, least, most, count);
   check(count >= 190 && most <= 60, "ground 0: the last 10 s are on the chip already, one record per IMU reading");
@@ -1283,7 +1320,7 @@ static void testFixSentAtOnce()
   }
   printf("     first fix at 200000 ms, packet at %u ms, %u packets in the next 15 s\n", static_cast<unsigned int>(first),
          static_cast<unsigned int>(within));
-  check(first >= 200000 && first <= 202500, "a first fix goes out within about 2 s, whatever the ground rate");
+  check(first >= 200000 && first <= slotFrom(202500), "a first fix goes out within about 2 s, whatever the ground rate");
   check(within <= 2, "a fix that holds forces no more packets");
 }
 
@@ -1500,7 +1537,8 @@ static void testAsleep()
         "a barometer reading every 30 s, every chunk, the MCU in Stop1 through its conversion; the ground still, so none watched");
   check(world.sleepsWithRing == 0 && world.sleepsFlashOn == 0 && world.sleepsAwakeParts == 0,
         "Stop1 never with the ring holding records, the chip, the IMU or the GPS awake");
-  check(world.txFromAwake == 0 && world.radioSleeps == static_cast<int>(world.txStart.size()),
+  // with no boot packet the setup puts it to sleep itself
+  check(world.txFromAwake == 0 && world.radioSleeps == static_cast<int>(world.txStart.size()) + (ChipSatConfig::kSlottedDownlink ? 1 : 0),
         "the radio asleep after every packet, in every state, woken for the next");
 }
 
@@ -1652,7 +1690,7 @@ static void testAsleepClimb()
   runUntil(*board, fakeNow + periodMs + 20000);
   size_t fastTx = 0;
   for (size_t i = txAfter(climbMs) + 1; i < world.txStart.size(); ++i) {
-    fastTx += world.txStart[i] - world.txEnd[i - 1] < 2000 ? 1 : 0;
+    fastTx += world.txStart[i] - world.txEnd[i - 1] < 2000 + kSlotPeriodMs ? 1 : 0;
   }
   const uint32_t awakeMs = lineMs("awake phase=1", capturedAt);
   printf("     carried up just after a reading: awake %u ms after\n", static_cast<unsigned int>(awakeMs - climbMs));
@@ -1660,7 +1698,7 @@ static void testAsleepClimb()
         onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseAwake, ChipSatLog::kPartEnv, ChipSatLog::kWhyClimb) &&
         onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseToAir, ChipSatLog::kPartEnv, ChipSatLog::kWhyClimb),
         "parked, carried 30 m up with the IMU still: woken by the climb at the next barometer reading, within 30 s, into the air");
-  check(!board->flash.paused() && !board->imu.sleeping() && fastTx > 5 && world.gpsOn,
+  check(!board->flash.paused() && !board->imu.sleeping() && fastTx > (ChipSatConfig::kSlottedDownlink ? 0U : 5U) && world.gpsOn,
         "and then the air: the chip, the IMU and the GPS awake, packets at the air's gap");
   check(world.watchdogMs == ChipSatConfig::kWatchdogTimeoutMs, "and the watchdog back at its awake 5 s");
 
@@ -1727,7 +1765,10 @@ static void testAsleepGauge()
     while (world.events.compare(at, 5, "sgbss") == 0) {
       at += 5;
     }
-    paced = paced && at > t + 1 && i - at <= 3 && world.events.find_first_not_of('s', at) == i - 1 && world.events[i - 1] == 'g';
+    if (world.events.compare(at, 5, "sgbsg") == 0) {   // the wake came due in the lit Stop1's place
+      at += 4;
+    }
+    paced = paced && at > t + 1 && i > at && i - at <= 3 && world.events.find_first_not_of('s', at) == i - 1 && world.events[i - 1] == 'g';
     ++between;
   }
   std::vector<bool> wakeRead;
@@ -2058,10 +2099,10 @@ static void testBarometerOffAir()
   const uint32_t landed = landedMs();
   printf("     transmissions 61-160 s %u, landed %u ms\n", static_cast<unsigned int>(txAfter(160000) - txAfter(61000)),
          static_cast<unsigned int>(landed));
-  check(txAfter(160000) - txAfter(61000) >= 10, "transmitting every 8 s in the air");
+  check(txAfter(160000) - txAfter(61000) >= (ChipSatConfig::kSlottedDownlink ? 6U : 10U), "transmitting every 8 s in the air, or every other slot");
   // 3.2 s on air outlasts kAltitudeStaleMs, so the barometer isn't live through each one and the
-  // landing can come at the first transmission after the 30 s: within one 8.2 s cycle
-  check(landed > 255000 && landed < 269000 &&
+  // landing can come at the first transmission after the 30 s: within one 8.2 s cycle, 16 s with slots
+  check(landed > 255000 && landed < 269000 + kSlotPeriodMs &&
         onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseToGround, ChipSatLog::kPartImu, ChipSatLog::kWhyQuiet),
         "barometer off while transmitting: landed flat 30 s after rest, not on the IMU's minute");
   uint32_t offset = 0, clean = 0;
@@ -2113,14 +2154,17 @@ static void testLandedNoFixGroundGap()
   const uint32_t landed = landedMs();
 
   uint32_t airMost = 0;
+  bool paced = true;
   for (size_t i = txAfter(62000) + 1; i < txAfter(118000); ++i) {
     airMost = std::max(airMost, world.txStart[i] - world.txEnd[i - 1]);
+    paced = paced && world.txStart[i] <= slotFrom(world.txEnd[i - 1] + 1000) + 100;
   }
   uint32_t least = 0xFFFFFFFF, most = 0;
   const size_t first = txAfter(landed + 1000);
   for (size_t i = first + 1; i < world.txStart.size(); ++i) {
     least = std::min(least, world.txStart[i] - world.txEnd[i - 1]);
     most = std::max(most, world.txStart[i] - world.txEnd[i - 1]);
+    paced = paced && world.txStart[i] <= slotFrom(world.txEnd[i - 1] + 20000) + 100;
   }
   printf("     no fix: landed %u ms, air gaps up to %u ms, %u packets after with gaps %u to %u ms\n",
          static_cast<unsigned int>(landed), static_cast<unsigned int>(airMost),
@@ -2129,7 +2173,7 @@ static void testLandedNoFixGroundGap()
   check(landed > 255000 && landed < 265000 &&
         onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseToGround, ChipSatLog::kPartImu, ChipSatLog::kWhyQuiet),
         "no fix all along: landed on the IMU 30 s after coming to rest");
-  check(airMost <= 1100 && world.txStart.size() - first >= 6 && least >= 20000 && most <= 20100,
+  check(paced && world.txStart.size() - first >= 6 && least >= 20000,
         "no fix: 1 s gaps in the air, the ground's 20 s from the landing on");
   check(world.standbys == 0 && world.gpsOn && countOf(" asleep fixes=") == 0,
         "and all the while still looking for a fix inside its 5 min: the GPS on, not parked");
@@ -2289,10 +2333,15 @@ static void testStartNominal()
   printf("     start order %s, gauge read at %u and %u ms\n", world.startOrder.c_str(),
          static_cast<unsigned int>(world.gaugeReadMs.size() > 0 ? world.gaugeReadMs[0] : 0),
          static_cast<unsigned int>(world.gaugeReadMs.size() > 1 ? world.gaugeReadMs[1] : 0));
-  check(world.startOrder.rfind("pwGggrt", 0) == 0 && world.gaugeReadMs.size() >= 2 && world.gaugeReadMs[1] - world.gaugeReadMs[0] >= 250,
+  check(world.startOrder.rfind(ChipSatConfig::kSlottedDownlink ? "pwGggri" : "pwGggrt", 0) == 0 && world.gaugeReadMs.size() >= 2 && world.gaugeReadMs[1] - world.gaugeReadMs[0] >= 250,
         "start: the IMU's pin and Wire, then the gauge twice 250 ms apart, before the radio is set up or anything sent");
-  check(countOf("band band=nominal v=3.900 vl=0 reset=") == 1 && world.txStart.size() == 1 && !world.txLow[0],
-        "start at 3.9 V: the console says nominal, the boot packet at the settings' power");
+  if (!ChipSatConfig::kSlottedDownlink) {
+    check(countOf("band band=nominal v=3.900 vl=0 reset=") == 1 && world.txStart.size() == 1 && !world.txLow[0],
+          "start at 3.9 V: the console says nominal, the boot packet at the settings' power");
+  } else {
+    check(countOf("band band=nominal v=3.900 vl=0 reset=") == 1 && world.txStart.empty() && world.radioAsleep,
+          "start at 3.9 V: the console says nominal, no packet from the setup, the radio asleep");
+  }
   runUntil(*board, 10000);
   check(batteryDetail(ChipSatLog::kBatteryNominal, ChipSatLog::kWhyStart) == 3900, "and the start's band on the chip, 3900 mV");
 }
@@ -2323,7 +2372,7 @@ static void testStartListens(float v, uint8_t band, const char *word)
   if (band == ChipSatLog::kBatteryLow) {
     uint32_t least, most, count;
     txGaps(parkedMs, fakeNow, least, most, count);
-    check(world.txStart.size() == 2 && world.txLow[0] && world.txStart[0] >= parkedMs + ChipSatConfig::kParkedWakeLowMs - 3000 &&
+    check(world.txStart.size() == 2 && world.txLow[0] && world.txStart[0] >= parkedMs + ChipSatConfig::kParkedWakeLowMs - 3000 - kSlotPeriodMs &&
           count == 1 && least >= ChipSatConfig::kParkedWakeLowMs - ChipSatConfig::kLandedJitterMs &&
           most <= ChipSatConfig::kParkedWakeLowMs + ChipSatConfig::kLandedJitterMs + 1500 && world.gpsWakes.empty(),
           "low parked: a wake every 20 min, its packet at low power by the gate, no GPS search though it is set every wake");
@@ -2370,8 +2419,10 @@ static void testStartTakeoff()
   std::unique_ptr<Board> board = boot(6000, volts(3.45f));
   runUntil(*board, 40000);
   uint32_t least, most, count;
-  txGaps(9000, 40000, least, most, count);
-  check(captured.find(": now phase=1") != std::string::npos && world.standbys == 0 && count >= 10 && least >= 2490 && most <= 2510,
+  // Low skips every other packet of Nominal's: 2 x 1000 ms and the 500 on air, or 16 s of slots
+  const uint32_t lowGapMs = ChipSatConfig::kSlottedDownlink ? 2 * kSlotPeriodMs - 500 : 2500;
+  txGaps(ChipSatConfig::kSlottedDownlink ? 12000 : 9000, 40000, least, most, count);
+  check(captured.find(": now phase=1") != std::string::npos && world.standbys == 0 && count >= (ChipSatConfig::kSlottedDownlink ? 1U : 10U) && least >= lowGapMs - 10 && most <= lowGapMs + 10,
         "low, flown in the 10 s: the air, a packet every other slot");
   gapsBetween(10000, 35000, least, most, count);
   check(count > 450 && most <= 60, "low in the air: logging every 50 ms all the same");
@@ -2418,7 +2469,8 @@ static void testAirBands()
   runUntil(*board, 195000);
   uint32_t least, most, count;
   txGaps(82000, 113000, least, most, count);
-  check(count >= 4 && least >= 6490 && most <= 6510, "low in the air: every other slot, 3.6 V again not lifting it");
+  const uint32_t lowGapMs = ChipSatConfig::kSlottedDownlink ? 2 * kSlotPeriodMs - 500 : 6500;
+  check(count >= (ChipSatConfig::kSlottedDownlink ? 2U : 4U) && least >= lowGapMs - 10 && most <= lowGapMs + 10, "low in the air: every other slot, 3.6 V again not lifting it");
   check(countOf("band band=low was=nominal") == 1 && countOf("band band=nominal was=") == 0 && countOf("band band=critical was=low") == 1,
         "in the air the band only went down");
   const uint32_t criticalMs = lineMs("band band=critical", 0);
@@ -2600,12 +2652,14 @@ static void testMotionWakeBands()
     world.climbAtMs = 0xFFFFFFFF;
     world.moveAtMs = fallMs + 200;
     world.landAtMs = 0xFFFFFFFF;
-    runUntil(*board, fallMs + 20000);
+    runUntil(*board, fallMs + 20000 + 3 * kSlotPeriodMs);
     const bool air = captured.find(": now phase=1", captured.find("why=moved")) != std::string::npos;
     if (v > 3.4f) {
       uint32_t least, most, count;
-      txGaps(fallMs + 4000, fallMs + 20000, least, most, count);
-      check(air && count >= 5 && least >= 2490 && most <= 2510, "low, moved and flown: the air, every other slot");
+      const uint32_t lowGapMs = ChipSatConfig::kSlottedDownlink ? 2 * kSlotPeriodMs - 500 : 2500;
+      // with slots, from past the first packet awake, whose gap is the parked one
+      txGaps(fallMs + 4000 + 2 * kSlotPeriodMs, fallMs + 20000 + 3 * kSlotPeriodMs, least, most, count);
+      check(air && count >= (ChipSatConfig::kSlottedDownlink ? 1U : 5U) && least >= lowGapMs - 10 && most <= lowGapMs + 10, "low, moved and flown: the air, every other slot");
     } else {
       check(air && txAfter(fallMs) == world.txStart.size() && !world.gpsOn, "critical, moved and flown: the air, nothing sent, the GPS in standby");
     }
@@ -2864,8 +2918,114 @@ static void testParkedAdaptive()
 }
 #endif
 
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+static uint16_t counterOf(const std::vector<uint8_t> &sent)
+{
+  ChipSatTelemetry::TelemetryPacket packet;
+  memcpy(&packet, sent.data(), sizeof packet);
+  return packet.packetCounter;
+}
+
+// CSID 255 of the default 100 slots in 8 s is slot 55, 4400 ms into each period
+static void testSlots()
+{
+  std::unique_ptr<Board> board = boot(0xFFFFFFFF);
+  check(world.txStart.empty() && countOf("mod=lrfhss preset=lead boards=100 periodms=8000") == 1 &&
+        countOf("schedule from=poweron atms=300 slotms=4400") == 1,
+        "slots: nothing sent by the setup, the console has the preset, the slots and the schedule's start");
+  runUntil(*board, 100000);
+  bool inSlot = world.txStart.size() == 12, counted = true;
+  for (size_t i = 0; i < world.txStart.size(); ++i) {
+    inSlot = inSlot && world.txStart[i] >= 4400 + 8000 * i && world.txStart[i] < 4410 + 8000 * i;
+    counted = counted && counterOf(world.sent[i]) == i && world.txCounter[i] == static_cast<int>(i);
+  }
+  check(inSlot, "slots: a packet in each of the board's own from the first on, at the air's 1 s gap");
+  check(counted, "the first is counter 0, and the radio has each packet's own counter for its hop ID");
+  check(countOf("send step=start preset=lead hop=299 slotus=") == 12, "and the console the preset, the hop ID and the time into the slot");
+
+  auto &settings = const_cast<ChipSatSettings::Settings &>(ChipSatSettings::active());
+  settings.fhssPreset = 2;
+  runUntil(*board, 120000);
+  char hop[48];
+  snprintf(hop, sizeof hop, "preset=ours hop=%u slotus=", ChipSatDevices::LrFhss::rotatingHopId(255, 13));
+  check(countOf(hop) == 1, "preset ours: the hop ID from the packet's counter");
+  settings.fhssPreset = 0;
+
+  // a pass 60 ms long over a slot's start
+  runUntil(*board, 124390);
+  fakeNow += 65;
+  const size_t before = world.txStart.size();
+  runUntil(*board, 132390);
+  const size_t late = world.txStart.size();
+  runUntil(*board, 133000);
+  check(before == late && world.txStart.size() == late + 1, "a slot missed by over 50 ms is skipped, the next one used");
+}
+
+// Gap 0 and nothing sent: once a slot all the same
+static void testSlotHeld()
+{
+  std::unique_ptr<Board> board = boot(6000, volts(3.35f));
+  auto &settings = const_cast<ChipSatSettings::Settings &>(ChipSatSettings::active());
+  const uint32_t was = settings.transmit[1].fixedMs;
+  settings.transmit[1].fixedMs = 0;
+  runUntil(*board, 84000);
+  settings.transmit[1].fixedMs = was;
+  printf("     held %u times in 10 slots\n", static_cast<unsigned int>(countOf("held band=critical")));
+  check(world.txStart.empty() && countOf("held band=critical") == 10, "critical at gap 0: one packet held a slot, not one a pass");
+}
+
+// 100 s up, then a reset, the RTC 3 % fast and 5.2 s past the last save before the next boot reads it
+static void testSlotsAfterReset()
+{
+  std::unique_ptr<Board> board = boot(0xFFFFFFFF, [] { world.lsi = 1.03; });
+  runUntil(*board, 100000);
+  const World was = world;
+  const auto again = [&was](ResetCause cause, bool died, float v) {
+    return [&was, cause, died, v] {
+      std::copy(was.kept, was.kept + 5, world.kept);
+      world.lsi = was.lsi;
+      world.rtcTicks = static_cast<uint32_t>(105200 * was.lsi);
+      world.resetCause = cause;
+      world.diedUnderLoad = died;
+      world.gaugeVolts = v;
+    };
+  };
+  ResetCause watchdog;
+  watchdog.independentWatchdog = watchdog.pin = true;
+  board = boot(0xFFFFFFFF, again(watchdog, false, 3.9f));
+  runUntil(*board, 60000);
+  bool kept = world.txStart.size() >= 6;
+  for (uint32_t t : world.txStart) {
+    const uint32_t into = (105200 + t - 4400) % 8000;
+    kept = kept && (into < 60 || into > 7990);
+  }
+  printf("     after the reset the first packet is %u ms into its old slot\n", (105200 + world.txStart[0] - 4400) % 8000);
+  check(kept && countOf("schedule from=restored") == 1, "a watchdog reset 100 s in: the same slots as before it");
+
+  ResetCause power;
+  power.brownOut = power.pin = true;
+  board = boot(0xFFFFFFFF, again(power, false, 3.9f));
+  check(countOf("schedule from=poweron atms=300 ") == 1, "power gone: from 0, whatever the backup registers held on to");
+  unsigned int atMs[2] = {};
+  for (size_t i = 0; i < 2; ++i) {
+    board = boot(0xFFFFFFFF, again(power, true, i == 0 ? 3.9f : 3.9001f));
+    const size_t at = captured.find("schedule from=random atms=");
+    if (at != std::string::npos) {
+      atMs[i] = static_cast<unsigned int>(atoi(captured.c_str() + at + 26));
+    }
+  }
+  printf("     cut under load, 0.1 mV apart: %u and %u ms\n", atMs[0], atMs[1]);
+  check(atMs[0] != 0 && atMs[1] != 0 && atMs[0] != atMs[1], "power gone with VL set: a random place in the period, not the same one each time");
+}
+#endif
+
 int main()
 {
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  testSlots();
+  testSlotHeld();
+  testSlotsAfterReset();
+#endif
 #if CHIPSAT_PARKED_BURST
   testBurst();
   testBurstShortWake();

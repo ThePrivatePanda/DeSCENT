@@ -2,6 +2,7 @@
 
 #include "config.h"
 #include "app/Telemetry.h"
+#include "devices/own/LrFhss.h"
 
 using ChipSatTelemetry::calculateCRC16;
 using namespace ChipSatConfig;
@@ -125,6 +126,11 @@ Settings compiledDefaults()
   out.fixFirstS = 0;
   out.fixMoreS = 0;
   out.parkedFixS = 0;
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  out.fhssPreset = 0;
+  out.slotBoards = 0;
+  out.slotPeriodMs = 0;
+#endif
   return out;
 }
 
@@ -216,6 +222,18 @@ bool usable(const Settings& settings, const char** whyNot)
     *whyNot = "a parked GPS search over 30 min";
     return false;
   }
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  using namespace ChipSatDevices;
+  if (settings.fhssPreset > LrFhss::kPresetOurs) {
+    *whyNot = "an LR-FHSS preset over 2";
+    return false;
+  }
+  const LrFhss::Config frame = LrFhss::presetConfig(fhssPreset(settings), settings.csid, 0);
+  if (slotPeriodMs(settings) < LrFhss::airtimeUs(frame, sizeof(ChipSatTelemetry::TelemetryPacket)) / 1000 + kSlotMarginMs) {
+    *whyNot = "a slot period shorter than a packet";
+    return false;
+  }
+#endif
   *whyNot = nullptr;
   return true;
 }
@@ -261,6 +279,26 @@ uint32_t parkedFixMs(const Settings& settings)
 {
   return secondsOr(settings.parkedFixS, kParkedFixMs);
 }
+
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+static_assert(kFhssPresetDefault == ChipSatDevices::LrFhss::kPresetLead || kFhssPresetDefault == ChipSatDevices::LrFhss::kPresetOurs,
+              "CHIPSAT_FHSS_PRESET is 1 or 2");
+
+uint8_t fhssPreset(const Settings& settings)
+{
+  return settings.fhssPreset != 0 ? settings.fhssPreset : kFhssPresetDefault;
+}
+
+uint8_t slotBoards(const Settings& settings)
+{
+  return settings.slotBoards != 0 ? settings.slotBoards : kSlotBoardsDefault;
+}
+
+uint32_t slotPeriodMs(const Settings& settings)
+{
+  return settings.slotPeriodMs != 0 ? settings.slotPeriodMs : kSlotPeriodMsDefault;
+}
+#endif
 
 static uint16_t get16(const uint8_t* at)
 {
@@ -309,6 +347,11 @@ Parse parse(const uint8_t block[kBlockBytes], Settings* out, const char** whyNot
   wanted.fixFirstS = get16(block + kOffFixFirst);
   wanted.fixMoreS = get16(block + kOffFixMore);
   wanted.parkedFixS = get16(block + kOffParkedFixTime);
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  wanted.fhssPreset = block[kOffFhssPreset];
+  wanted.slotBoards = block[kOffSlotBoards];
+  wanted.slotPeriodMs = get16(block + kOffSlotPeriod);
+#endif
 
   if (!usable(wanted, whyNot)) {
     return Parse::kRejected;

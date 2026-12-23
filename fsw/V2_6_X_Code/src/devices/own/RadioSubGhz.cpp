@@ -9,6 +9,7 @@
 
 #include "../Radio.h"
 #include "../../log/Log.h"
+#include "LrFhss.h"
 #include "RadioSubGhzBytes.h"
 
 namespace ChipSatDevices
@@ -70,6 +71,27 @@ static uint8_t packetTypeSet = 0xFF;   // what begin set, for the reset check in
 static int16_t lastError = 0;   // HAL ErrorCode, the radio's status byte, or -1 for our own checks
 static bool errorKept = false;  // lastError is the first failure of the current call
 static bool txModulationWarned = false;
+
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+constexpr bool kLrFhss = true;
+// 488.28125 bit/s (32 x 32 MHz over it, 3 bytes), Gaussian BT 1, no deviation or bandwidth to set
+constexpr uint8_t kLrFhssModulation[8] = {0x20, 0x00, 0x00, 0x0B, 0x00, 0x00, 0x00, 0x00};
+// Under SysTick (0), whose millis() the handler reads, the UARTs (1), so no GPS byte is lost to it, and
+// I2C (2)
+constexpr uint32_t kRadioIrqPriority = 3;
+
+// The packet on air. From the end of startTransmit to finishTransmit only the interrupt touches these
+// and the radio's SPI
+static uint16_t packetCounter = 0;
+static LrFhss::Hop hops[LrFhss::kMaxHops];
+static LrFhss::HopFeed feed;
+static uint32_t onAirFromMs = 0;
+static uint16_t flagsSeen = 0;
+static HAL_StatusTypeDef refillResult = HAL_OK;
+static volatile bool packetOver = false;   // TxDone, or an SPI failure
+#else
+constexpr bool kLrFhss = false;
+#endif
 
 // Every step below does nothing once status isn't Ok, so a sequence stops at its first failure
 // and the log says which step it was
@@ -172,7 +194,79 @@ static void rfSwitch(bool transmit)
   digitalWrite(kRadioSwitchPin2, transmit ? HIGH : LOW);
 }
 
-// The radio's IRQ line only reaches us as the NVIC pending bit, the interrupt itself stays off
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+static LrFhss::Config frameConfig()
+{
+  const ChipSatSettings::Settings &s = radioSettings();
+  return LrFhss::presetConfig(ChipSatSettings::fhssPreset(s), s.csid, packetCounter);
+}
+
+static void putHopEntry(uint8_t hop, uint8_t *entry)
+{
+  const uint32_t word = kFrequency + static_cast<uint32_t>(hops[hop].steps);
+  entry[0] = static_cast<uint8_t>(hops[hop].symbols >> 8);
+  entry[1] = static_cast<uint8_t>(hops[hop].symbols);
+  entry[2] = static_cast<uint8_t>(word >> 24);
+  entry[3] = static_cast<uint8_t>(word >> 16);
+  entry[4] = static_cast<uint8_t>(word >> 8);
+  entry[5] = static_cast<uint8_t>(word);
+}
+
+// The frame, its hop count and the first 16 hops. The rest go in as the packet runs
+static void loadFrame(Status &status, const uint8_t *data, size_t length)
+{
+  const LrFhss::Config config = frameConfig();
+  uint8_t frame[LrFhss::kMaxFrameBytes];
+  const size_t frameBytes = LrFhss::buildFrame(config, data, length, frame);
+  const uint8_t count = LrFhss::planHops(config, length, hops);
+  if (frameBytes == 0 || count == 0) {
+    fail(status, Status::BadData, "frame", -1);
+    return;
+  }
+  if (status == Status::Ok) {
+    checkHal(status, HAL_SUBGHZ_WriteBuffer(&subghz, 0x00, frame, static_cast<uint16_t>(frameBytes)), "payload");
+  }
+  const uint8_t hopping[3] = {0x01, static_cast<uint8_t>(frameBytes), count};
+  writeRegisters(status, "hopping", kRadioRegHopping, hopping, sizeof hopping);
+  uint8_t table[LrFhss::kSlots * kRadioHopEntryLength] = {};
+  for (uint8_t hop = 0; hop < count && hop < LrFhss::kSlots; ++hop) {
+    putHopEntry(hop, table + hop * kRadioHopEntryLength);
+  }
+  writeRegisters(status, "hops", kRadioRegHopTable, table, sizeof table);
+  feed.start(config, length);
+}
+
+// A hop has started, or the packet is over. Straight to the HAL, the steps above log. Nothing else
+// uses the radio meanwhile, so the handle is never found locked, and a HAL failure, which sticks until
+// the next begin, ends the packet
+extern "C" void SUBGHZ_Radio_IRQHandler(void)
+{
+  uint8_t flags[2] = {0x00, 0x00};
+  refillResult = HAL_SUBGHZ_ExecGetCmd(&subghz, RADIO_GET_IRQSTATUS, flags, sizeof flags);
+  if (refillResult == HAL_OK) {
+    refillResult = HAL_SUBGHZ_ExecSetCmd(&subghz, RADIO_CLR_IRQSTATUS, flags, sizeof flags);   // only the ones just read
+  }
+  const uint16_t irq = static_cast<uint16_t>(flags[0] << 8 | flags[1]);
+  flagsSeen |= irq;
+  if ((irq & kRadioIrqTxDone) == 0 && refillResult == HAL_OK) {
+    feed.interrupted((irq & kRadioIrqHop) != 0, millis() - onAirFromMs);
+    uint8_t hop;
+    while (refillResult == HAL_OK && feed.next(hop)) {
+      uint8_t entry[kRadioHopEntryLength];
+      putHopEntry(hop, entry);
+      refillResult = HAL_SUBGHZ_WriteRegisters(&subghz, kRadioRegHopTable + hop % LrFhss::kSlots * kRadioHopEntryLength,
+                                               entry, sizeof entry);
+    }
+  }
+  if ((irq & kRadioIrqTxDone) != 0 || refillResult != HAL_OK) {
+    packetOver = true;
+    NVIC_DisableIRQ(SUBGHZ_Radio_IRQn);
+  }
+}
+#endif
+
+// The radio's IRQ line only reaches us as the NVIC pending bit, the interrupt itself stays off. In an
+// LR-FHSS build it is on while a packet is on air
 static void clearIrqLine()
 {
   HAL_NVIC_ClearPendingIRQ(SUBGHZ_Radio_IRQn);
@@ -186,6 +280,9 @@ Status Radio::begin()
 {
   startCall();
   ready = false;
+  if (kLrFhss) {
+    HAL_NVIC_DisableIRQ(SUBGHZ_Radio_IRQn);
+  }
   pinMode(kRadioSwitchPin1, OUTPUT);
   pinMode(kRadioSwitchPin2, OUTPUT);
   rfSwitch(false);
@@ -238,7 +335,7 @@ Status Radio::begin()
                            static_cast<uint8_t>(kRadioTcxoDelaySteps >> 8), static_cast<uint8_t>(kRadioTcxoDelaySteps)};
   command(status, "tcxo", RADIO_SET_TCXOMODE, tcxo, sizeof tcxo);
 
-  packetTypeSet = kRadioPacketTypeLora;
+  packetTypeSet = kLrFhss ? kRadioPacketTypeLrFhss : kRadioPacketTypeLora;
   command(status, "packettype", RADIO_SET_PACKETTYPE, &packetTypeSet, 1);
   const uint8_t fallback = kRadioFallbackStandbyRc;
   command(status, "fallback", RADIO_SET_TXFALLBACKMODE, &fallback, 1);
@@ -247,10 +344,12 @@ Status Radio::begin()
   command(status, "clearirq", RADIO_CLR_IRQSTATUS, clearAll, sizeof clearAll);
   clearIrqLine();
 
-  // TxDone and Timeout on, only TxDone to DIO1. RadioLib resends it every packet, once is enough
-  const uint16_t irqMask = kRadioIrqTxDone | kRadioIrqTimeout;
+  // TxDone and Timeout on, only TxDone to DIO1, and the hops with it. RadioLib resends it every packet,
+  // once is enough
+  const uint16_t dio1Mask = kLrFhss ? kRadioIrqTxDone | kRadioIrqHop : kRadioIrqTxDone;
+  const uint16_t irqMask = dio1Mask | kRadioIrqTimeout;
   const uint8_t irq[8] = {static_cast<uint8_t>(irqMask >> 8), static_cast<uint8_t>(irqMask),
-                          static_cast<uint8_t>(kRadioIrqTxDone >> 8), static_cast<uint8_t>(kRadioIrqTxDone),
+                          static_cast<uint8_t>(dio1Mask >> 8), static_cast<uint8_t>(dio1Mask),
                           0x00, 0x00, 0x00, 0x00};
   command(status, "irq", RADIO_CFG_DIOIRQ, irq, sizeof irq);
 
@@ -272,6 +371,13 @@ Status Radio::begin()
   const uint8_t bufferBase[2] = {0x00, 0x00};
   command(status, "buffer", RADIO_SET_BUFFERBASEADDRESS, bufferBase, sizeof bufferBase);
 
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  // The packet parameters all 0, the frame carries its own sync word, CRC and coding (DS 14.4)
+  const uint8_t packet[9] = {};
+  command(status, "packet", RADIO_SET_PACKETPARAMS, packet, sizeof packet);
+  command(status, "modulation", RADIO_SET_MODULATIONPARAMS, kLrFhssModulation, sizeof kLrFhssModulation);
+  HAL_NVIC_SetPriority(SUBGHZ_Radio_IRQn, kRadioIrqPriority, 0);
+#else
   const uint8_t sf = spreadingFactor();
   const uint8_t modulation[4] = {sf, kBandwidth, static_cast<uint8_t>(kRadioCodingRate - 4),
                                  lowDataRateOptimize(sf, kRadioBandwidthKhz)};
@@ -283,6 +389,7 @@ Status Radio::begin()
                                syncWordLsb(kRadioSyncWord, kRadioSyncControlBits)};
   writeRegisters(status, "syncword", kRadioRegSyncWord, syncWord, sizeof syncWord);
   updateRegister(status, "iq", kRadioRegIqPolarity, 0x00, 0x04);   // bit 2 set for standard IQ, DS 15.4
+#endif
 
   // DS 15.1, bit 2 set for any bandwidth but 500 kHz. startTransmit does it again before each packet
   updateRegister(status, "txmodulation", kRadioRegTxModulation, kBandwidth500 ? 0x04 : 0x00,
@@ -400,6 +507,13 @@ Status Radio::setSpreadingFactor(uint8_t sf)
   return status;
 }
 
+void Radio::setPacketCounter([[maybe_unused]] uint16_t counter)
+{
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  packetCounter = counter;
+#endif
+}
+
 Status Radio::startTransmit(const uint8_t *data, size_t length)
 {
   startCall();
@@ -436,6 +550,9 @@ Status Radio::startTransmit(const uint8_t *data, size_t length)
   txModulation = static_cast<uint8_t>(kBandwidth500 ? (txModulation & ~0x04) : (txModulation | 0x04));
   writeRegisters(status, "txmodulation", kRadioRegTxModulation, &txModulation, 1);
 
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  loadFrame(status, data, length);
+#else
   // Below SF7 the receiver's SX127x cannot read a header, so none is sent and the length is
   // the fixed 55 it is told. Measured 2026-10-17: with a header at SF6 it heard every packet at
   // -75 dBm and failed every CRC
@@ -447,6 +564,7 @@ Status Radio::startTransmit(const uint8_t *data, size_t length)
   if (status == Status::Ok) {
     checkHal(status, HAL_SUBGHZ_WriteBuffer(&subghz, 0x00, const_cast<uint8_t *>(data), length), "payload");
   }
+#endif
 
   const uint8_t clearAll[2] = {static_cast<uint8_t>(kRadioIrqAll >> 8), static_cast<uint8_t>(kRadioIrqAll)};
   command(status, "clearirq", RADIO_CLR_IRQSTATUS, clearAll, sizeof clearAll);
@@ -462,6 +580,16 @@ Status Radio::startTransmit(const uint8_t *data, size_t length)
   }
   const uint8_t noTimeout[3] = {0x00, 0x00, 0x00};
   command(status, "tx", RADIO_SET_TX, noTimeout, sizeof noTimeout);
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  // Only now, so the interrupt can't come into the middle of a command. One already waiting is kept
+  if (status == Status::Ok) {
+    onAirFromMs = millis();
+    flagsSeen = 0;
+    refillResult = HAL_OK;
+    packetOver = false;
+    HAL_NVIC_EnableIRQ(SUBGHZ_Radio_IRQn);
+  }
+#endif
 
   if (status != Status::Ok) {
     // SetTx can have gone out even when its BUSY wait failed, so stop the radio before the switch
@@ -476,11 +604,15 @@ Status Radio::startTransmit(const uint8_t *data, size_t length)
   return status;
 }
 
-// No SPI while the packet is on air. Only TxDone is routed to DIO1, so a pending IRQ is TxDone.
-// finishTransmit reads the real flags
+// No SPI from here while the packet is on air. In LoRa only TxDone is routed to DIO1, so a pending IRQ
+// is TxDone. finishTransmit reads the real flags
 bool Radio::transmitDone()
 {
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  return packetOver;
+#else
   return HAL_NVIC_GetPendingIRQ(SUBGHZ_Radio_IRQn) != 0;
+#endif
 }
 
 // Runs every step even after a failure, so the transmitter is always told to stop
@@ -488,9 +620,16 @@ Status Radio::finishTransmit()
 {
   startCall();
   Status status = Status::Ok;
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  HAL_NVIC_DisableIRQ(SUBGHZ_Radio_IRQn);   // first, the SPI is ours again from here
+  checkHal(status, refillResult, "refill");
+#endif
   uint8_t flags[2] = {0x00, 0x00};
   query(status, "irqstatus", RADIO_GET_IRQSTATUS, flags, sizeof flags);
-  const uint16_t irq = static_cast<uint16_t>(flags[0] << 8 | flags[1]);
+  uint16_t irq = static_cast<uint16_t>(flags[0] << 8 | flags[1]);
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  irq |= flagsSeen;   // the interrupt has cleared the ones it read
+#endif
   if (status == Status::Ok && (irq & kRadioIrqTxDone) == 0) {
     fail(status, Status::Failed, "txdone", static_cast<int16_t>(irq));
   }
@@ -536,9 +675,13 @@ uint8_t Radio::headerType()
 
 uint32_t Radio::timeOnAirMs(size_t length)
 {
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  return LrFhss::airtimeUs(frameConfig(), length) / 1000;
+#else
   constexpr uint32_t bandwidthHundredths = static_cast<uint32_t>(kRadioBandwidthKhz * 100.0f + 0.5f);
   return timeOnAirUs(spreadingFactor(), bandwidthHundredths, kRadioCodingRate, kRadioPreambleLength,
                      kRadioCrcOn != 0, headerType() == kRadioHeaderExplicit, length) / 1000;
+#endif
 }
 
 } // namespace ChipSatDevices
