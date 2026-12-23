@@ -315,6 +315,9 @@ void Health::service(bool air)
   static const Part kGround[4] = {Part::Gps, Part::Imu, Part::Env, Part::Gauge};
   const Part *order = air ? kAir : kGround;
   for (uint8_t i = 0; i < 4; ++i) {
+    if (order[i] == Part::Gps && gpsPart_.inStandby()) {
+      continue;   // a reset due from before would open its port, on 2.7.2 onto a receiver with no power
+    }
     if (watch(order[i]).due()) {
       act(order[i], now);
       lastActionMs_ = now;

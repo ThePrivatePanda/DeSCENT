@@ -123,6 +123,8 @@ void Gps::service()
 }
 void Gps::restartPort() { did("gps.port"); }
 void Gps::hotStart() { did("gps.hotstart"); }
+void Gps::standby() { standby_ = true; }
+Status Gps::wake() { standby_ = false; return Status::Ok; }
 }
 
 static int checks = 0, failures = 0;
@@ -402,6 +404,23 @@ static void testExpected()
         "awake with the IMU still asleep: no pin reset while it was meant to sleep, a soft reset once it wasn't");
 }
 
+// Critical can put the GPS in standby with its reset already due
+static void testStandbyWithResetDue()
+{
+  Health &h = *fresh();
+  world.gpsTalking = false;
+  world.busFaulted = true;   // holds the reset back
+  run(h, 12000, true);
+  check(world.actions.empty(), "GPS silent 12 s over a faulted bus: its reset is due and waits");
+  gps.standby();
+  world.busFaulted = false;
+  run(h, 60000, true);
+  check(countOf("gps") == 0, "in standby: the reset that was due isn't done");
+  gps.wake();
+  run(h, 300, true);
+  check(countOf("gps.port") == 1, "woken: it is");
+}
+
 // Each step of the ladder goes to the sink with its codes, in the order the console says them
 static void testSystemEvents()
 {
@@ -440,6 +459,7 @@ int main()
   testBusFirst();
   testImu();
   testExpected();
+  testStandbyWithResetDue();
   testSystemEvents();
   printf("%s: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);
   return failures == 0 ? 0 : 1;
