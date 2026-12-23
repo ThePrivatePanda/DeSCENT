@@ -9,7 +9,7 @@ without the app.
 * app - the Rust server. `cargo run --release` serves the page on 127.0.0.1:8765 and opens a browser; it reads the ports and decodes the packets
 * web - the page itself, drawn from the app's stream: plain HTML, CSS and JavaScript, no framework and no build step
 * receiver - the sketch that runs on a T-Beam, and its built images
-* test - `node --test test/*.test.js` for the page, `cargo test` in app/ for the server
+* test - `node --test test/*.test.js` for the page, `cargo test --workspace` in app/ for the server and the LR-FHSS decoder
 * docs - the log format, replay, the design guide and the field card
 
 ## T-Beams
