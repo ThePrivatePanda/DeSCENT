@@ -1395,3 +1395,57 @@ test('a console chosen by hand holds while the page is open, and is not stored',
   await p.every(1000);
   assert.equal(consolePicked(p), '/dev/ttyACM1');
 });
+
+// The draft's log level and frequency as the boxes show them
+const draftOptions = (p) => [p.sheet().match(/<select data-build="log"[^>]*>.*?<option value="(\d)" selected>/)[1], p.sheet().match(/data-build="mhz" value="([^"]*)"/)[1]];
+const FLIGHT12 = readOf(UID12, FLIGHT.firmware, block({ csid: 12 }));
+
+test('a draft does not take the log level and frequency another board printed on the same console', async () => {
+  const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9, CS12], console: true, boards: [CONSOLE] });
+  p.say(CONSOLE.key, ['I BOOT 0 c0: start log=3 mhz=903.500', 'I BOOT 1 c0: settings from=block csid=9 module=le sf=7']);
+  await p.every(1000);
+  assert.deepStrictEqual(draftOptions(p), ['3', '903.5'], 'its own line');
+  // CS12 off the probe, then on it
+  await p.fire('screen-chipsats', 'click', {}, pickRow(UID12));
+  assert.deepStrictEqual(draftOptions(p), ['4', '915.0']);
+  p.o.read = FLIGHT12; p.o.under = UID12;
+  await p.fire('screen-chipsats', 'click', { 'data-read': PROBE.serial });
+  assert.deepStrictEqual(draftOptions(p), ['4', '915.0']);
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.deepStrictEqual([p.o.flashed.uid, p.o.flashed.log, p.o.flashed.mhz], [UID12, 4, '915.0']);
+  // its own line when it comes, while nobody has typed in the draft
+  p.say(CONSOLE.key, ['I BOOT 0 c0: start log=2 mhz=910.000', 'I BOOT 1 c0: settings from=block csid=12 module=le sf=7']);
+  await p.every(1000);
+  assert.deepStrictEqual(draftOptions(p), ['2', '910.0']);
+  await p.fire('screen-chipsats', 'input', { 'data-build': 'mhz' }, { tagName: 'INPUT', value: '905.0' });
+  p.say(CONSOLE.key, ['I BOOT 0 c0: start log=2 mhz=910.000', 'I BOOT 1 c0: settings from=block csid=12 module=le sf=7']);
+  await p.every(1000);
+  assert.deepStrictEqual(draftOptions(p), ['2', '905.0'], 'what was typed stays');
+});
+
+test('a start line from before the board was on the probe is not its own when no settings line named the board', async () => {
+  const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9, CS12], console: true, boards: [CONSOLE] });
+  p.say(CONSOLE.key, ['I BOOT 0 c0: start log=3 mhz=903.500']);
+  await p.settle();
+  p.o.read = FLIGHT12; p.o.under = UID12;
+  await p.fire('screen-chipsats', 'click', { 'data-read': PROBE.serial });
+  assert.deepStrictEqual(draftOptions(p), ['4', '915.0']);
+});
+
+test('a board read off the probe replaces the draft opened from memory, unless something was typed in it', async () => {
+  const away = { chips: [FLIGHT9], probes: [], storage: KEPT(), read: readOf(UID9, FLIGHT.firmware, block({ sf: 10, dbm: 15 })) };
+  const p = await chipsats(Object.assign({}, away));
+  assert.match(p.sheet(), /<option value="7" selected>SF7/, 'as remembered');
+  p.o.probes = [PROBE];
+  await p.ticks(1);
+  assert.equal(p.o.reads, 1);
+  assert.match(p.sheet(), /<option value="10" selected>SF10/);
+  assert.match(p.sheet(), /<option value="15" selected>15 dBm/);
+  const typed = await chipsats(Object.assign({}, away, { storage: KEPT() }));
+  await typed.fire('screen-chipsats', 'input', { 'data-build': 'csid' }, { tagName: 'INPUT', value: '21' });
+  typed.o.probes = [PROBE];
+  await typed.ticks(1);
+  assert.equal(typed.o.reads, 1);
+  assert.match(typed.sheet(), /data-build="csid" value="21"/);
+  assert.ok(struck(typed.sheet()).some(([v]) => v === 'SF10'), 'the board\'s own value is struck beside the draft\'s');
+});

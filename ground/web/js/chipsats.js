@@ -23,6 +23,7 @@
     fsw: null,          // /api/fsw, for the write confirm. null on older apps
     read: null,         // what the last Read the board said, while its probe stays plugged in
     readAt: 0,          // when, by this computer's clock
+    seenAt: 0,          // when that board was first read on this probe
     stale: '',          // the job that has changed the board since it was read
     autoRead: [],       // probes already read, or tried, since they were plugged in
     peek: null,         // the question "which board is under the clip" while it is being asked
@@ -38,6 +39,7 @@
     pick: null,         // the image about to be written: {kind, label, name, bytes, saved}
     pickFor: null,      // the board it was chosen on, when it was chosen on one
     build: null,        // settings to compile into a fresh image: {uid, csid, sf, dbm, interval}
+    typed: false,       // something in it was typed or picked since it was made
     refused: '', canForce: false,
     open: {},           // 'radio:<uid>' a folded card on a bench board, 'pulls:<uid>' every pull, shown
     endedAt: {},        // when the pull and the chip job last ended, by kind, for the card under the head
@@ -103,6 +105,12 @@
     state.readAt = 0;
     state.stale = '';
     state.misses = 0;
+  }
+  function tookRead(j) {
+    if (!state.read || state.read.uid !== j.uid) state.seenAt = Date.now();
+    state.read = j;
+    state.readAt = Date.now();
+    state.stale = '';
   }
   // The probe's own view: about whatever is under the clip now, not a remembered board. The
   // sheet goes there when the board shown stops answering, when another board answers, or when
@@ -193,9 +201,9 @@
       if (B.dropChoice(state.pickFor, before, j.uid)) {
         state.pick = null; state.pickFor = null; state.refused = ''; state.canForce = false;
       }
-      state.read = j;
-      state.readAt = Date.now();
-      state.stale = '';
+      tookRead(j);
+      // the boxes start again from the block; what was typed stays, the board's values beside it
+      if (j.settings && !state.typed) state.build = null;
       state.misses = 0;
       state.homeNote = '';
       state.sel = j.uid;
@@ -386,10 +394,18 @@
     try { const w = JSON.parse(store.get(writtenKey(uid)) || 'null'); return w && typeof w === 'object' ? w : null; } catch (e) { return null; }
   }
   // The newest start line on the board's console that names its log level: {t, log, mhz}, mhz ''
-  // from firmware that does not print it. From benchpane.js's session, so only what this page heard
+  // from firmware that does not print it. From benchpane.js's session, so only what this page heard.
+  // The port can be another board's, or have been before a swap on the clip, so the board id printed
+  // after the start line has to be this board's. With no id to go by (255 is every new board's), the
+  // line has to have come since the board was first read on the probe
   function bootSaid(r) {
     const s = A.benchPane && r.uid ? A.benchPane.sessionOn(isBench(r) ? consoleFor(r) : watchedPort(r)) : null;
-    const boot = s ? s.boots.slice().reverse().find((b) => b.fields.log !== undefined) : null;
+    const csid = csidOf(r);
+    const own = (b) => {
+      if (b.csid !== null && csid !== null && b.csid !== csid) return false;
+      return (b.csid !== null && b.csid === csid && csid !== 255) || (r.onProbe && b.t >= state.seenAt);
+    };
+    const boot = s ? s.boots.slice().reverse().find((b) => b.fields.log !== undefined && own(b)) : null;
     return boot ? { t: boot.t, log: Number(boot.fields.log), mhz: boot.fields.mhz === undefined ? '' : mhzWords(boot.fields.mhz) } : null;
   }
   // What the board runs as far as this page knows: its last start line, unless it has been written
@@ -456,16 +472,19 @@
   // switch and p<n>soc<k> its thresholds in %, one set for both columns. p<n>s and p<n>ms<k> are
   // the transmit gap and bands in seconds, p<n>l and p<n>lms<k> the log ones. The ground has no log
   // boxes: its transmit boxes are the ground rate, written to both of its slots.
-  // The log level and the frequency are not in the block: they start at what the board runs, else
-  // at what a build gets.
+  // The log level and the frequency are not in the block: they are what the board runs, else what
+  // a build gets, until something is typed in the draft.
   function buildDraft(r) {
     const was = r.onProbe && !state.stale && state.read ? state.read.settings : null;
     if (!state.build || state.build.uid !== r.uid) {
       state.build = was ? draftFrom(r.uid, was) : Object.assign(draftFrom(r.uid, null), remembered(r.uid), { uid: r.uid });
+      state.typed = false;
+      if (was) remember(r.uid, state.build);
+    }
+    if (!state.typed) {
       const now = runs(r);
       state.build.log = now ? Number(now.log) : BUILT_LOG;
       state.build.mhz = now && now.mhz ? now.mhz : BUILT_MHZ;
-      if (was) remember(r.uid, state.build);
     }
     return state.build;
   }
@@ -1524,6 +1543,7 @@ async function pull(anyConsole, baud) {
     const built = e.target.getAttribute && e.target.getAttribute('data-build');
     if (built && e.target.tagName === 'INPUT' && state.build) {
       state.build[built] = e.target.value;
+      state.typed = true;
       state.buildError = '';
       render();
       return;
@@ -1534,6 +1554,7 @@ async function pull(anyConsole, baud) {
     const t = e.target;
     if (t.getAttribute('data-build') && t.tagName === 'SELECT' && state.build) {
       state.build[t.getAttribute('data-build')] = t.value === '' ? '' : Number(t.value);
+      state.typed = true;
       state.buildError = '';
       t.blur();
       render();
@@ -1542,6 +1563,7 @@ async function pull(anyConsole, baud) {
     if (t.getAttribute('data-build') && t.type === 'checkbox' && state.build) {
       const key = t.getAttribute('data-build');
       state.build[key] = !!t.checked;
+      state.typed = true;
       // Switching the battery on must not change logging until a box is edited, so the log
       // bands start at the gap in use. Transmit keeps its table: those numbers are in view, and
       // on the ground they are the ground rate
@@ -1625,9 +1647,7 @@ async function pull(anyConsole, baud) {
         // what is on the board, so the sheet says to read. A block read gives the draft
         // its numbers; a bench or dump image has none, so the draft keeps the last ones.
         if (j.read && j.read.uid) {
-          state.read = j.read;
-          state.readAt = Date.now();
-          state.stale = '';
+          tookRead(j.read);
           if (j.read.settings) state.build = null;
         } else {
           state.stale = 'flash';

@@ -46,7 +46,7 @@
       this.dropped = 0;       // oldest raw lines let go past RAW_KEPT
       this.tags = new Set();  // every tag heard, dropped lines' too
       this.parts = new Map(); // tag -> part
-      this.boots = [];        // {t, fields, cause, before, upMs, bench}
+      this.boots = [];        // {t, fields, cause, before, upMs, bench, csid}, csid from the settings line after it
       this.gaps = [];         // {from, to}, port went quiet, not a restart
       this.lastT = null;
       this.last = null;       // for what came before a start
@@ -70,7 +70,7 @@
 
       if (line.tag === 'BOOT' && line.event === 'start') {
         this.boots.push({
-          t, fields: line.fields, cause: null, bench: line.fields.test === 'bench',
+          t, fields: line.fields, cause: null, csid: null, bench: line.fields.test === 'bench',
           before: this.last ? this.last.text : null,
           upMs: this.last ? this.last.line.ms : null,
         });
@@ -82,9 +82,14 @@
         // start line lost on the wire
         const latest = this.boots[this.boots.length - 1];
         if (!latest || t - latest.t > 2000) {
-          this.boots.push({ t, fields: {}, cause: null, bench: null, before: this.last.text, upMs: this.last.line.ms, unseen: true });
+          this.boots.push({ t, fields: {}, cause: null, csid: null, bench: null, before: this.last.text, upMs: this.last.line.ms, unseen: true });
           this.parts = new Map();
         }
+      }
+      if (line.tag === 'BOOT' && line.event === 'settings' && this.boots.length && line.fields.csid !== undefined) {
+        const boot = this.boots[this.boots.length - 1];
+        // named already: this start's own line was lost
+        if (boot.csid === null) boot.csid = Number(line.fields.csid);
       }
       if (!NOT_PARTS.has(line.tag)) this.part(line.tag).add(t, line, text);
       this.last = { text, line };
