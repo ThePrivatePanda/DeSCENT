@@ -259,8 +259,8 @@ fn modified_secs(meta: &std::fs::Metadata) -> u64 {
 //
 // Firmware read off a ChipSat is listed with them as kind "image", so it can be found and
 // put back from the page too. Its "uid" is the board it came off, and is left out when the
-// name does not say. A name only carries the end of the id, so the whole id is given when
-// exactly one board this laptop has read ends that way, and the end alone when not. A
+// name does not say. An older name only carries the end of the id, so the whole id is given
+// when exactly one board this laptop has read ends that way, and the end alone when not. A
 // pull is given the board of the image saved beside its log.
 pub fn logs_json(dir: &Path, chips: &crate::chips::Registry) -> String {
     let mut rows: Vec<(u64, String, u64, &str, Option<String>)> = Vec::new();
@@ -272,7 +272,7 @@ pub fn logs_json(dir: &Path, chips: &crate::chips::Registry) -> String {
     };
     // board from board.txt, else the image in the folder, else (older pulls) a list name in the folder name
     let pull_folder = |name: &str, path: &Path, add: &mut dyn FnMut(String, Option<std::fs::Metadata>, &'static str, Option<String>)| {
-        let mut board = crate::layout::board_in(path).map(|uid| crate::stm32::uid_tail(&uid).to_string());
+        let mut board = crate::layout::board_in(path);
         for inside in std::fs::read_dir(path).into_iter().flatten().flatten() {
             let file = format!("{}/{}", name, inside.file_name().to_string_lossy());
             if is_image(&file) {
@@ -283,7 +283,7 @@ pub fn logs_json(dir: &Path, chips: &crate::chips::Registry) -> String {
         }
         let leaf = name.rsplit('/').next().unwrap_or("");
         let board = board.or_else(|| {
-            crate::layout::board_of_folder(leaf).and_then(|w| chips.named(w)).map(|uid| crate::stm32::uid_tail(&uid).to_string())
+            crate::layout::board_of_folder(leaf).and_then(|w| chips.named(w))
         });
         // a pull that read nothing has no log but may still have saved an image
         if let Ok(meta) = std::fs::metadata(path.join("ground.log")) {
@@ -757,7 +757,7 @@ fn chip_image(
             if !data_file(name) || !is_image(name) {
                 return Err(format!("{:?} is not a saved image in the data folder", name));
             }
-            let note = crate::chipflash::came_off(name, uid, force, true)?;
+            let note = crate::chipflash::came_off(name, uid, force, true, &ctx.chips.lock().unwrap())?;
             let bytes = std::fs::read(ctx.data.join(name)).map_err(|e| format!("cannot read {}: {}", name, e))?;
             (bytes, name.to_string(), note)
         }
@@ -771,7 +771,7 @@ fn chip_image(
                 .chars()
                 .filter(|c| !c.is_control())
                 .collect();
-            let note = crate::chipflash::came_off(&name, uid, force, false)?;
+            let note = crate::chipflash::came_off(&name, uid, force, false, &ctx.chips.lock().unwrap())?;
             let label = if name.is_empty() { String::from("the image that was sent") } else { name };
             (body, label, note)
         }
@@ -1607,6 +1607,7 @@ fn handle(mut request: Request, ctx: Arc<Ctx>) {
                                 known: Some(crate::chipflash::Known::with(&ctx.local)),
                                 uid,
                                 name,
+                                chips: ctx.chips.clone(),
                                 check_console,
                                 baud,
                             },

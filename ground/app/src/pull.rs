@@ -502,6 +502,7 @@ pub struct Job {
     // without either, things are named after the port
     pub uid: Option<String>,
     pub name: Option<String>,
+    pub chips: crate::chips::Shared,
     pub check_console: bool,   // reset once and wait for the boot line before writing anything. Off for Pull anyway
     pub baud: u32,   // the dump firmware's console, one of BAUDS
 }
@@ -636,7 +637,7 @@ fn run(mut job: Job) {
 }
 
 fn pull(job: &Job, bench: &dyn Bench, listener: Listener, limits: &Limits) {
-    let Job { shared, broadcast, dir, port_name, keep_fsw, dump_image, uid, name: board_name, wipe, check_console, dump_from, known, baud, .. } = job;
+    let Job { shared, broadcast, dir, port_name, keep_fsw, dump_image, uid, name: board_name, wipe, check_console, dump_from, known, baud, chips, .. } = job;
     // a clear keeps the flight software only when asked, same as a pull
     let wipe = *wipe;
     let keep_fsw = *keep_fsw;
@@ -645,7 +646,7 @@ fn pull(job: &Job, bench: &dyn Bench, listener: Listener, limits: &Limits) {
     // A clear keeps nothing, the log was already pulled (decided 2026-10-21). Its flight
     // software copy waits in WORKING and is only kept if it can't be put back
     let (folder, name) = if wipe {
-        for said in recover_working(dir) {
+        for said in recover_working(dir, &chips.lock().unwrap()) {
             say(shared, broadcast, 1, &said);
         }
         (dir.join(WORKING), String::new())
@@ -993,7 +994,7 @@ Pick the board's console port, or Pull anyway if the software on the board print
                     p.restored = false;
                     board = Board::OnDump;
                 } else if !wipe {
-                    crate::layout::keep_only_latest(dir, image);
+                    crate::layout::keep_only_latest(dir, image, &chips.lock().unwrap());
                 }
             }
             // only the dump firmware failed to go back on, nothing lost
@@ -1005,7 +1006,7 @@ Pick the board's console port, or Pull anyway if the software on the board print
             Err(e) => {
                 board = Board::NotBack;
                 // only time a clear keeps it, the ChipSats screen puts it back from there
-                let kept = if wipe { kept_from_clear(dir, image, now) } else { Ok(image.clone()) };
+                let kept = if wipe { kept_from_clear(dir, image, now, &chips.lock().unwrap()) } else { Ok(image.clone()) };
                 let kept = kept.unwrap_or_else(|why| {
                     also(&mut error, why);
                     image.clone()
@@ -1036,7 +1037,7 @@ Pick the board's console port, or Pull anyway if the software on the board print
 // Inside the data folder so moving out is a rename. Nothing lists it
 const WORKING: &str = ".clearing";
 
-fn kept_from_clear(data: &Path, image: &Path, at: SystemTime) -> Result<PathBuf, String> {
+fn kept_from_clear(data: &Path, image: &Path, at: SystemTime, chips: &crate::chips::Registry) -> Result<PathBuf, String> {
     let place = crate::layout::folder(data, crate::layout::IMAGES, at)?;
     let file = image.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let stem = file.strip_suffix(".bin").unwrap_or(&file).to_string();
@@ -1050,12 +1051,12 @@ fn kept_from_clear(data: &Path, image: &Path, at: SystemTime) -> Result<PathBuf,
     let newer = crate::stm32::uid_in_name(&file).is_some_and(|uid| {
         crate::layout::saved_images(data).iter().any(|p| {
             p != &to
-                && p.file_name().and_then(|n| crate::stm32::uid_in_name(&n.to_string_lossy())).as_deref() == Some(uid.as_str())
+                && p.file_name().and_then(|n| crate::stm32::uid_in_name(&n.to_string_lossy())).is_some_and(|off| chips.same_board(&off, &uid))
                 && modified(p) > Some(at)
         })
     });
     if !newer {
-        crate::layout::keep_only_latest(data, &to);
+        crate::layout::keep_only_latest(data, &to, chips);
     }
     Ok(to)
 }
@@ -1069,7 +1070,7 @@ fn is_dump(image: &Path) -> bool {
 }
 
 // Flight software left in WORKING by a clear that the app quit in the middle of
-fn recover_working(data: &Path) -> Vec<String> {
+fn recover_working(data: &Path, chips: &crate::chips::Registry) -> Vec<String> {
     let mut said = Vec::new();
     let work = data.join(WORKING);
     for entry in std::fs::read_dir(&work).into_iter().flatten().flatten() {
@@ -1082,7 +1083,7 @@ fn recover_working(data: &Path) -> Vec<String> {
             continue;
         }
         let at = modified(&path).unwrap_or_else(SystemTime::now);
-        said.push(match kept_from_clear(data, &path, at) {
+        said.push(match kept_from_clear(data, &path, at, chips) {
             Ok(to) => format!("an earlier clear left {} without putting it back; it is now {}", path.display(), to.display()),
             Err(e) => format!("an earlier clear left {}, and it could not be filed: {}", path.display(), e),
         });
@@ -1125,6 +1126,10 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_chips() -> crate::chips::Shared {
+        Arc::new(Mutex::new(crate::chips::Registry::empty()))
+    }
 
     #[test]
     fn the_state_a_reloaded_page_reads_back() {
@@ -1467,6 +1472,7 @@ flight software back on the board; saved in /home/op/DeSCENT/descent-pull-x"
             known: None,
             uid: None,
             name: None,
+            chips: no_chips(),
             check_console: false,
             baud: BAUD,
         };
@@ -1538,7 +1544,7 @@ erasing, 5 s typical, 25 s at most\r\nerase ok after 5012 ms\r\nsend D to print 
         std::fs::create_dir_all(dir.join(&day).join("images")).unwrap();
         std::fs::write(dir.join(&day).join("images/1432-board9-0027003A.bin"), FLIGHT).unwrap();
         let at = SystemTime::now() + std::time::Duration::from_millis(10);
-        let to = kept_from_clear(&dir, &dir.join(WORKING).join("1432-board9-0027003A.bin"), at).unwrap();
+        let to = kept_from_clear(&dir, &dir.join(WORKING).join("1432-board9-0027003A.bin"), at, &crate::chips::Registry::empty()).unwrap();
         assert_eq!(to, dir.join(&day).join("images/1432-2-board9-0027003A.bin"));
         assert_eq!(
             kept_in(&dir),
@@ -1563,7 +1569,7 @@ erasing, 5 s typical, 25 s at most\r\nerase ok after 5012 ms\r\nsend D to print 
         std::fs::create_dir_all(dir.join(&today).join("images")).unwrap();
         std::fs::write(dir.join(&today).join("images/1100-board9-0027003A.bin"), FLIGHT).unwrap();
 
-        let said = recover_working(&dir);
+        let said = recover_working(&dir, &crate::chips::Registry::empty());
         assert_eq!(said.len(), 1, "{:?}", said);
         let then = crate::layout::day(old);
         let mut want = vec![format!("{}/images/0910-board9-0027003A.bin", then), format!("{}/images/1100-board9-0027003A.bin", today)];
@@ -1613,6 +1619,7 @@ erase ok after 5012 ms\r\n";
             known: None,
             uid: None,
             name: None,
+            chips: no_chips(),
             check_console: false,
             baud: BAUD,
         };
@@ -1724,6 +1731,7 @@ record 1 boot 0 ms 2567\r\n\
             known: Some(known),
             uid: None,
             name: None,
+            chips: no_chips(),
             check_console: false,
             baud: BAUD,
         };
@@ -1758,6 +1766,7 @@ record 1 boot 0 ms 2567\r\n\
             known: None,
             uid: None,
             name: None,
+            chips: no_chips(),
             check_console: false,
             baud: BAUD,
         };
@@ -2003,6 +2012,7 @@ found 1 records, 1 good (0 time anchors), 0 bad, from 1 boots, log ends at addre
             known: None,
             uid: Some(uid.into()),
             name: name.map(String::from),
+            chips: no_chips(),
             check_console: false,
             baud: BAUD,
         };
@@ -2036,7 +2046,7 @@ found 1 records, 1 good (0 time anchors), 0 bad, from 1 boots, log ends at addre
         let name = folder.file_name().unwrap().to_string_lossy().to_string();
         assert!(name.ends_with("-Flight-spare-2"), "{}", name);
         assert_eq!(named.len(), 1);
-        assert!(named[0].ends_with("-Flight-spare-2-20393256.bin"), "{}", named[0]);
+        assert!(named[0].ends_with("-Flight-spare-2-0038002A5553500920393256.bin"), "{}", named[0]);
         let _ = std::fs::remove_dir_all(&dir);
 
         // A board the list has no name for keeps the port in the folder's name, and is
@@ -2044,7 +2054,7 @@ found 1 records, 1 good (0 time anchors), 0 bad, from 1 boots, log ends at addre
         let (p, _, named, dir) = pulled_for("unnamed", ON_THE_PROBE, None);
         let folder = PathBuf::from(p.dir.unwrap());
         assert!(folder.file_name().unwrap().to_string_lossy().ends_with("-ttyACM1"), "{}", folder.display());
-        assert!(named[0].ends_with("-board-20393256.bin"), "{}", named[0]);
+        assert!(named[0].ends_with("-board-0038002A5553500920393256.bin"), "{}", named[0]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2071,6 +2081,7 @@ found 1 records, 1 good (0 time anchors), 0 bad, from 1 boots, log ends at addre
             known: None,
             uid: None,
             name: None,
+            chips: no_chips(),
             check_console: false,
             baud: BAUD,
         };
@@ -2109,6 +2120,7 @@ found 1 records, 1 good (0 time anchors), 0 bad, from 1 boots, log ends at addre
             known: None,
             uid: None,
             name: None,
+            chips: no_chips(),
             check_console: false,
             baud: BAUD,
         };
@@ -2228,6 +2240,7 @@ record 3113 boot 6 ms 23302\r\n\
             known: None,
             uid: None,
             name: None,
+            chips: no_chips(),
             check_console: false,
             baud: BAUD,
         };
@@ -2267,6 +2280,7 @@ record 3113 boot 6 ms 23302\r\n\
             known: None,
             uid: None,
             name: None,
+            chips: no_chips(),
             check_console: false,
             baud: BAUD,
         };
@@ -2397,6 +2411,7 @@ record 3113 boot 6 ms 23302\r\n\
             known: None,
             uid: None,
             name: None,
+            chips: no_chips(),
             check_console: true,
             baud: BAUD,
         };
@@ -2542,6 +2557,7 @@ record 3113 boot 6 ms 23302\r\n\
             known: None,
             uid: None,
             name: None,
+            chips: no_chips(),
             check_console: true,
             baud,
         };

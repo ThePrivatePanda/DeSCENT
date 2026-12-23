@@ -375,24 +375,27 @@ fn recognise_carried(image: &[u8], known: &Known) -> Firmware {
 // Whether an image's name says it came off some other board. `ours` is an image picked
 // from the data folder, where a name with no id in it means an older save and is worth a
 // line; a file the operator chose from anywhere else is just a file.
-pub fn came_off(name: &str, board: &str, force: bool, ours: bool) -> Result<Option<String>, String> {
-    let on_probe = stm32::uid_tail(board);
-    match stm32::uid_in_name(name) {
-        Some(tail) if tail.eq_ignore_ascii_case(on_probe) => Ok(None),
-        Some(tail) if force => Ok(Some(format!(
-            "{} was saved off the board whose id ends {}, not this one ({}). Written anyway, because force was set",
-            name, tail, on_probe
-        ))),
-        Some(tail) => Err(format!(
-            "{} was saved off the board whose id ends {}, and this board's ends {}. One board's image is not written to another; force=1 overrides",
-            name, tail, on_probe
-        )),
-        None if ours => Ok(Some(format!(
-            "{} does not say which board it came off, so that was not checked",
-            name
-        ))),
-        None => Ok(None),
+pub fn came_off(name: &str, board: &str, force: bool, ours: bool, chips: &chips::Registry) -> Result<Option<String>, String> {
+    let Some(off) = stm32::uid_in_name(name) else {
+        return Ok(ours.then(|| format!("{} does not say which board it came off, so that was not checked", name)));
+    };
+    if board.ends_with(&off) {
+        let unsure = stm32::a_uid(&off).is_none() && chips.shared_end(&off);
+        return Ok(unsure.then(|| {
+            format!("{} says only that the board it came off has an id ending {}, and more than one here does, so that was not checked", name, off)
+        }));
     }
+    let on_probe = &board[board.len().saturating_sub(off.len())..];
+    if force {
+        return Ok(Some(format!(
+            "{} was saved off the board whose id ends {}, not this one ({}). Written anyway, because force was set",
+            name, off, on_probe
+        )));
+    }
+    Err(format!(
+        "{} was saved off the board whose id ends {}, and this board's ends {}. One board's image is not written to another; force=1 overrides",
+        name, off, on_probe
+    ))
 }
 
 // Which board is on the probe and what is on it. Answers as /api/chip/read does.
@@ -705,7 +708,7 @@ fn flash(job: &Job, bench: &dyn Bench) {
 
     // only the newest save per board is kept
     if let Some(path) = &saved {
-        let gone = crate::layout::keep_only_latest(dir, path);
+        let gone = crate::layout::keep_only_latest(dir, path, &registry.lock().unwrap());
         if !gone.is_empty() {
             step(shared, 99, &format!("removed {} older saved image{} of this board", gone.len(), if gone.len() == 1 { "" } else { "s" }));
         }
@@ -872,7 +875,7 @@ mod tests {
         // relative, as /api/log takes it
         let name = s.saved.clone().unwrap();
         let day = crate::layout::day(SystemTime::now());
-        assert!(name.starts_with(&format!("{}/images/", day)) && name.ends_with("-Flight-spare-2-20393256.bin"), "{}", name);
+        assert!(name.starts_with(&format!("{}/images/", day)) && name.ends_with("-Flight-spare-2-0038002A5553500920393256.bin"), "{}", name);
         assert_eq!(desk.named.lock().unwrap().clone(), vec![name.rsplit('/').next().unwrap().to_string()]);
         assert_eq!(std::fs::read(dir.join(&name)).unwrap(), OLD);
 
@@ -1101,30 +1104,44 @@ mod tests {
     fn an_image_saved_off_another_board_is_refused_unless_forced() {
         let mine = "descent-image-20393256-Flight-spare-2-2026-09-21T14-13-20.bin";
         let theirs = "descent-image-20393301-board-2026-09-21T14-13-20.bin";
-        assert_eq!(came_off(mine, UID, false, true), Ok(None));
+        assert_eq!(came_off(mine, UID, false, true, &chips::Registry::empty()), Ok(None));
 
-        let e = came_off(theirs, UID, false, true).unwrap_err();
+        let e = came_off(theirs, UID, false, true, &chips::Registry::empty()).unwrap_err();
         assert!(e.contains("20393301") && e.contains("20393256"), "{}", e);
         assert!(e.contains("force=1"), "{}", e);
         // The same for a file the operator picked by hand: the name says the same thing.
-        assert!(came_off(theirs, UID, false, false).is_err());
+        assert!(came_off(theirs, UID, false, false, &chips::Registry::empty()).is_err());
 
-        let note = came_off(theirs, UID, true, true).unwrap().expect("forcing it is worth a line");
+        let note = came_off(theirs, UID, true, true, &chips::Registry::empty()).unwrap().expect("forcing it is worth a line");
         assert!(note.contains("20393301") && note.contains("force"), "{}", note);
 
         // One a pull saved, inside its folder.
         let pulled = format!("descent-pull-2026-09-21T14-13-20-left/{}", theirs);
-        assert!(came_off(&pulled, UID, false, true).is_err());
+        assert!(came_off(&pulled, UID, false, true, &chips::Registry::empty()).is_err());
+    }
+
+    #[test]
+    fn an_image_of_a_board_whose_id_ends_alike_is_not_taken_for_this_ones() {
+        let alike = "0041003B5553500920393256";
+        let mut registry = chips::Registry::empty();
+        registry.saw(UID, "flight", 1).unwrap();
+        registry.saw(alike, "flight", 1).unwrap();
+        assert_eq!(came_off(&format!("1101-board9-{}.bin", UID), UID, false, true, &registry), Ok(None));
+        let e = came_off(&format!("1101-board12-{}.bin", alike), UID, false, true, &registry).unwrap_err();
+        assert!(e.contains(alike) && e.contains(UID), "{}", e);
+        // an older name does not say which of the two
+        let note = came_off("1101-board9-20393256.bin", UID, false, true, &registry).unwrap().unwrap();
+        assert!(note.contains("more than one") && note.contains("not checked"), "{}", note);
     }
 
     #[test]
     fn an_image_with_no_board_in_its_name_is_allowed_and_said_to_be_unchecked() {
         let old = "descent-ground-fsw-ttyACM1-2026-09-21T14-13-20.bin";
-        let note = came_off(old, UID, false, true).unwrap().expect("an older save is worth a line");
+        let note = came_off(old, UID, false, true, &chips::Registry::empty()).unwrap().expect("an older save is worth a line");
         assert!(note.contains(old) && note.contains("not checked"), "{}", note);
         // A build somebody chose from their own folder is not a save of ours at all.
-        assert_eq!(came_off("chipsat.bin", UID, false, false), Ok(None));
-        assert_eq!(came_off("", UID, false, false), Ok(None));
+        assert_eq!(came_off("chipsat.bin", UID, false, false, &chips::Registry::empty()), Ok(None));
+        assert_eq!(came_off("", UID, false, false, &chips::Registry::empty()), Ok(None));
     }
 
     // A build that carries the dump image and nothing else to tell a board by.

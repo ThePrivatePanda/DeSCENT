@@ -86,7 +86,7 @@ pub fn is_day(s: &str) -> bool {
         && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
 }
 
-// 0027003A from 1101-board9-0027003A.bin or 1101-2-board9-0027003A.bin, None otherwise
+// The id at the end of 1101-board9-<id>.bin or 1101-2-board9-<id>.bin, None otherwise
 pub fn uid_in_image(file: &str) -> Option<String> {
     let stem = file.strip_suffix(".bin")?;
     let parts: Vec<&str> = stem.split('-').collect();
@@ -95,7 +95,7 @@ pub fn uid_in_image(file: &str) -> Option<String> {
         return None;
     }
     let tail = parts.last()?;
-    if parts.len() >= 3 && tail.len() == 8 && tail.chars().all(|c| c.is_ascii_hexdigit()) {
+    if parts.len() >= 3 && matches!(tail.len(), 8 | 24) && tail.chars().all(|c| c.is_ascii_hexdigit()) {
         Some(tail.to_ascii_uppercase())
     } else {
         None
@@ -157,15 +157,16 @@ pub fn saved_images(data: &Path) -> Vec<PathBuf> {
     out
 }
 
-// Deletes every other image of the same board as `keep`, returns what went
-pub fn keep_only_latest(data: &Path, keep: &Path) -> Vec<PathBuf> {
+// Deletes every other image of the same board as `keep`, returns what went. An older name with
+// only the end of an id stays when two boards in the list end that way
+pub fn keep_only_latest(data: &Path, keep: &Path, chips: &crate::chips::Registry) -> Vec<PathBuf> {
     let Some(file) = keep.file_name().map(|n| n.to_string_lossy().to_string()) else { return Vec::new() };
-    let Some(tail) = crate::stm32::uid_in_name(&file) else { return Vec::new() };
+    let Some(uid) = crate::stm32::uid_in_name(&file) else { return Vec::new() };
     let keep = std::fs::canonicalize(keep).unwrap_or_else(|_| keep.to_path_buf());
     let mut gone = Vec::new();
     for path in saved_images(data) {
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if crate::stm32::uid_in_name(&name).as_deref() != Some(tail.as_str()) {
+        if !crate::stm32::uid_in_name(&name).is_some_and(|off| chips.same_board(&off, &uid)) {
             continue;
         }
         if std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()) == keep {
@@ -229,6 +230,7 @@ mod tests {
         assert_eq!(uid_in_image("1101-board9-0027003a.bin").as_deref(), Some("0027003A"));
         assert_eq!(uid_in_image("1101-2-board9-0027003A.bin").as_deref(), Some("0027003A"));
         assert_eq!(uid_in_image("1101-Flight-spare-2-20393256.bin").as_deref(), Some("20393256"));
+        assert_eq!(uid_in_image("1101-board9-0038002a5553500920393256.bin").as_deref(), Some("0038002A5553500920393256"));
         // no id, so named by port
         assert_eq!(uid_in_image("1101-ttyACM1.bin"), None);
         assert_eq!(uid_in_image("1101-2-ttyACM1.bin"), None);
@@ -277,7 +279,7 @@ mod tests {
         }
         let keep = dir.join("2026-10-18/images/1001-board12-002C002E.bin");
         std::fs::write(&keep, b"new").unwrap();
-        let gone = keep_only_latest(&dir, &keep);
+        let gone = keep_only_latest(&dir, &keep, &crate::chips::Registry::empty());
         assert_eq!(gone.len(), older.len(), "{:?}", gone);
         for f in older {
             assert!(!dir.join(f).exists(), "{}", f);
@@ -287,7 +289,33 @@ mod tests {
         }
         assert!(keep.exists());
         // no board in the name, nothing removed
-        assert!(keep_only_latest(&dir, &dir.join("2026-10-18/images/1001-ttyACM1.bin")).is_empty());
+        assert!(keep_only_latest(&dir, &dir.join("2026-10-18/images/1001-ttyACM1.bin"), &crate::chips::Registry::empty()).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_boards_whose_ids_end_alike_keep_an_image_each() {
+        let dir = std::env::temp_dir().join(format!("dg-alike-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("2026-12-22/images")).unwrap();
+        let (mine, other) = ("0038002A5553500920393256", "0041003B5553500920393256");
+        let image = |name: &str| {
+            let p = dir.join("2026-12-22/images").join(name);
+            std::fs::write(&p, b"x").unwrap();
+            p
+        };
+        let (theirs, older) = (image(&format!("0900-board12-{}.bin", other)), image(&format!("0901-board9-{}.bin", mine)));
+        let end_only = image("0902-board9-20393256.bin");
+        let keep = image(&format!("0903-board9-{}.bin", mine));
+        let mut chips = crate::chips::Registry::empty();
+        chips.saw(mine, "flight", 1).unwrap();
+        chips.saw(other, "flight", 1).unwrap();
+        assert_eq!(keep_only_latest(&dir, &keep, &chips), vec![older]);
+        assert!(theirs.exists() && end_only.exists());
+        // once only one board here ends that way, the old name is its own
+        chips.forget(other).unwrap();
+        assert_eq!(keep_only_latest(&dir, &keep, &chips), vec![end_only]);
+        assert!(theirs.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

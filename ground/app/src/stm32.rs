@@ -263,7 +263,8 @@ pub fn tidy(hint: &str) -> String {
 // The id as one number, top byte first, which is the bytes at UID_AT backwards. That
 // way round the lot number leads and the die's place on its wafer comes last
 // (LL_GetUID_Word0..2 in ST's stm32wlxx_ll_utils.h), so the end of the id is the part
-// that differs between two boards from one reel, and the end is what goes in a file name.
+// that differs between two boards from one reel. The place alone comes up again on every wafer,
+// so an image's name carries the whole id. Names from before 2026-12-22 have only the end.
 pub fn uid_hex(bytes: &[u8; 12]) -> String {
     bytes.iter().rev().map(|b| format!("{:02X}", b)).collect()
 }
@@ -282,21 +283,18 @@ pub const IMAGE_PREFIX: &str = "descent-image-";
 pub const OLDER_IMAGE_PREFIX: &str = "descent-ground-fsw-";
 const LEGACY_IMAGE_PREFIX: &str = "descent-fsw-";
 
-pub fn uid_tail(uid: &str) -> &str {
-    &uid[uid.len().saturating_sub(UID_TAIL)..]
-}
-
-// 1432-board9-20393256.bin, board in the name so it survives being copied elsewhere
+// 1432-board9-0038002A5553500920393256.bin, board in the name so it survives being copied elsewhere
 pub fn image_name(uid: &str, board: &str, at: SystemTime) -> String {
     format!("{}-{}.bin", crate::layout::hhmm(at), image_rest(uid, board))
 }
 
-// What follows the time: board9-20393256
+// What follows the time: board9-0038002A5553500920393256
 pub fn image_rest(uid: &str, board: &str) -> String {
-    format!("{}-{}", crate::layout::board_word(board), uid_tail(uid))
+    format!("{}-{}", crate::layout::board_word(board), uid)
 }
 
-// Also reads the older descent-image-20393256-... and descent-fsw-20393256-... names
+// The whole id, or its last 8 digits off an older name: 1432-board9-20393256.bin,
+// descent-image-20393256-... and descent-fsw-20393256-...
 pub fn uid_in_name(name: &str) -> Option<String> {
     let file = name.rsplit('/').next().unwrap_or("");
     if let Some(uid) = crate::layout::uid_in_image(file) {
@@ -731,7 +729,7 @@ mod tests {
         let at_uid_base: [u8; 12] = [0x2A, 0x00, 0x38, 0x00, 0x09, 0x50, 0x53, 0x55, 0x56, 0x32, 0x39, 0x20];
         let uid = uid_hex(&at_uid_base);
         assert_eq!(uid, "20393256555350090038002A");
-        assert_eq!(uid_tail(&uid), "0038002A", "the die's own coordinates, not the lot the whole reel shares");
+        assert!(uid.ends_with("0038002A"), "the die's own coordinates, not the lot the whole reel shares");
 
         assert_eq!(a_uid("0038002A5553500920393256").as_deref(), Some("0038002A5553500920393256"));
         assert_eq!(a_uid("0038002a5553500920393256").as_deref(), Some("0038002A5553500920393256"));
@@ -745,13 +743,13 @@ mod tests {
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
         let uid = "0038002A5553500920393256";
         let hm = crate::layout::hhmm(at);
-        assert_eq!(image_name(uid, "Flight spare 2", at), format!("{}-Flight-spare-2-20393256.bin", hm));
-        assert_eq!(image_name(uid, "9", at), format!("{}-board9-20393256.bin", hm));
-        assert_eq!(image_name(uid, "", at), format!("{}-board-20393256.bin", hm));
-        assert_eq!(uid_in_name(&format!("2026-10-18/pulls/1432-board9/{}", image_name(uid, "9", at))).as_deref(), Some("20393256"));
+        assert_eq!(image_name(uid, "Flight spare 2", at), format!("{}-Flight-spare-2-0038002A5553500920393256.bin", hm));
+        assert_eq!(image_name(uid, "9", at), format!("{}-board9-0038002A5553500920393256.bin", hm));
+        assert_eq!(image_name(uid, "", at), format!("{}-board-0038002A5553500920393256.bin", hm));
+        assert_eq!(uid_in_name(&format!("2026-10-18/pulls/1432-board9/{}", image_name(uid, "9", at))).as_deref(), Some(uid));
 
-        assert_eq!(uid_in_name(&image_name(uid, "Flight spare 2", at)).as_deref(), Some("20393256"));
-        assert_eq!(uid_in_name(&image_name(uid, "", at)).as_deref(), Some("20393256"));
+        assert_eq!(uid_in_name(&image_name(uid, "Flight spare 2", at)).as_deref(), Some(uid));
+        assert_eq!(uid_in_name(&image_name(uid, "", at)).as_deref(), Some(uid));
         // As /api/logs lists one that a pull saved, and whatever case a file system kept.
         assert_eq!(
             uid_in_name("descent-pull-2026-09-21T14-13-20-left/descent-image-20393256-left-2026-09-21T14-13-20.bin").as_deref(),

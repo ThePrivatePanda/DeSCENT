@@ -213,6 +213,17 @@ impl Registry {
         }
     }
 
+    // Two ids off image names, either of them perhaps only the end of one. An end that two
+    // boards here share names neither
+    pub fn same_board(&self, a: &str, b: &str) -> bool {
+        let end = if a.len() < b.len() { a } else { b };
+        a.ends_with(end) && b.ends_with(end) && (a_uid(end).is_some() || !self.shared_end(end))
+    }
+
+    pub fn shared_end(&self, end: &str) -> bool {
+        self.chips.iter().filter(|c| c.uid.ends_with(end)).count() > 1
+    }
+
     // A board that was just read over the probe, and what was on it, as firmware_words
     // takes it.
     pub fn saw(&mut self, uid: &str, firmware: &'static str, now_s: u64) -> Result<(), String> {
