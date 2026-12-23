@@ -25,13 +25,14 @@ import numpy as np
 if sys.platform == 'linux':
     import fcntl
 
-VERSION = '0.3.1'
+VERSION = '0.3.2'
 SFS = (7, 10, 11, 12)
 CHANNEL_HZ = 915_000_000
 TUNE_HZ = CHANNEL_HZ + 250_000
 RATE = 1_000_000
 DECIM = 4
 CHUNK = 1 << 18                       # bytes of u8 IQ, 131 ms
+STALLED_S = 30                        # a queue full this long: its decoder has stopped taking samples
 ID_FILE = os.path.expanduser('~/.config/descent/sdr_rx_id')
 
 
@@ -142,10 +143,14 @@ def read_dongle(gain, raw_q, counts):
     raw_q.put(None)
 
 
-# A second of samples in the pipe, where Linux lets a program ask; elsewhere its default.
+# A second of samples in the pipe, where Linux lets a program ask; elsewhere its default, as when
+# this user's programs already hold all the pipe memory Linux allows one user.
 def bigger_pipe(f):
     if sys.platform == 'linux':
-        fcntl.fcntl(f, fcntl.F_SETPIPE_SZ, 1 << 20)
+        try:
+            fcntl.fcntl(f, fcntl.F_SETPIPE_SZ, 1 << 20)
+        except PermissionError:
+            pass
 
 
 def read_file(path, raw_q, counts):
@@ -160,15 +165,28 @@ def read_file(path, raw_q, counts):
     raw_q.put(None)
 
 
+# One writer each, so a decoder that falls behind loses its own samples and holds up no other.
+def feed_decoder(sf, proc, chunks, counts):
+    try:
+        while (iq := chunks.get()) is not None:
+            proc.stdin.write(iq)
+        proc.stdin.close()
+    except OSError:
+        counts['gone'] = sf
+        while chunks.get() is not None:
+            pass
+
+
 def read_decoder(sf, proc, events):
     for line in proc.stdout:
         events.put((sf, json.loads(line)))
     events.put((sf, None))
 
 
-def read_decoder_warnings(sf, proc, events):
+def read_decoder_warnings(sf, proc, events, counts):
     for raw in proc.stderr:
-        line = raw.decode(errors='replace')
+        line = raw.decode(errors='replace').rstrip()
+        counts['said'][sf] = line
         for text, code in DECODER_WARNINGS.items():
             if text in line:
                 events.put((sf, {'err': code}))
@@ -209,7 +227,7 @@ def write_lines(events, counts, level, header, live, done):
             os.kill(os.getpid(), signal.SIGTERM)
 
     def heartbeat():
-        ovf = counts['dropped']
+        ovf = counts['dropped'] + counts['behind']
         if live and counts['first'] is not None:
             # rtl_sdr loses samples without saying so; count what the clock says should
             # have come, less half a second of buffering, and never let the count go down
@@ -253,13 +271,15 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     header = (f'#DG,RX,v1,id={receiver_id()},f=915.0,bw=125.0,cr=7,sync=0x12,pre=8,kind=sdr,'
               f'sfs={"+".join(map(str, SFS))},gain={args.gain},fw={VERSION}')
-    counts = {'received': 0, 'dropped': 0, 'late': 0, 'first': None, 'fatal': None, 'children': []}
+    counts = {'received': 0, 'dropped': 0, 'late': 0, 'first': None, 'fatal': None, 'children': [],
+              'behind': 0, 'gone': None, 'said': {}}
     level = {'lock': threading.Lock(), 'clipped': 0, 'bytes': 0, 'floors': []}
     raw_q = queue.Queue(maxsize=64)
     events = queue.Queue()
     done = threading.Event()
     try:
         decoders = []
+        queues = {}
         for sf in SFS:
             proc = subprocess.Popen(
                 [args.decoder, '-s', str(sf), '-o', '2', '-w', '0x12', '--report-bad', '-q', '1',
@@ -267,9 +287,11 @@ def main():
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             counts['children'].append(proc)
             threading.Thread(target=read_decoder, args=(sf, proc, events), daemon=True).start()
-            threading.Thread(target=read_decoder_warnings, args=(sf, proc, events), daemon=True).start()
+            threading.Thread(target=read_decoder_warnings, args=(sf, proc, events, counts), daemon=True).start()
             bigger_pipe(proc.stdin)
-            decoders.append(proc.stdin)
+            queues[sf] = queue.Queue(maxsize=64)
+            threading.Thread(target=feed_decoder, args=(sf, proc, queues[sf], counts), daemon=True).start()
+            decoders.append(proc)
 
         threading.Thread(target=write_lines, args=(events, counts, level, header, not args.cu8, done),
                          daemon=True).start()
@@ -281,15 +303,42 @@ def main():
         source.start()
 
         front = FrontEnd(level)
-        while (raw := raw_q.get()) is not None:
+        full_since = {}
+        while counts['gone'] is None and (raw := raw_q.get()) is not None:
             iq = front.push(raw).tobytes()
-            for f in decoders:
-                f.write(iq)
-        for f in decoders:
-            f.close()
+            for sf, chunks in queues.items():
+                if args.cu8:
+                    chunks.put(iq)
+                    continue
+                try:
+                    chunks.put_nowait(iq)
+                    full_since.pop(sf, None)
+                except queue.Full:
+                    if time.monotonic() - full_since.setdefault(sf, time.monotonic()) >= STALLED_S:
+                        counts['gone'] = sf
+            if full_since:
+                counts['behind'] += len(raw) // 2
+        if counts['gone'] is None:
+            # The decoders finish on the end of their stdin, which one that has hung never reads to.
+            # Not cut short for a recording, whose last seconds they may still be working on
+            patience = None if args.cu8 else 5
+            for chunks in queues.values():
+                try:
+                    chunks.put(None, timeout=patience)
+                except queue.Full:
+                    pass
+            if not done.wait(patience):
+                print('file_lora did not finish after rtl_sdr ended, so it was stopped', file=sys.stderr, flush=True)
+        gone = counts['gone']
+        for proc in decoders:
+            proc.kill()
         done.wait()
-        if not args.cu8:
-            code, why = counts['fatal'] or (1, 'rtl_sdr stopped without saying why')
+        if gone is not None:
+            print(f"file_lora at SF{gone} stopped taking samples: {counts['said'].get(gone, 'it said nothing')}",
+                  file=sys.stderr, flush=True)
+        if gone is not None or not args.cu8:
+            code, why = counts['fatal'] or (1, 'rtl_sdr stopped without saying why' if gone is None else
+                                          'A LoRa decoder (file_lora) stopped or stopped taking samples')
             print(f'#DG,FATAL,{code}', flush=True)
             print(why, file=sys.stderr, flush=True)
             sys.exit(1)
