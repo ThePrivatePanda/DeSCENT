@@ -799,6 +799,10 @@ impl Hub {
         self.flashing.contains(port)
     }
 
+    pub fn flashing(&self) -> Option<&String> {
+        self.flashing.iter().next()
+    }
+
     // Called every 2 s. Opens anything new, forgets anything unplugged.
     pub fn poll(&mut self) {
         self.poll_found(serialport::available_ports());

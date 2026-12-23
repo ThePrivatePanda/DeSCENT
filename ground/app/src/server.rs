@@ -239,8 +239,16 @@ pub fn running_port(dir: &Path, host: &str, want: Option<u16>) -> Option<(String
 // Ask, then wait for the port to go quiet. "It said yes" is not "it is gone", and a
 // script that starts another copy straight after needs the port free.
 pub fn quit(host: &str, port: u16) -> Result<(), String> {
-    let answer = ask(host, port, "POST /api/quit HTTP/1.0\r\nContent-Length: 0\r\n\r\n")
-        .ok_or_else(|| format!("port {} stopped answering before it replied", port))?;
+    let mut answer = String::new();
+    // Refused for as long as a job runs. An open page looks at the probe every 2 s, which is over in a moment
+    for _ in 0..10 {
+        answer = ask(host, port, "POST /api/quit HTTP/1.0\r\nContent-Length: 0\r\n\r\n")
+            .ok_or_else(|| format!("port {} stopped answering before it replied", port))?;
+        if !answer.contains("\"ok\":false") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
     if !answer.contains("\"ok\":true") {
         let why = answer.split_once("\"error\":\"").and_then(|(_, rest)| rest.split_once('"')).map(|(why, _)| why);
         return Err(format!("port {} would not stop: {}", port, why.unwrap_or("it did not say why")));
@@ -1180,7 +1188,12 @@ fn handle(mut request: Request, ctx: Arc<Ctx>) {
             return;
         }
         // Leaving in the middle of a write is a board with half an image on it
-        let _held = match ctx.gate.take("while the app stops") {
+        let flashing = ctx.hub.lock().ok().and_then(|h| h.flashing().cloned());
+        let free = match flashing {
+            Some(p) => Err(format!("{} is being flashed or read, so wait for that to finish", p)),
+            None => ctx.gate.take("while the app stops"),
+        };
+        let _held = match free {
             Ok(held) => held,
             Err(e) => {
                 let _ = request.respond(
@@ -2720,13 +2733,17 @@ mod tests {
         let data = scratch("quit");
         let ctx = quiet_ctx(&data);
         let port = serving(ctx.clone());
-        let _held = ctx.gate.take("pulling the log from /dev/ttyACM1").unwrap();
+        let held = ctx.gate.take("pulling the log from /dev/ttyACM1").unwrap();
         let (status, body) = call_text(port, "POST", "/api/quit", "");
         assert_eq!((status, body.as_str()), (409, "{\"ok\":false,\"error\":\"the probe is busy pulling the log from /dev/ttyACM1, so wait for that to finish\"}"));
         assert_eq!(
             quit("127.0.0.1", port).unwrap_err(),
             format!("port {} would not stop: the probe is busy pulling the log from /dev/ttyACM1, so wait for that to finish", port)
         );
+        drop(held);
+        ctx.hub.lock().unwrap().release_for_flash("/dev/ttyDG-none").unwrap();
+        let (status, body) = call_text(port, "POST", "/api/quit", "");
+        assert_eq!((status, body.as_str()), (409, "{\"ok\":false,\"error\":\"/dev/ttyDG-none is being flashed or read, so wait for that to finish\"}"));
         let _ = std::fs::remove_dir_all(&data);
     }
 
