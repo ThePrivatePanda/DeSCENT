@@ -199,7 +199,7 @@ impl Checker {
                 "pre" if *v != "8" => Some(format!("pre=\"{}\" must be 8, the preamble in symbols", v)),
                 "kind" if *v != "sdr" => Some(format!("kind=\"{}\" must be sdr", v)),
                 "fw" if receivers::a_version(v).is_none() => {
-                    Some(format!("fw=\"{}\" must be digits and dots, starting with a digit, 16 characters at most", v))
+                    Some(format!("fw=\"{}\" must be a version, like 1.9.0 or 2.0.0-alpha.1, 16 characters at most", v))
                 }
                 "sfs" => {
                     let sfs: Option<Vec<u8>> = v.split('+').map(|s| count(s).filter(|n| (7..=12).contains(n)).map(|n| n as u8)).collect();
@@ -622,7 +622,7 @@ mod tests {
             "line 2: name= is left out: in a header it makes the app send #SET,name commands to the program",
             "line 2: id \"sdr01\" must be 6 hex characters (0-9, A-F), chosen once and kept",
             "line 2: f=\"868.0\" must be 915.0, the ChipSats' frequency in MHz",
-            "line 2: fw=\"v0.1\" must be digits and dots, starting with a digit, 16 characters at most",
+            "line 2: fw=\"v0.1\" must be a version, like 1.9.0 or 2.0.0-alpha.1, 16 characters at most",
             "line 3: the payload must be uppercase hex, two characters a byte, no spaces",
             "line 4: has no sf=, the spreading factor it came in on",
             "line 5: t_ns= is reserved for a later version; leave it out",
