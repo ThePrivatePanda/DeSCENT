@@ -706,12 +706,18 @@ fn flash(job: &Job, bench: &dyn Bench) {
         Ok(())
     })();
 
-    // only the newest save per board is kept
+    // only the newest save per board is kept. Before the mark below changes: what was saved is what
+    // was on the board before this write
     if let Some(path) = &saved {
         let gone = crate::layout::keep_only_latest(dir, path, &registry.lock().unwrap());
         if !gone.is_empty() {
             step(shared, 99, &format!("removed {} older saved image{} of this board", gone.len(), if gone.len() == 1 { "" } else { "s" }));
         }
+    }
+    match board {
+        Board::New => crate::layout::set_half_written(dir, uid, false),
+        Board::NotBack | Board::Unknown => crate::layout::set_half_written(dir, uid, true),
+        Board::Untouched | Board::Back => {}
     }
     let error = done.err().map(|e| with_saved(e, &saved));
     let note = match &error {
@@ -1142,6 +1148,48 @@ mod tests {
         // A build somebody chose from their own folder is not a save of ours at all.
         assert_eq!(came_off("chipsat.bin", UID, false, false, &chips::Registry::empty()), Ok(None));
         assert_eq!(came_off("", UID, false, false, &chips::Registry::empty()), Ok(None));
+    }
+
+    // The write fails and so does putting the old image back, then the operator tries again with the
+    // box still ticked: what is saved then is whatever the failed write left
+    #[test]
+    fn a_retry_after_a_failed_flash_keeps_the_image_saved_before_it() {
+        let desk = desk();
+        let dir = scratch("retry");
+        let again = |desk: &Desk| {
+            let job = Job {
+                shared: shared(),
+                registry: known(),
+                dir: dir.clone(),
+                probe: None,
+                uid: UID.into(),
+                backup: true,
+                image: NEW.to_vec(),
+                label: "new.bin".into(),
+                note: None,
+                known: only_dump(),
+                build: None,
+            };
+            begin(&job.shared, "flash", UID);
+            flash(&job, desk);
+            let s = job.shared.lock().unwrap().clone();
+            (dir.join(s.saved.unwrap()), s.error)
+        };
+        let failing = Desk { fail_write: Some(0), fail_reset: true, ..desk };
+        let (good, e) = again(&failing);
+        assert!(e.unwrap().contains("NOT be put back"));
+
+        let holding = |bytes: &[u8]| Desk { on_board: Mutex::new(bytes.to_vec()), ..super::tests::desk() };
+        let (part, e) = again(&holding(b"half of something"));
+        assert_eq!(e, None);
+        assert_eq!(std::fs::read(&good).unwrap(), OLD, "the only whole image there is");
+        assert!(part.exists());
+
+        // the board holds a whole image again, so the next save replaces them all
+        let (last, e) = again(&holding(NEW));
+        assert_eq!(e, None);
+        assert!(last.exists() && !good.exists() && !part.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // A build that carries the dump image and nothing else to tell a board by.

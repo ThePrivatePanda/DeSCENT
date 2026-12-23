@@ -686,6 +686,7 @@ fn pull(job: &Job, bench: &dyn Bench, listener: Listener, limits: &Limits) {
 
     let mut saved: Option<PathBuf> = None;
     let mut wrote_dump = false;
+    let mut dump_on = false;     // and the write went through
     let mut reset_at = 0usize;   // how much the port had carried when the board was reset
     let mut stopped = false;     // stopped by the operator once the board was printing
     // nothing counts until the reset says where the printing starts
@@ -761,6 +762,7 @@ Pick the board's console port, or Pull anyway if the software on the board print
         });
         wrote_dump = true;
         bench.write(&image)?;
+        dump_on = true;
         // Before the reset, or its first lines go by at a rate nobody is listening at
         listener.set_baud(*baud)?;
         // Whatever the port carried before the reset is not this printing, even if it
@@ -979,9 +981,12 @@ Pick the board's console port, or Pull anyway if the software on the board print
 
     // Last, and whatever went wrong above: a board left on the dump firmware does not fly.
     let mut board = if wrote_dump { Board::OnDump } else { Board::Untouched };
+    let mut half = wrote_dump && !dump_on;
     if let Some(image) = saved.as_ref().filter(|_| wrote_dump) {
         say(shared, broadcast, 90, "putting the flight software back");
-        match put_back(bench, image) {
+        let back = put_back(bench, image);
+        half = back.is_err();
+        match back {
             Ok(()) => {
                 shared.lock().unwrap().restored = true;
                 board = Board::Back;
@@ -1024,6 +1029,9 @@ Pick the board's console port, or Pull anyway if the software on the board print
                 );
             }
         }
+    }
+    if let Some(uid) = uid.as_ref().filter(|_| half) {
+        crate::layout::set_half_written(dir, uid, true);
     }
     if wipe && board != Board::NotBack {
         if let Some(image) = saved.as_ref() {
@@ -1991,13 +1999,17 @@ found 1 records, 1 good (0 time anchors), 0 bad, from 1 boots, log ends at addre
 
     // A pull that was told which board it is for, and what the list calls that board.
     fn pulled_for(what: &str, uid: &str, name: Option<&str>) -> (Pull, Vec<String>, Vec<String>, PathBuf) {
+        pulled_for_failing(what, uid, name, None)
+    }
+
+    fn pulled_for_failing(what: &str, uid: &str, name: Option<&str>, fail_write: Option<usize>) -> (Pull, Vec<String>, Vec<String>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("dg-pull-{}-{}", what, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (go, wait) = std::sync::mpsc::channel();
         let printed = format!("{}{}", TWO, FOUND_TWO);
         let (listener, _ended) = played(vec![Step::Wait(wait), Step::Bytes(printed.into_bytes())]);
-        let desk = Desk { did: Mutex::new(Vec::new()), named: Mutex::new(Vec::new()), go: Mutex::new(Some(go)), fail_write: None };
+        let desk = Desk { did: Mutex::new(Vec::new()), named: Mutex::new(Vec::new()), go: Mutex::new(Some(go)), fail_write };
         let job = Job {
             shared: shared(),
             broadcast: crate::ws::Broadcast::new(),
@@ -2034,6 +2046,20 @@ found 1 records, 1 good (0 time anchors), 0 bad, from 1 boots, log ends at addre
         assert_eq!(p.saved_fsw, None);
         assert!(!p.restored);
         assert!(p.note.starts_with("failed; what arrived is in "), "{}", p.note);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_board_a_pull_could_not_put_back_keeps_its_older_images_at_the_next_save() {
+        let (p, _, _, dir) = pulled_for_failing("half", ON_THE_PROBE, None, Some(1));
+        assert!(p.error.unwrap().contains("NOT put back"));
+        let images = dir.join("2026-12-22/images");
+        std::fs::create_dir_all(&images).unwrap();
+        let (older, next) = (images.join(format!("0900-board-{}.bin", ON_THE_PROBE)), images.join(format!("0901-board-{}.bin", ON_THE_PROBE)));
+        std::fs::write(&older, FLIGHT).unwrap();
+        std::fs::write(&next, b"half a flight image").unwrap();
+        assert!(crate::layout::keep_only_latest(&dir, &next, &no_chips().lock().unwrap()).is_empty());
+        assert!(older.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

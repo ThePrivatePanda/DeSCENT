@@ -157,11 +157,29 @@ pub fn saved_images(data: &Path) -> Vec<PathBuf> {
     out
 }
 
+// An empty file for a board a failed write was left on. What is saved off it next is not a whole
+// image, so nothing older is deleted for it until the board has been written whole
+fn half_written(data: &Path, uid: &str) -> PathBuf {
+    data.join(format!(".half-written-{}", uid))
+}
+
+pub fn set_half_written(data: &Path, uid: &str, yes: bool) {
+    let mark = half_written(data, uid);
+    let done = if yes { std::fs::write(&mark, "") } else { std::fs::remove_file(&mark) };
+    match done {
+        Err(e) if yes || e.kind() != std::io::ErrorKind::NotFound => println!("{}: {}", mark.display(), e),
+        _ => {}
+    }
+}
+
 // Deletes every other image of the same board as `keep`, returns what went. An older name with
 // only the end of an id stays when two boards in the list end that way
 pub fn keep_only_latest(data: &Path, keep: &Path, chips: &crate::chips::Registry) -> Vec<PathBuf> {
     let Some(file) = keep.file_name().map(|n| n.to_string_lossy().to_string()) else { return Vec::new() };
     let Some(uid) = crate::stm32::uid_in_name(&file) else { return Vec::new() };
+    if half_written(data, &uid).exists() {
+        return Vec::new();
+    }
     let keep = std::fs::canonicalize(keep).unwrap_or_else(|_| keep.to_path_buf());
     let mut gone = Vec::new();
     for path in saved_images(data) {
