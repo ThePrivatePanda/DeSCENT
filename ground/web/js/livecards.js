@@ -322,6 +322,6 @@
 
   return {
     esc, num, ago, clock, mark, stateMark, bitsHtml, unitCardHtml, fleetHtml, issuesText, summaryHtml,
-    detailHtml, receiverState, receiverRowHtml, runsHtml,
+    detailHtml, receiverState, receiverRowHtml, runsHtml, fixAgeWords,
   };
 });

@@ -133,3 +133,9 @@ test('a position from before a restart is kept when the touchdown is in the late
   const html = M.findCardHtml(Object.assign({}, CARD, { td: l.td, spot: l.spot, restart: l.restart }));
   assert.match(html, /with no fix since; the fixes above are from before it/);
 });
+
+test('a held fix off a ground packet says so, with the age the packet gave it', () => {
+  const html = M.findCardHtml(Object.assign({}, CARD, { fixT: 1794159130, held: { lat: LAT + 0.001, lon: LON, age: '2 min to 4 min' } }));
+  assert.match(html, /42\.458705, -76\.384733<\/b> <span class="note">in the last ground packet; the fix was 2 min to 4 min old when sent/);
+  assert.doesNotMatch(html, /GPS flag clear/);
+});

@@ -1017,14 +1017,16 @@
         // the app sends a run's history when asked, once per run; the Map tab draws them all
         client().wantHistory(run.label);
         const { samples, gaps } = runSamples(run);
+        const parked = run.ground ? run.ground.packet : null;
         if (!current) before.push({ samples, firstT: run.firstT / 1000 });
         flights.push({
           key: run.label, name: 'CSID ' + run.label, index, samples, gaps, dim: !current, sel: String(view.sel) === run.label,
           before: current ? before : null, firstT: run.firstT / 1000,
           card: !current ? null : {
             lastT: run.lastT / 1000, silent: f.state(run, t) !== 'OK',
-            battery: run.latest && run.latest.valid.soc ? run.latest.values.battery : null,
-            fixT: run.fixT === null ? null : run.fixT / 1000, held: DG.stream.heldFix(run),
+            battery: parked ? parked.chargePct : run.latest && run.latest.valid.soc ? run.latest.values.battery : null,
+            fixT: run.fixT === null ? null : run.fixT / 1000,
+            held: !parked ? DG.stream.heldFix(run) : parked.lat === null ? null : { lat: parked.lat, lon: parked.lon, age: V.fixAgeWords(parked.fixAgeMin) },
             rx: run.receptions.map((r) => ({ name: rxName(r.rx), rssi: r.rssi, snr: r.snr })),
           },
         });

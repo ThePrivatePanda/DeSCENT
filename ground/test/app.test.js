@@ -288,3 +288,25 @@ test("an SDR's row on Live lists its factors instead of an SF select, its counts
   await p.every(2000);
   assert.match(p.$('receivers').innerHTML, /<span class="mark off">off<\/span>/);
 });
+
+// The Map tab with a flight view that keeps what it is shown, since the map needs WebGL
+async function mapPage(o) {
+  const p = dashboard(o);
+  const shown = [];
+  p.sandbox.DG.FlightView = class { show(flights) { shown.push(flights); } };
+  await p.settle();
+  p.$('tabs').children.find((b) => b.dataset.tab === 'map').handlers.click[0]();
+  return Object.assign(p, { shown });
+}
+
+test('the Find card reads a parked board\'s charge and position off its ground packet', async () => {
+  const p = await mapPage();
+  const packet = { csid: 21, lat: 42.443, lon: -76.501, chargePct: 80.6, tempC: 21.5, fixAgeMin: [2, 4] };
+  const ground = (g) => ({ packet: Object.assign({}, packet, g), firstT: Date.now(), lastT: Date.now(), copies: 1, expected: 8 });
+  p.net.last().open().send(numbered([unit(21, { packets: 0, latest: null, ground: ground() }), unit(9, { ground: ground({ csid: 9, lat: null, lon: null, chargePct: null }) }), unit(12), { kind: 'snapshot-end' }]));
+  p.app.redraw();
+  const card = (key) => p.shown.at(-1).find((f) => f.key === key).card;
+  assert.deepEqual([card('21').battery, card('21').held], [80.6, { lat: 42.443, lon: -76.501, age: '2 min to 4 min' }]);
+  assert.deepEqual([card('9').battery, card('9').held], [null, null], 'not the flight packet\'s from before it parked');
+  assert.equal(card('12').battery, 78);
+});
