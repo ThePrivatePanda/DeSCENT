@@ -642,7 +642,7 @@
       // a program the page turned off (command.rs) is off, not a port that failed
       if (p.status === 'off') return { key: p.key, name, sf, word: 'off', cls: 'off' };
       if (p.status !== 'open') return { key: p.key, name, sf, word: p.status, cls: 'bad' };
-      if (!r) return { key: p.key, name, sf, word: 'nothing heard', cls: 'warn' };
+      if (!r || r.lastT === null) return { key: p.key, name, sf, word: 'nothing heard', cls: 'warn' };
       const quiet = now - r.lastT;
       // an SDR's word is the one its sheet uses (the SDR program, command.rs)
       if (quiet < 7000) return { key: p.key, name, sf, word: p.rxKind === 'sdr' || p.key === 'cmd:sdr' ? 'listening' : 'reading', cls: 'good' };

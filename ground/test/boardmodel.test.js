@@ -566,6 +566,7 @@ test('a ChipSat console is not a receiver for the bar', () => {
     { key: 'rx2', port: '/dev/ttyACM2', status: 'open', rxId: null, name: null, role: 'console' },
     { key: 'rx3', port: '/dev/ttyUSB1', status: 'open', rxId: null, name: null, role: 'unknown' },
   ];
+  assert.strictEqual(B.receiverWords(ports.slice(0, 1), [], new Map([['rx1', { info: {}, lastT: null }]]), 0)[0].word, 'nothing heard');
   assert.deepStrictEqual(B.receiverWords(ports, [], new Map(), 0).map((r) => r.key), ['rx1', 'rx3']);
 });
 

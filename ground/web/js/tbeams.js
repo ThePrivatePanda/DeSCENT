@@ -459,7 +459,7 @@
     const tile = (label, n) => '<div class="stat"><span>' + label + '</span><b>' + count(n) + '</b></div>';
     const beat = state.hb.get(rx.key);
     const beatT = beat ? beat.t : r.lastHbT;
-    const said = 'Last line ' + age(now - r.lastT) + ' ago. ' + (beatT
+    const said = (r.lastT === null ? '' : 'Last line ' + age(now - r.lastT) + ' ago. ') + (beatT
       ? 'Last heartbeat ' + age(now - beatT) + ' ago' + (beat ? ', up ' + upFor(beat.up + (now - beat.t)) : '') + '.'
       : 'No heartbeat yet.');
     const raw = state.lines.get(rx.key);
