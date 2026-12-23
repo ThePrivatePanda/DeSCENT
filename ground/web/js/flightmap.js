@@ -102,7 +102,7 @@
     const at = c.spot || c.held;
     const acts = at ? '<div class="fv-acts"><button data-copy="' + esc(coords(at.lat, at.lon)) + '">Copy coordinates</button>' +
       '<a class="button ghost" href="geo:' + at.lat.toFixed(6) + ',' + at.lon.toFixed(6) + '">Open in a maps app</a>' +
-      (c.spot ? '<button class="ghost" data-station-from="' + esc(c.key) + '" title="Use this board\'s last fix as the station">Station here</button>' : '') + '</div>' : '';
+      (c.spot && c.spot.n ? '<button class="ghost" data-station-from="' + esc(c.key) + '" title="Use this board\'s last fix as the station">Station here</button>' : '') + '</div>' : '';
     return '<div class="fv-card">' + head + '<dl class="fv-kv">' + rows.join('') + '</dl>' + acts + '</div>';
   }
 

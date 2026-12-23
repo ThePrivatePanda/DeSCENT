@@ -174,6 +174,7 @@ test('a parked board\'s held fix is the one to walk to when it is newer than any
   assert.strictEqual(l.spot.lat, LAT + 0.001);
   const html = M.findCardHtml(Object.assign({}, CARD, { spot: l.spot, held }));
   assert.match(html, /the fix it holds, newer than any other heard<\/span>/);
+  assert.doesNotMatch(html, /Station here/, 'that sets the last fresh fix');
   assert.match(html, /data-copy="42\.458705, -76\.384733"/);
   for (const takenT of [1030, null]) {   // from the fall as the others are, or no telling
     assert.strictEqual(M.landing({ samples: falling.samples, firstT: 1000, before: [], card: { held: { ...held, takenT } } }).spot.lat, LAT);
