@@ -132,6 +132,10 @@ def hms(t):
     return datetime.fromtimestamp(t, timezone.utc).strftime('%H:%M:%S')
 
 
+def day(t):
+    return datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%d')
+
+
 def load(pull_dirs):
     """Every boot of over 1000 records that can be put on the UTC clock."""
     boots = []
@@ -337,7 +341,7 @@ def plot_flight(f, drops, path):
         strip.plot([], [], 's', color=c, label=kind)
     strip.legend(loc='upper left', bbox_to_anchor=(1.005, 1.2), fontsize=7, frameon=False, title='firmware phase', title_fontsize=7)
     strip.xaxis.set_major_formatter(mdates.DateFormatter('%H:%M:%S', tz=timezone.utc))
-    strip.set_xlabel('UTC, 2026-12-06')
+    strip.set_xlabel(f'UTC, {day(f["start"])}')
     ax.set_ylabel('altitude, m (barometer: standard atmosphere; GPS: MSL)')
     ax.grid(alpha=0.3)
     ax.legend(loc='upper left', bbox_to_anchor=(1.005, 1), fontsize=7, frameon=False)
@@ -454,7 +458,8 @@ def write_page(b, d, path):
 
 
 def write_summary(path, fl, drops, files):
-    lines = ['# Drone drops, 2026-12-06', '',
+    days = sorted({day(f['start']) for f in fl} | {day(d['release_utc']) for d in drops})
+    lines = [f'# Drone drops, {", ".join(days)}', '',
              '| board | flight | release UTC | release height | fall time | mean speed | terminal speed | spin peak / median | gyro at limit | baro check rms | GPS height |',
              '|---|---|---|---|---|---|---|---|---|---|---|']
     for d in drops:
