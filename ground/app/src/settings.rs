@@ -379,7 +379,7 @@ pub fn park_trouble(ms: i64, wakes: i64) -> Option<String> {
 
 // The ranges usable() takes for the four times, in seconds, 0 being what the firmware was built
 // with. Wide like park_trouble, for the same reason.
-pub fn times_trouble(times: &[i64; TIMES]) -> Option<String> {
+fn times_trouble(times: &[i64; TIMES]) -> Option<String> {
     for (t, s) in times.iter().enumerate() {
         if !(0..=TIME_MAX_S[t] as i64).contains(s) {
             let a = if TIME_WORDS[t].starts_with('a') { "an" } else { "a" };
@@ -387,6 +387,15 @@ pub fn times_trouble(times: &[i64; TIMES]) -> Option<String> {
         }
     }
     None
+}
+
+// times_trouble for times about to be written. The firmware counts no fix before 30 s after
+// landing, and runs a block that has less for the first one as 31.
+pub fn new_times_trouble(times: &[i64; TIMES]) -> Option<String> {
+    if (1..=30).contains(&times[1]) {
+        return Some(format!("a {} of {} s, which has to be 0 or 31 to {}", TIME_WORDS[1], times[1], TIME_MAX_S[1]));
+    }
+    times_trouble(times)
 }
 
 // Layout 4.
@@ -558,7 +567,7 @@ pub fn patch(image: &[u8], at: usize, asked: &Asked) -> Result<Vec<u8>, String> 
     if let Some(t) = park_trouble(asked.park_ms as i64, asked.park_wakes as i64) {
         return Err(format!("not written: {}", t));
     }
-    if let Some(t) = times_trouble(&asked.times.map(i64::from)) {
+    if let Some(t) = new_times_trouble(&asked.times.map(i64::from)) {
         return Err(format!("not written: {}", t));
     }
     let mut out = image.to_vec();
@@ -1257,6 +1266,27 @@ mod tests {
         let Found::Block(s) = find(&image(&[(1001, block(3, 7, 2, 9, -4, 2, 1000))])).unwrap() else { panic!() };
         assert_eq!(s.times, None);
         assert!(Found::Block(s).json().contains("\"airMinS\":null,\"fixFirstS\":null,\"fixMoreS\":null,\"parkFixS\":null,"));
+    }
+
+    // The firmware counts no fix before 30 s after landing, and runs a block with less as 31
+    #[test]
+    fn a_first_fix_time_no_fix_can_meet_is_not_written() {
+        let before = image(&[(1001, block4(9, 2, 7, 14, 1, &transmit(1000), &log()))]);
+        let (at, _) = writable(&before).unwrap();
+        for s in [1, 30] {
+            let e = patch(&before, at, &Asked { times: [0, s, 0, 0], ..asked() }).unwrap_err();
+            assert_eq!(e, format!("not written: a time for a first fix of {} s, which has to be 0 or 31 to 3600", s));
+        }
+        assert!(patch(&before, at, &Asked { times: [0, 31, 0, 0], ..asked() }).is_ok());
+    }
+
+    #[test]
+    fn a_board_that_has_a_first_fix_time_under_31_s_is_still_read() {
+        for s in [1, 30] {
+            let b = timed(block4(9, 2, 7, 14, 1, &transmit(1000), &log()), [0, s, 0, 0]);
+            let Found::Block(got) = find(&image(&[(1001, b)])).unwrap() else { panic!() };
+            assert_eq!(got.times, Some([0, s, 0, 0]));
+        }
     }
 
     #[test]

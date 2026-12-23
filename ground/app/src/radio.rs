@@ -239,7 +239,7 @@ impl Radio {
         if let Some(t) = crate::settings::park_trouble(r.park_ms, r.park_wakes) {
             return Err(t);
         }
-        if let Some(t) = crate::settings::times_trouble(&r.times) {
+        if let Some(t) = crate::settings::new_times_trouble(&r.times) {
             return Err(t);
         }
         Ok(Asked {
@@ -467,13 +467,14 @@ mod tests {
     #[test]
     fn the_four_times_are_0_or_inside_the_firmwares_ranges() {
         let t = table();
-        for times in [[0, 0, 0, 0], [60, 240, 420, 90], [3600, 3600, 3600, 1800], [1, 1, 1, 1]] {
+        for times in [[0, 0, 0, 0], [60, 240, 420, 90], [3600, 3600, 3600, 1800], [1, 31, 1, 1]] {
             let a = t.check(&Request { times, ..asking(12, 9, 14, 1000) }, "le").unwrap();
             assert_eq!(a.times.map(i64::from), times);
         }
         for (times, says) in [
             ([3601, 0, 0, 0], "air minimum of 3601 s, which has to be 0 to 3600"),
             ([0, 3601, 0, 0], "time for a first fix of 3601 s"),
+            ([0, 30, 0, 0], "time for a first fix of 30 s, which has to be 0 or 31 to 3600"),
             ([0, 0, 3601, 0], "time for more fixes of 3601 s"),
             ([0, 0, 0, 1801], "parked GPS search of 1801 s, which has to be 0 to 1800"),
             ([-1, 0, 0, 0], "air minimum of -1 s"),
