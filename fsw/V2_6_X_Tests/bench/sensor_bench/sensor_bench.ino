@@ -1369,6 +1369,7 @@ void setup()
   pinMode(kLedPin, OUTPUT);   // after the bus, Wire would take PA9 otherwise
   digitalWrite(kLedPin, LOW);
   scanI2c();
+  gps.powerOn();
   gpsPort.begin(kGpsBaud);   // before the IMU, as in flight
 
   // The order FlightController::beginSensors starts them in, the flash log left out

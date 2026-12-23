@@ -27,6 +27,7 @@ void setup()
   LOG_I(Boot, "start") { line.field("test", "gpsstream"); }
 
   chipSystem.onWait(serviceGps);
+  gps.powerOn();
   gpsPort.begin(ChipSatConstants::kGpsBaud);
   gps.begin();
 }
