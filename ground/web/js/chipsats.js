@@ -722,7 +722,7 @@ async function buildAndFlash() {
       : 'Heard by ' + (sdrHears ? 'the built-in SDR and ' : '') + 'the lab lead\'s decoder' + (Number(d.csid) % 2 ? ', told to allow hop ID 299 for an odd board id.' : '.') + (sdrHears ? '' : sdrDeaf);
     return head +
       field('Preset', wrapChanged(seg('preset', 'LR-FHSS preset', Object.entries(B.PRESETS).map(([v, x]) => [v, x.label]), d.preset), differs.preset),
-        (p.airMs / 1000).toFixed(2) + ' s on air per packet, coding rate ' + p.cr + '. ' + heard, both ? onBoard(B.presetWords(both.preset), differs.preset) : '') +
+        p.sends + ' ' + (p.airMs / 1000).toFixed(2) + ' s on air per packet. ' + heard, both ? onBoard(B.presetWords(both.preset), differs.preset) : '') +
       field('Boards per period', wrapChanged(box('slotn', d.slotn, String(B.SLOT_BOARDS)), differs.slotn),
         'Slots in a period, 1 to 255. A board\'s slot is its id modulo this.', both ? onBoard(String(both.slotBoards || B.SLOT_BOARDS), differs.slotn) : '') +
       field('Period, s', wrapChanged(box('slott', d.slott, String(B.SLOT_MS / 1000)), differs.slott),

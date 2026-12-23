@@ -33,7 +33,7 @@
 //   144..152 four times in seconds, 0 the compiled default for each: the air minimum, no landing
 //           sooner than this after going up (180 s), landed the time for a first good fix (300 s)
 //           and from it for the rest (300 s), each up to 3600; a parked GPS search (120 s), up to 1800
-//   152     LR-FHSS preset, 1 the lab lead's, 2 ours, 0 the image's compiled default (the lead's)
+//   152     LR-FHSS preset, 1 Preset A, the lab lead's, 2 Preset B, 0 the image's compiled default (A)
 //   153     boards per period, 0 the default (100)
 //   154..156 period in ms, 0 the default (8000). Only an LR-FHSS image reads these four bytes;
 //           a LoRa image ignores them and is always given zeros
@@ -87,9 +87,9 @@ const TIME_MAX_S: [u16; TIMES] = [3600, 3600, 3600, 1800];
 // The LR-FHSS presets from 1 up: what the page calls each, and its 55-byte packet's time on air in
 // ms, rounded down as the firmware does (1065 and 1786 bits at 488.28 bit/s), and how far from the carrier it can send in Hz.
 // In steps of 488.28 Hz the outermost of 185 positions 8 apart is 736 out and of 60 positions 52
-// apart 1534, plus the device offset (Ours, up to 26), the half step a header is shifted, and one
+// apart 1534, plus the device offset (Preset B, up to 26), the half step a header is shifted, and one
 // for the hop's own width
-pub const PRESETS: [(&str, i64, u32); 2] = [("Lead's settings", 2181, 360_108), ("Ours", 3657, 762_452)];
+pub const PRESETS: [(&str, i64, u32); 2] = [("Preset A", 2181, 360_108), ("Preset B", 3657, 762_452)];
 // kSlotMarginMs in the firmware's config.h, which refuses a period without it
 const SLOT_MARGIN_MS: i64 = 100;
 // Layouts 2 and 3 had four transmit slots; layout 3's log gaps sat after them.
@@ -128,7 +128,7 @@ pub struct Fhss {
 }
 
 impl Fhss {
-    // "LR-FHSS, Ours, 40 boards per 12 s"
+    // "LR-FHSS, Preset B, 40 boards per 12 s"
     fn words(&self) -> String {
         format!(
             "LR-FHSS, {}, {} boards per {} s",
@@ -1396,7 +1396,7 @@ mod tests {
             (0, 0, 0, "LR-FHSS preset 0, which has to be 1 or 2"),
             (3, 0, 0, "LR-FHSS preset 3"),
             (1, 0, 2280, "a period of 2280 ms, which has to be 0 or 2281 to 65535"),
-            (2, 0, 3756, "a packet on Ours is 3657 ms on air"),
+            (2, 0, 3756, "a packet on Preset B is 3657 ms on air"),
         ] {
             let e = patch(&before, at, &Asked { fhss: Some(Fhss { preset, boards, period_ms }), ..asked() }).unwrap_err();
             assert!(e.starts_with("not written: ") && e.contains(says), "{}", e);

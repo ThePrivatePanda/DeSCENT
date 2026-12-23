@@ -230,8 +230,10 @@
   // The LR-FHSS presets by their byte in the block: a 55-byte packet's time on air, rounded down as
   // the app has it (settings.rs PRESETS), and the carriers in MHz that keep every hop in the US band
   const PRESETS = {
-    1: { label: "Lead's settings", airMs: 2181, cr: '2/3', mhz: [902.4, 927.6] },
-    2: { label: 'Ours', airMs: 3657, cr: '1/3', mhz: [902.8, 927.2] },
+    1: { label: 'Preset A', airMs: 2181, mhz: [902.4, 927.6],
+      sends: 'Coding rate 2/3, 3 headers, 3.9 kHz grid with 185 positions over 723 kHz, hop ID 256 for an even board id and 299 for an odd one, no device offset.' },
+    2: { label: 'Preset B', airMs: 3657, mhz: [902.8, 927.2],
+      sends: 'Coding rate 1/3, 3 headers, 25.4 kHz grid with 60 positions over 1523 kHz, a new hop ID every packet, 0 to 383, from the board id and the packet counter, and a device offset from the board id, up to 12.7 kHz either way.' },
   };
   // what the firmware wants in a period beside the packet
   const SLOT_MARGIN_MS = 100;

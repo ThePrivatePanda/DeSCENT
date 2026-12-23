@@ -2187,7 +2187,7 @@ mod tests {
             assert!(e.contains("parked GPS search of 1801 s"), "{}", e);
             let fhss = crate::radio::Request { fhss: Some([2, 40, 12_000]), ..wanted.clone() };
             let words = set_for(image.bytes, image.module, &radio, &fhss).unwrap().1;
-            assert!(words.starts_with(&format!("set for board 9, LR-FHSS, Ours, 40 boards per 12 s at {} dBm; ", power)), "{}", words);
+            assert!(words.starts_with(&format!("set for board 9, LR-FHSS, Preset B, 40 boards per 12 s at {} dBm; ", power)), "{}", words);
             let mut nonstop = wanted.clone();
             nonstop.rates[1].fixed_ms = 0;
             let words = set_for(image.bytes, image.module, &radio, &nonstop).unwrap().1;

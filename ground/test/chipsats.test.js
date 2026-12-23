@@ -1504,10 +1504,10 @@ test('LR-FHSS takes a preset and slots in place of the spreading factor, and goe
   await pickset(p, 'downlink', 'lrfhss');
   assert.doesNotMatch(p.sheet(), /data-build="sf"/);
   assert.match(p.words(), /T-Beams can't receive LR-FHSS\./);
-  assert.match(p.words(), /2\.18 s on air per packet, coding rate 2\/3\. Heard by the built-in SDR and the lab lead's decoder, told to allow hop ID 299 for an odd board id\./);
-  assert.match(p.words(), /1 change from the board Downlink SF7 → LR-FHSS, Lead's settings, 100 boards per 8 s/);
+  assert.match(p.words(), /Coding rate 2\/3, 3 headers, 3\.9 kHz grid .* no device offset\. 2\.18 s on air per packet\. Heard by the built-in SDR and the lab lead's decoder, told to allow hop ID 299 for an odd board id\./);
+  assert.match(p.words(), /1 change from the board Downlink SF7 → LR-FHSS, Preset A, 100 boards per 8 s/);
   await pickset(p, 'preset', '2');
-  assert.match(p.words(), /3\.66 s on air per packet, coding rate 1\/3\. Heard by the built-in SDR only\. Never tried over the air\./);
+  assert.match(p.words(), /Coding rate 1\/3, 3 headers, 25\.4 kHz grid .* up to 12\.7 kHz either way\. 3\.66 s on air per packet\. Heard by the built-in SDR only\. Never tried over the air\./);
   await p.fire('screen-chipsats', 'input', { 'data-build': 'slott' }, { tagName: 'INPUT', value: '3' });
   assert.match(p.sheet(), /data-buildembed="1"[^>]*disabled/);
   await p.fire('screen-chipsats', 'input', { 'data-build': 'slott' }, { tagName: 'INPUT', value: '12' });
@@ -1527,14 +1527,14 @@ test('a board on LR-FHSS shows its preset and slots, no factor to go back to, an
   const p = await chipsats({ read: readOf(UID9, { kind: 'flight', module: 'le', downlink: 'lrfhss', id: 'aa' }, set), chips: [FLIGHT9], health: FHSS_APP, storage, ports: [TBEAM('rx1', 'A4C1F3')] });
   p.live.receivers.set('rx1', { id: 'A4C1F3', info: { f: '915.0', sf: '7' } });
   await p.every(1000);
-  assert.match(p.words(), /On the board: Ours/);
+  assert.match(p.words(), /On the board: Preset B/);
   assert.match(p.words(), /On the board: 12 s/);
   assert.match(p.words(), /LR-FHSS flight software/);
   assert.match(p.words(), /every slot/);
   assert.doesNotMatch(p.words(), /SF7|hears nothing from it|back to back/);
   await pickset(p, 'downlink', 'lora');
   assert.match(p.words(), /Fill in the spreading factor first\./);
-  assert.match(p.words(), /Downlink LR-FHSS, Ours, 100 boards per 12 s → SF—/);
+  assert.match(p.words(), /Downlink LR-FHSS, Preset B, 100 boards per 12 s → SF—/);
 });
 
 test('an LR-FHSS carrier keeps every hop in the band, and the built-in SDR is not said to hear one it is not tuned for', async () => {
@@ -1597,7 +1597,7 @@ test('off the probe, the T-Beam warning goes by the downlink last read off the b
 test('a preset this app does not know is shown by its number and replaced', async () => {
   const p = await chipsats({ read: readOf(UID9, FLIGHT.firmware, block({ downlink: 'lrfhss', preset: 3, slotBoards: 0, slotMs: 0 })), chips: [FLIGHT9], health: FHSS_APP });
   assert.match(p.words(), /On the board: preset 3 changed/);
-  assert.match(p.words(), /Downlink LR-FHSS, preset 3, 100 boards per 8 s → LR-FHSS, Lead's settings/);
+  assert.match(p.words(), /Downlink LR-FHSS, preset 3, 100 boards per 8 s → LR-FHSS, Preset A/);
 });
 
 test('with no LR-FHSS image the choice is off and says why, on a board already sending it too', async () => {
