@@ -279,6 +279,11 @@ test("an SDR's row on Live lists its factors instead of an SF select, its counts
   assert.doesNotMatch(row, /started by/);
   assert.doesNotMatch(row, /<select|data-close/);
 
+  const fields = Object.assign({}, prog.header.fields, { mods: 'lora+lrfhss' });
+  programs.programs = [Object.assign({}, prog, { header: Object.assign({}, prog.header, { fields }) })];
+  await p.every(2000);
+  assert.match(text(p.$('receivers').innerHTML), /SDR EEF522 3 pkts live SF10–12 · LR-FHSS SDR, listens on SF10, SF11, SF12 and LR-FHSS/);
+
   programs.programs = [Object.assign({}, prog, { state: 'stopped', fatal: '2', lastWords: 'No RTL-SDR plugged in', nextAt: Date.now() + 30500 })];
   await p.every(2000);
   row = text(p.$('receivers').innerHTML);

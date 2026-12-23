@@ -656,11 +656,11 @@ test('a program turned off is off in the bar, not a port that failed', () => {
 test('LR-FHSS is refused with no preset, a number of boards the byte cannot hold, or a period a packet does not fit in', () => {
   const stop = (more) => B.draftStop(Object.assign({}, DRAFT, { csid: '9', sf: '', downlink: 'lrfhss', preset: 1 }, more));
   assert.equal(stop({}), '', 'no spreading factor needed, and blank slots are the defaults');
-  assert.equal(stop({ slotn: '255', slott: '2.182' }), '');
+  assert.equal(stop({ slotn: '255', slott: '2.282' }), '');
   assert.match(stop({ preset: '' }), /Pick an LR-FHSS preset first/);
   for (const n of ['256', '-1', '1.5', '4x']) assert.match(stop({ slotn: n }), /boards per period have to be 1 to 255/, n);
-  assert.match(stop({ slott: '2.1' }), /2\.182 to 65\.535 s, or 0 for the firmware's 8 s: a packet is 2\.182 s on air/);
-  assert.match(stop({ preset: 2, slott: '3' }), /a packet is 3\.658 s on air/);
+  assert.match(stop({ slott: '2.2' }), /2\.282 to 65\.535 s, or 0 for the firmware's 8 s: a packet is 2\.182 s on air/);
+  assert.match(stop({ preset: 2, slott: '3.7' }), /a packet is 3\.658 s on air/);
   assert.match(stop({ slott: '66' }), /The period/);
   assert.match(B.draftStop(Object.assign({}, DRAFT, { csid: '9', sf: '', downlink: 'lora' })), /the spreading factor/);
 });
@@ -672,6 +672,7 @@ test('LR-FHSS is offered only with an image for the module, or a tree that knows
   assert.equal(B.fhssMissing(app(lora, fhss), null, 'le'), '');
   assert.match(B.fhssMissing(app(lora, fhss), null, 'hp'), /for the HP module/);
   assert.match(B.fhssMissing({ fswTree: true, flightImages: [fhss] }, { lrfhss: false }, 'le'), /tree here is from before LR-FHSS/);
+  assert.match(B.fhssMissing({ fswTree: true }, null, 'le'), /has not said yet/);
   assert.equal(B.fhssMissing({ fswTree: true }, { lrfhss: true }, 'le'), '');
   assert.match(B.flashWay(app(fhss), 'le').stop, /no flight image for the LE module/, 'an LR-FHSS image is not a LoRa one');
 });

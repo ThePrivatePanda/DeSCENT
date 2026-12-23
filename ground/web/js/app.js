@@ -926,8 +926,11 @@
         const shown = prog.state === 'running' ? V.receiverState(r, { status: 'open' }, t) : said.cls === 'bad' ? { cls: 'bad', word: 'stopped' } : said;
         const sfs = B.headerSfs(prog);
         const detail = ['SDR' + (sfs.length ? ', listens on ' + B.sfList(sfs, B.hearsFhss(prog)) : ''), ...B.sfLines(prog.stats), said.why].filter(Boolean).join('\n');
+        // with LR-FHSS the list is too long to share the rail's line with the name
+        const fhss = B.hearsFhss(prog);
         return V.receiverRowHtml({ key: k, name: rxName(k), id: r && r.id, index: m.index, detail, sel: view.rxSel === k,
-          meta: [sfs.length ? B.sfSpan(sfs, B.hearsFhss(prog)) : '', V.num(r ? r.unique : 0, 0) + ' pkts'].filter(Boolean).join(' · '), word: shown.word, cls: shown.cls });
+          extra: fhss ? '<div class="rx-more"><span class="rx-meta">' + esc(B.sfSpan(sfs, true)) + '</span></div>' : '',
+          meta: [sfs.length && !fhss ? B.sfSpan(sfs) : '', V.num(r ? r.unique : 0, 0) + ' pkts'].filter(Boolean).join(' · '), word: shown.word, cls: shown.cls });
       }
       const kind = program ? 'SDR' : source === 'csv' ? 'CSV firmware' : source === 'raw' ? 'raw firmware' : '';
       const detail = [kind, r ? V.num(r.unique) + ' new, ' + V.num(r.packets - r.unique - r.badCrc) + ' duplicate' : '',

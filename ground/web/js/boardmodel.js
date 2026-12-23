@@ -233,6 +233,9 @@
     1: { label: "Lead's settings", airMs: 2182, cr: '2/3', spread: '0.37' },
     2: { label: 'Ours', airMs: 3658, cr: '1/3', spread: '0.78' },
   };
+  // what the firmware wants in a period beside the packet
+  const SLOT_MARGIN_MS = 100;
+  const leastPeriod = (p) => (p.airMs + SLOT_MARGIN_MS) / 1000;
   // What 0 means for the other two, and in the preset: the image's compiled defaults
   const SLOT_BOARDS = 100;
   const SLOT_MS = 8000;
@@ -241,7 +244,8 @@
   // Why LR-FHSS cannot be written from here, '' when it can. fsw is /api/fsw
   function fhssMissing(health, fsw, module) {
     if (!health || health.fswTree !== false) {
-      return fsw && fsw.lrfhss ? '' : 'The flight software tree here is from before LR-FHSS.';
+      if (!fsw) return 'The app has not said yet whether its flight software tree has LR-FHSS.';
+      return fsw.lrfhss ? '' : 'The flight software tree here is from before LR-FHSS.';
     }
     const images = (health.flightImages || []).filter(isFhss);
     if (!images.length) return 'This build of the app carries no LR-FHSS image.';
@@ -259,8 +263,8 @@
     if (!p) return 'Pick an LR-FHSS preset first.';
     const { boards, ms } = draftSlots(d);
     if (!Number.isInteger(boards) || boards < 0 || boards > 255) return 'The boards per period have to be 1 to 255, a whole number, or 0 for the firmware\'s ' + SLOT_BOARDS + '.';
-    if (Number.isNaN(ms) || (ms !== 0 && (ms < p.airMs || ms > 65535))) {
-      return 'The period has to be ' + p.airMs / 1000 + ' to 65.535 s, or 0 for the firmware\'s ' + SLOT_MS / 1000 + ' s: a packet is ' + p.airMs / 1000 + ' s on air.';
+    if (Number.isNaN(ms) || (ms !== 0 && (ms < p.airMs + SLOT_MARGIN_MS || ms > 65535))) {
+      return 'The period has to be ' + leastPeriod(p) + ' to 65.535 s, or 0 for the firmware\'s ' + SLOT_MS / 1000 + ' s: a packet is ' + p.airMs / 1000 + ' s on air and needs 0.1 s to spare.';
     }
     return '';
   }
@@ -817,7 +821,7 @@
 
   return {
     MODULE, uidWords, sameBoard, chipName, firmwareWords, stillOnProbe, probesChanged, probeToRead, probeToAutoRead, swapSeen, readButton, readToast, dropChoice, chipList, stepList, powerOptions, sfOptions, dbmWords,
-    flashWay, PRESETS, SLOT_BOARDS, SLOT_MS, isFhss, fhssMissing, draftSlots, boardDownlink, draftDownlink, sendZero, settingsTable, buildDiffers, phaseChanges, phaseRows, draftRate, draftStop, draftPark, parkChanges, parkWakeWords, parkGpsWords, PARK_DEFAULT_MS, PARK_DEFAULT_WAKES, TIMES, draftTimes, timeWords, sameRate, INERT_PERCENT, bandLabel, rateWords, logWords, logZero, LAYOUT, PHASES, GROUND, BANDS, FIXED, listeningOn, receiverName, namedBy, isNewer, receiverFirmware, receiverWords, isOtherBoardRefusal, headerSf,
+    flashWay, PRESETS, SLOT_BOARDS, SLOT_MS, leastPeriod, isFhss, fhssMissing, draftSlots, presetWords, boardDownlink, draftDownlink, sendZero, settingsTable, buildDiffers, phaseChanges, phaseRows, draftRate, draftStop, draftPark, parkChanges, parkWakeWords, parkGpsWords, PARK_DEFAULT_MS, PARK_DEFAULT_WAKES, TIMES, draftTimes, timeWords, sameRate, INERT_PERCENT, bandLabel, rateWords, logWords, logZero, LAYOUT, PHASES, GROUND, BANDS, FIXED, listeningOn, receiverName, namedBy, isNewer, receiverFirmware, receiverWords, isOtherBoardRefusal, headerSf,
     isSdr, programState, headerSfs, hearsFhss, sfSpan, sfList, sfWord, gainWords, gainSaid, sfLines, ERR_WORDS, FATAL,
   };
 });

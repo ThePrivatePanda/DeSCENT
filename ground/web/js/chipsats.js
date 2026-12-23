@@ -434,7 +434,7 @@
       // an LR-FHSS board's block holds a factor nobody picked
       sf: was && was.sf != null && !B.isFhss(was) ? Number(was.sf) : '',
       downlink: B.isFhss(was) ? 'lrfhss' : 'lora',
-      preset: B.isFhss(was) ? Number(was.preset) || 1 : '',
+      preset: B.isFhss(was) ? (B.PRESETS[was.preset] ? Number(was.preset) : 1) : '',
       slotn: B.isFhss(was) && was.slotBoards ? String(was.slotBoards) : '',
       slott: B.isFhss(was) && was.slotMs ? seconds(was.slotMs) : '',
       dbm: was && was.dbm != null ? Number(was.dbm) : '',
@@ -710,14 +710,14 @@ async function buildAndFlash() {
     const both = B.isFhss(settings) ? settings : null;
     // his decoder takes only hop ID 256 unless told, and an odd board id sends on 299
     const heard = Number(d.preset) === 2 ? 'Heard by the built-in SDR only. Never tried over the air.'
-      : 'Heard by the built-in SDR and the lab lead\'s decoder' + (Number(d.csid) % 2 ? ', which needs --allowed-hop-ids 299 for an odd board id.' : '.');
+      : 'Heard by the built-in SDR and the lab lead\'s decoder' + (Number(d.csid) % 2 ? ', told to allow hop ID 299 for an odd board id.' : '.');
     return head +
       field('Preset', wrapChanged(seg('preset', 'LR-FHSS preset', Object.entries(B.PRESETS).map(([v, x]) => [v, x.label]), d.preset), differs.preset),
-        (p.airMs / 1000).toFixed(2) + ' s on air per packet, coding rate ' + p.cr + '. ' + heard, both ? onBoard(B.PRESETS[both.preset || 1] ? B.PRESETS[both.preset || 1].label : 'preset ' + both.preset, differs.preset) : '') +
+        (p.airMs / 1000).toFixed(2) + ' s on air per packet, coding rate ' + p.cr + '. ' + heard, both ? onBoard(B.presetWords(both.preset), differs.preset) : '') +
       field('Boards per period', wrapChanged(box('slotn', d.slotn, String(B.SLOT_BOARDS)), differs.slotn),
-        'Slots in a period, 1 to 255. A board sends in slot id mod this.', both ? onBoard(String(both.slotBoards || B.SLOT_BOARDS), differs.slotn) : '') +
+        'Slots in a period, 1 to 255. A board\'s slot is its id modulo this.', both ? onBoard(String(both.slotBoards || B.SLOT_BOARDS), differs.slotn) : '') +
       field('Period, s', wrapChanged(box('slott', d.slott, String(B.SLOT_MS / 1000)), differs.slott),
-        'One packet a period at most, so ' + p.airMs / 1000 + ' s or longer.', both ? onBoard(seconds(both.slotMs || B.SLOT_MS) + ' s', differs.slott) : '');
+        'One packet a period at most. ' + B.leastPeriod(p) + ' s or longer, to fit it.', both ? onBoard(seconds(both.slotMs || B.SLOT_MS) + ' s', differs.slott) : '');
   }
 
   // The parked wake interval and the GPS search, and the four times, under the ground rate. A blank

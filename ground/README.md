@@ -22,8 +22,8 @@ per board, not once per session.
 
 Clip a board to the ST-Link and the ChipSats screen reads it by itself. The sheet has three steps.
 In Identity and radio set the module from the label on the part - Wio-E5 is HP, Wio-E5-LE is LE -
-then the board id, spreading factor and transmit power. In Phases set the gaps for each phase. In
-Write press Build and flash.
+then the board id, downlink (LoRa and its spreading factor, or LR-FHSS) and transmit power. In
+Phases set the gaps for each phase. In Write press Build and flash.
 
 A flight has two phases and the board tells them apart itself from its altitude: the **ground**
 from switch-on, on the bench or mounted on the drone, however it is handled; the **air** once it

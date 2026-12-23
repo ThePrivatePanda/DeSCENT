@@ -87,6 +87,8 @@ const TIME_MAX_S: [u16; TIMES] = [3600, 3600, 3600, 1800];
 // The LR-FHSS presets from 1 up: what the page calls each, and its 55-byte packet's time on air in
 // ms, rounded up (1065 and 1786 bits at 488.28 bit/s)
 pub const PRESETS: [(&str, i64); 2] = [("Lead's settings", 2182), ("Ours", 3658)];
+// kSlotMarginMs in the firmware's config.h, which refuses a period without it
+const SLOT_MARGIN_MS: i64 = 100;
 // Layouts 2 and 3 had four transmit slots; layout 3's log gaps sat after them.
 const OLD_SLOTS: usize = 4;
 const OLD_LOGS_AT: usize = 138;
@@ -444,7 +446,7 @@ pub fn new_times_trouble(times: &[i64; TIMES]) -> Option<String> {
 }
 
 // What a preset, a number of boards and a period in ms have to be to go in a block. A period
-// shorter than one packet has no slot to send it in.
+// too short for one packet would run it into the board's own next slot.
 pub fn fhss_trouble(preset: i64, boards: i64, period_ms: i64) -> Option<String> {
     let Some((name, air_ms)) = usize::try_from(preset).ok().and_then(|p| PRESETS.get(p.wrapping_sub(1))) else {
         return Some(format!("LR-FHSS preset {}, which has to be 1 or 2", preset));
@@ -452,10 +454,11 @@ pub fn fhss_trouble(preset: i64, boards: i64, period_ms: i64) -> Option<String> 
     if !(0..=255).contains(&boards) {
         return Some(format!("{} boards per period, which has to be 1 to 255, or 0 for the default", boards));
     }
-    if period_ms != 0 && !(*air_ms..=65_535).contains(&period_ms) {
+    let least = air_ms + SLOT_MARGIN_MS;
+    if period_ms != 0 && !(least..=65_535).contains(&period_ms) {
         return Some(format!(
-            "a period of {} ms, which has to be 0 or {} to 65535: a packet on {} is {} ms on air",
-            period_ms, air_ms, name, air_ms
+            "a period of {} ms, which has to be 0 or {} to 65535: a packet on {} is {} ms on air and needs {} ms to spare",
+            period_ms, least, name, air_ms, SLOT_MARGIN_MS
         ));
     }
     None
@@ -1365,7 +1368,7 @@ mod tests {
         for fhss in [
             Fhss { preset: 1, boards: 0, period_ms: 0 },
             Fhss { preset: 2, boards: 40, period_ms: 12_000 },
-            Fhss { preset: 1, boards: 255, period_ms: 2182 },
+            Fhss { preset: 1, boards: 255, period_ms: 2282 },
             Fhss { preset: 2, boards: 1, period_ms: u16::MAX },
         ] {
             let after = patch(&before, at, &Asked { fhss: Some(fhss), ..asked() }).unwrap();
@@ -1383,8 +1386,8 @@ mod tests {
         for (preset, boards, period_ms, says) in [
             (0, 0, 0, "LR-FHSS preset 0, which has to be 1 or 2"),
             (3, 0, 0, "LR-FHSS preset 3"),
-            (1, 0, 2181, "a period of 2181 ms, which has to be 0 or 2182 to 65535"),
-            (2, 0, 3657, "a packet on Ours is 3658 ms on air"),
+            (1, 0, 2281, "a period of 2281 ms, which has to be 0 or 2282 to 65535"),
+            (2, 0, 3757, "a packet on Ours is 3658 ms on air"),
         ] {
             let e = patch(&before, at, &Asked { fhss: Some(Fhss { preset, boards, period_ms }), ..asked() }).unwrap_err();
             assert!(e.starts_with("not written: ") && e.contains(says), "{}", e);
