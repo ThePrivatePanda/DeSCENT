@@ -43,7 +43,7 @@ private:
   Seen judgeImu(uint32_t nowMs, bool &partial);
   Seen judgeEnv(uint32_t nowMs) const;
   Seen judgeGauge(uint32_t nowMs) const;
-  Seen judgeGps(uint32_t nowMs) const;
+  Seen judgeGps(uint32_t nowMs);
   void report(Part part, WatchChange change, uint32_t nowMs);
   bool act(Part part, uint32_t nowMs);
   SensorWatch &watch(Part part);

@@ -318,7 +318,8 @@ void FlightController::setBand(Band band, uint8_t why, float volts)
 
 // Awake, every pass. Into the air ends a start's listening, and Critical there puts the GPS in standby
 // (and keeps it there): no transmission and the receiver is the biggest draw left. On the ground, never
-// landed (boot-air, or handled since) and not listening, Low and Critical park with no fix search
+// landed (boot-air, or handled since) and not listening, Low and Critical park with no fix search. The
+// band only rises on the ground, and out of Critical before it parks the receiver is on again for the search
 void FlightController::actOnBand()
 {
   if (phase_.phase() == Phase::Air) {
@@ -335,6 +336,9 @@ void FlightController::actOnBand()
   if (band_ != Band::Nominal && !phase_.landed() && !parkNow_) {
     parkNow_ = true;
     phase_.park();
+  }
+  if (gps_.inStandby() && band_ != Band::Critical && !parkNow_) {
+    gps_.wake();
   }
 }
 

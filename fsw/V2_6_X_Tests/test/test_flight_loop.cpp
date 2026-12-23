@@ -2402,6 +2402,38 @@ static void testLandedLow()
   air = airWas;
 }
 
+// Critical in the air, the receiver in standby, and knocked about as it lands so it stays awake a while.
+// The band lifts then, and the receiver is on again for the fix search. Its first NAV-PVT takes 5 s, with
+// the last one from minutes back, and Health lets it start
+static void testLandedBandLifts(float v, const char *word)
+{
+  ChipSatSettings::Rate &air = transmitRate(ChipSatApp::Phase::Air);
+  const ChipSatSettings::Rate airWas = air;
+  std::unique_ptr<Board> board = flyAndLand(1000, 5000);
+  air.fixedMs = 3000;
+  world.fixAfterWakeMs = 5000;
+  world.voltsFrom = {{100000, 3.35f}};
+  while (board->imu.reportIntervalMs() != ChipSatConfig::kImuGroundIntervalMs) {
+    runUntil(*board, fakeNow + 1);
+  }
+  const uint32_t landed = fakeNow;
+  const bool offAllAir = !world.gpsOn && world.wakes == 0;
+  world.knockEveryMs = 1000;
+  runUntil(*board, landed + 5000);
+  world.knockEveryMs = 0;
+  world.voltsFrom = {{landed + 10000, v}};
+  runUntil(*board, landed + 100000);
+  const uint32_t parkedMs = lineMs(" asleep fixes=", 0);
+  printf("     %s: landed %u ms, the receiver on %u ms, parked %u ms\n", word, static_cast<unsigned int>(landed),
+         static_cast<unsigned int>(world.gpsWakes.empty() ? 0 : world.gpsWakes[0]), static_cast<unsigned int>(parkedMs));
+  char what[128];
+  snprintf(what, sizeof what, "critical through the air, %s once landed: the receiver on again within 2 s", word);
+  check(offAllAir && world.wakes == 1 && world.gpsWakes[0] >= landed + 10000 && world.gpsWakes[0] <= landed + 12000, what);
+  check(countOf(" asleep fixes=3 ") == 1 && countOf("how=port") == 0 && countOf("how=hotstart") == 0,
+        "and parked on its third fix, Health leaving the receiver alone");
+  air = airWas;
+}
+
 // Parked with a GPS search set for every wake. Down to 3.45 V: Low, a wake every 20 min and no search.
 // Up to 3.6 V: Nominal again, a wake every 10 min with its search
 static void testParkedLow()
@@ -2806,6 +2838,8 @@ int main()
   testGroundBandParks(3.45f, ChipSatLog::kBatteryLow);
   testGroundBandParks(3.30f, ChipSatLog::kBatteryCritical);
   testAirBands();
+  testLandedBandLifts(3.47f, "low");
+  testLandedBandLifts(3.60f, "nominal");
   testLandedLow();
   testParkedLow();
   testParkedCritical();
