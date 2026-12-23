@@ -85,3 +85,12 @@ test('an app that refuses a change says why, and the values stay', async () => {
   await assert.rejects(m.set({ lostAfterMs: -1 }), /out of range/);
   assert.strictEqual(m.values.lostAfterMs, S.MODEL_DEFAULTS.lostAfterMs);
 });
+
+test('a graph point limit under the field\'s least is refused, and one saved before is not used', () => {
+  assert.strictEqual(S.change('maxPoints', '0'), null);
+  assert.strictEqual(S.change('maxPoints', '-5'), null);
+  assert.deepStrictEqual(S.change('maxPoints', '100'), { display: { maxPoints: 100 } });
+  const st = storage();
+  st.kept['dg-settings-v1'] = JSON.stringify({ maxPoints: 0, lineWidth: 2 });
+  assert.deepStrictEqual([S.loadSettings(st).maxPoints, S.loadSettings(st).lineWidth], [20000, 2]);
+});

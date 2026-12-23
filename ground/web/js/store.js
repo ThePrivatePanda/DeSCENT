@@ -57,7 +57,7 @@
     let saved = {};
     try { saved = JSON.parse((storage || localStorage).getItem(SETTINGS_KEY) || '{}'); } catch (e) { /* blocked or corrupt */ }
     const out = defaults();
-    for (const k in out) if (typeof saved[k] === typeof out[k]) out[k] = saved[k];
+    for (const k in out) if (typeof saved[k] === typeof out[k] && !(saved[k] < field(k).min)) out[k] = saved[k];
     return out;
   }
 
@@ -74,7 +74,7 @@
   }
 
   // What changing a field's input to raw asks for: {display: {...}} or {model: {...}}, or
-  // null when it is not a number where one is wanted.
+  // null when it is not a number where one is wanted, or is under a display field's min.
   function change(key, raw) {
     const f = field(key);
     if (!f) return null;
@@ -84,7 +84,7 @@
       return { model: { [f.model]: v * f.scale } };
     }
     let v = raw;
-    if (typeof UI_DEFAULTS[key] === 'number') { v = Number(raw); if (raw === '' || !Number.isFinite(v)) return null; }
+    if (typeof UI_DEFAULTS[key] === 'number') { v = Number(raw); if (raw === '' || !Number.isFinite(v) || v < f.min) return null; }
     if (typeof UI_DEFAULTS[key] === 'boolean') v = !!raw;
     return { display: { [key]: v } };
   }
