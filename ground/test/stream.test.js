@@ -134,6 +134,22 @@ test('receivers: counts as sent, last heard from their lines, and what their lin
   assert.strictEqual(f.receivers.get('rx2').unique, 3, 'counted from the Clear');
 });
 
+test('the counts from a Clear follow the T-Beam to another USB path', () => {
+  const { net, f } = client();
+  const ws = net.last().open().send(numbered([
+    { kind: 'receiver', id: 'rx1', packets: 500, dups: 0, badCrc: 0 },
+    { kind: 'receiver', id: 'rx2', rxId: 'BBBBBB', packets: 40, dups: 0, badCrc: 0 }, { kind: 'snapshot-end' }]));
+  f.clearReceivers();
+  ws.send(numbered([
+    { kind: 'receiver', id: 'rx1', rxId: 'AAAAAA', packets: 501, dups: 0, badCrc: 0 },
+    { kind: 'receiver', id: 'rx1', rxId: 'BBBBBB', packets: 45, dups: 0, badCrc: 0 },
+    { kind: 'receiver', id: 'rx2', rxId: 'AAAAAA', packets: 520, dups: 0, badCrc: 0 }], 4));
+  assert.strictEqual(f.receivers.get('rx1').unique, 5);
+  assert.strictEqual(f.receivers.get('rx2').unique, 20, 'cleared before it had sent its id');
+  ws.send({ kind: 'receiver', id: 'rx1', rxId: 'CCCCCC', packets: 30, dups: 0, badCrc: 0, seq: 7 });
+  assert.strictEqual(f.receivers.get('rx1').unique, 30, 'a new T-Beam on a cleared path');
+});
+
 test('a gap in seq is counted and the stream goes on', () => {
   const { net, f, c, seen } = client();
   const ws = net.last().open().send({ kind: 'snapshot-end', seq: 1 });

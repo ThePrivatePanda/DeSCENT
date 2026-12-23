@@ -122,7 +122,7 @@
       this.hidden = new Set();      // csid
       this.gone = new Set();        // run ids joined or deleted here; the app still sends them
       this.overlay = new Map();     // run id -> counts joined into it here
-      this.rxBase = new Map();      // rx -> counts at the last Clear
+      this.rxBase = new Map();      // the T-Beam's id, or its key until it has sent one -> counts at the last Clear
       this.adopts = 0;              // snapshots taken, so a watcher can tell a snapshot's rows from news
       this.clear();
     }
@@ -397,7 +397,11 @@
       const raw = this.rawRx.get(key);
       if (!raw) return;
       const r = Object.assign({}, raw, { info: Object.assign({}, raw.info) });
-      const base = this.rxBase.get(key);
+      if (raw.id && this.rxBase.has(key)) {
+        this.rxBase.set(raw.id, this.rxBase.get(key));
+        this.rxBase.delete(key);
+      }
+      const base = this.rxBase.get(raw.id || key);
       if (base) {
         for (const k of ['packets', 'dups', 'badCrc', 'unique', 'radioErrors']) r[k] = Math.max(0, r[k] - base[k]);
         r.firstT = base.firstT;
@@ -584,7 +588,7 @@
 
     clearReceivers() {
       for (const [key, raw] of this.rawRx) {
-        this.rxBase.set(key, { packets: raw.packets, dups: raw.dups, badCrc: raw.badCrc, unique: raw.unique, radioErrors: raw.radioErrors, firstT: null });
+        this.rxBase.set(raw.id || key, { packets: raw.packets, dups: raw.dups, badCrc: raw.badCrc, unique: raw.unique, radioErrors: raw.radioErrors, firstT: null });
         this.showRx(key);
       }
     }
