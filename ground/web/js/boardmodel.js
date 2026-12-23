@@ -227,11 +227,11 @@
     return Object.assign(carried, { says: none, stop: none });
   }
 
-  // The LR-FHSS presets by their byte in the block: a 55-byte packet's time on air, rounded up as
+  // The LR-FHSS presets by their byte in the block: a 55-byte packet's time on air, rounded down as
   // the app has it (settings.rs PRESETS), and the carriers in MHz that keep every hop in the US band
   const PRESETS = {
-    1: { label: "Lead's settings", airMs: 2182, cr: '2/3', mhz: [902.4, 927.6] },
-    2: { label: 'Ours', airMs: 3658, cr: '1/3', mhz: [902.8, 927.2] },
+    1: { label: "Lead's settings", airMs: 2181, cr: '2/3', mhz: [902.4, 927.6] },
+    2: { label: 'Ours', airMs: 3657, cr: '1/3', mhz: [902.8, 927.2] },
   };
   // what the firmware wants in a period beside the packet
   const SLOT_MARGIN_MS = 100;

@@ -2190,7 +2190,7 @@ mod tests {
             let words = set_for(image.bytes, image.module, &radio, &fhss).unwrap().1;
             assert!(words.starts_with(&format!("set for board 9, LR-FHSS, Ours, 40 boards per 12 s at {} dBm; ", power)), "{}", words);
             let e = set_for(image.bytes, image.module, &radio, &crate::radio::Request { fhss: Some([2, 0, 3000]), ..wanted.clone() }).unwrap_err();
-            assert!(e.contains("3658 ms on air"), "{}", e);
+            assert!(e.contains("3657 ms on air"), "{}", e);
             let mut fast = wanted.clone();
             fast.rates[3].interval_ms[4] = 5;
             let e = set_for(image.bytes, image.module, &radio, &fast).unwrap_err();

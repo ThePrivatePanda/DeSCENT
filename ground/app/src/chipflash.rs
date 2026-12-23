@@ -438,6 +438,17 @@ fn read_json(seen: &Seen, firmware: &Firmware) -> (String, Option<String>) {
     if let (Ok((Found::Block(s), _)), "flight") = (&mut settings, firmware.kind) {
         s.lrfhss = firmware.lrfhss;
     }
+    // Only an LR-FHSS image reads these bytes, so only there do they turn the block down. Preset 0
+    // is its default, the lead's
+    let refused = match &settings {
+        Ok((Found::Block(s), _)) if s.lrfhss => {
+            s.fhss.and_then(|f| settings::fhss_trouble(f.preset.max(1) as i64, f.boards as i64, f.period_ms as i64))
+        }
+        _ => None,
+    };
+    if let Some(t) = refused {
+        settings = Err(format!("the settings block on the board has {}, so the board is running the values it was built with", t));
+    }
     let trouble = match &settings {
         Ok((Found::Layout(v), _)) => Some(format!(
             "the settings block on the board is layout {}, which this build does not know, so it was not read",
@@ -1353,6 +1364,32 @@ mod tests {
         assert!(read(&set, &known).contains("\"downlink\":\"lrfhss\",\"preset\":2,"));
         // A LoRa image ignores the preset
         assert!(read(&set, &with_blocks()).contains("\"downlink\":\"lora\",\"preset\":2,"));
+
+        // What the firmware turns the block down for is said, and the least it takes is not
+        let with = |preset: u8, boards: u8, period: u16| {
+            let mut b = image.to_vec();
+            b[BLOCK_AT + 152..BLOCK_AT + 154].copy_from_slice(&[preset, boards]);
+            b[BLOCK_AT + 154..BLOCK_AT + 156].copy_from_slice(&period.to_le_bytes());
+            let crc = crate::dump::crc16(&b[BLOCK_AT..BLOCK_AT + 158]);
+            b[BLOCK_AT + 158..BLOCK_AT + 160].copy_from_slice(&crc.to_le_bytes());
+            b
+        };
+        let mut fhss = with_blocks();
+        fhss.flight[0].lrfhss = true;
+        for good in [with(0, 0, 0), with(0, 255, 2281), with(1, 1, 2281), with(2, 0, 3757), with(2, 0, u16::MAX)] {
+            assert!(read(&good, &fhss).contains("\"settingsError\":null"), "{}", read(&good, &fhss));
+        }
+        for (bad, says) in [
+            (with(3, 0, 0), "LR-FHSS preset 3, which has to be 1 or 2"),
+            (with(0, 0, 2280), "a period of 2280 ms"),
+            (with(1, 0, 2280), "a period of 2280 ms"),
+            (with(2, 0, 3756), "a period of 3756 ms"),
+        ] {
+            let j = read(&bad, &fhss);
+            assert!(j.contains(&format!("\"settings\":null,\"settingsError\":\"the settings block on the board has {}", says)), "{}", j);
+            assert!(read(&bad, &with_blocks()).contains("\"settingsError\":null"), "a LoRa image never reads them");
+        }
+        assert!(read(&with(2, 0, 3756), &known).contains("running the values it was built with"), "an unknown image, by its preset");
     }
 
     fn on(desk: Desk, image: &[u8]) -> Desk {

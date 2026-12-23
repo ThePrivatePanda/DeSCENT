@@ -85,11 +85,11 @@ pub const TIMES: usize = 4;
 pub const TIME_WORDS: [&str; TIMES] = ["air minimum", "time for a first fix", "time for more fixes", "parked GPS search"];
 const TIME_MAX_S: [u16; TIMES] = [3600, 3600, 3600, 1800];
 // The LR-FHSS presets from 1 up: what the page calls each, and its 55-byte packet's time on air in
-// ms, rounded up (1065 and 1786 bits at 488.28 bit/s), and how far from the carrier it can send in Hz.
+// ms, rounded down as the firmware does (1065 and 1786 bits at 488.28 bit/s), and how far from the carrier it can send in Hz.
 // In steps of 488.28 Hz the outermost of 185 positions 8 apart is 736 out and of 60 positions 52
 // apart 1534, plus the device offset (Ours, up to 26), the half step a header is shifted, and one
 // for the hop's own width
-pub const PRESETS: [(&str, i64, u32); 2] = [("Lead's settings", 2182, 360_108), ("Ours", 3658, 762_452)];
+pub const PRESETS: [(&str, i64, u32); 2] = [("Lead's settings", 2181, 360_108), ("Ours", 3657, 762_452)];
 // kSlotMarginMs in the firmware's config.h, which refuses a period without it
 const SLOT_MARGIN_MS: i64 = 100;
 // Layouts 2 and 3 had four transmit slots; layout 3's log gaps sat after them.
@@ -1377,7 +1377,7 @@ mod tests {
         for fhss in [
             Fhss { preset: 1, boards: 0, period_ms: 0 },
             Fhss { preset: 2, boards: 40, period_ms: 12_000 },
-            Fhss { preset: 1, boards: 255, period_ms: 2282 },
+            Fhss { preset: 1, boards: 255, period_ms: 2281 },
             Fhss { preset: 2, boards: 1, period_ms: u16::MAX },
         ] {
             let after = patch(&before, at, &Asked { fhss: Some(fhss), ..asked() }).unwrap();
@@ -1395,8 +1395,8 @@ mod tests {
         for (preset, boards, period_ms, says) in [
             (0, 0, 0, "LR-FHSS preset 0, which has to be 1 or 2"),
             (3, 0, 0, "LR-FHSS preset 3"),
-            (1, 0, 2281, "a period of 2281 ms, which has to be 0 or 2282 to 65535"),
-            (2, 0, 3757, "a packet on Ours is 3658 ms on air"),
+            (1, 0, 2280, "a period of 2280 ms, which has to be 0 or 2281 to 65535"),
+            (2, 0, 3756, "a packet on Ours is 3657 ms on air"),
         ] {
             let e = patch(&before, at, &Asked { fhss: Some(Fhss { preset, boards, period_ms }), ..asked() }).unwrap_err();
             assert!(e.starts_with("not written: ") && e.contains(says), "{}", e);
