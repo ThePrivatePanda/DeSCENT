@@ -1038,7 +1038,9 @@ void FlightController::goAsleep(uint32_t nowMs)
     // bench would wait a whole wake interval for a packet with readings in it
     previousReadMs_ = nowMs - txIntervalMs_;
   }
-  gps_.standby();
+  if (!gps_.inStandby()) {   // Critical in the air put it there, and on 2.7.1 any byte wakes it
+    gps_.standby();
+  }
   const ChipSatSensors::IMUData &imu = imu_.data();
   restUpKnown_ = imu.orientationValid && nowMs - imu.orientationUpdatedMs <= imuMaxAgeMs();
   restUp_ = upOf(imu.orientation);

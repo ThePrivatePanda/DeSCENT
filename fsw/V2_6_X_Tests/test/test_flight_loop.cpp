@@ -43,6 +43,7 @@ struct World
   uint32_t utcFromMs = 0xFFFFFFFF;      // the receiver has resolved time from here
   uint32_t fixAfterWakeMs = 0;          // no NAV-PVT this long after each wake of the receiver
   int standbys = 0;
+  int standbysAgain = 0;      // of a receiver already in it: on 2.7.1 the command's own bytes wake it
   int wakes = 0;
   int gpsTouchedAsleep = 0;   // restarts while in standby
   uint32_t standbyMs = 0;     // the first standby, the one that is falling asleep
@@ -359,6 +360,7 @@ void Gps::restartPort() { world.gpsTouchedAsleep += standby_ ? 1 : 0; }
 void Gps::hotStart() { world.gpsTouchedAsleep += standby_ ? 1 : 0; }
 void Gps::standby()
 {
+  world.standbysAgain += standby_ ? 1 : 0;
   standby_ = true;
   data_.valid = false;
   utcValid_ = false;
@@ -2395,6 +2397,7 @@ static void testAirBands()
   printf("     landed %u ms, parked %u ms\n", static_cast<unsigned int>(landed), static_cast<unsigned int>(parkedMs));
   check(landed != 0 && parkedMs >= landed && parkedMs <= landed + 5000 && countOf(" asleep fixes=0 ") == 1,
         "landed in critical: parked at once, no fix search");
+  check(!world.gpsOn && world.standbysAgain == 0, "and its receiver, in standby since the air, not sent there again");
   world.voltsFrom = {{fakeNow + 1000, 3.60f}};
   runUntil(*board, fakeNow + 60000);
   check(lineMs("band band=nominal was=critical", 0) > landed, "parked, 3.6 V lifts it from critical to nominal");
