@@ -57,12 +57,14 @@ def talk(port, lines, waitS=4.0, settleS=2.0):
         for line in lines:
             link.write((line + "\n").encode())
         out = []
+        answers = 0
         deadline = time.monotonic() + waitS
         while time.monotonic() < deadline:
             got = link.readline().decode("ascii", "replace").strip()
             if got:
                 out.append(got)
-                if got.startswith("#DG,RX") or got.startswith("#DG,ERR"):
+                answers += got.startswith(("#DG,RX", "#DG,ERR"))
+                if answers >= len(lines):
                     break
         return out
 
