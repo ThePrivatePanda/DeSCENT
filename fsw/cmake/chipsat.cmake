@@ -333,11 +333,12 @@ if(ACTION STREQUAL "reset")
   endif()
   set(openocd "${OPENOCD_DIR}/bin/openocd${EXE}" -s "${OPENOCD_DIR}/openocd/scripts" -f interface/stlink.cfg ${select})
   set(restart -f target/stm32wlx.cfg -c init -c "reset run" -c exit)
-  # under reset first, as flash does: a parked board answers no plain attach
-  execute_process(COMMAND ${openocd} -c "reset_config srst_only srst_nogate connect_assert_srst" ${restart}
-                  RESULT_VARIABLE rc)
+  execute_process(COMMAND ${openocd} ${restart} RESULT_VARIABLE rc)
   if(NOT rc EQUAL 0)
-    execute_process(COMMAND ${openocd} ${restart} RESULT_VARIABLE rc)
+    # A parked board answers no plain attach. Second, because without NRST on the connector this
+    # one resets nothing and still exits 0
+    execute_process(COMMAND ${openocd} -c "reset_config srst_only srst_nogate connect_assert_srst" ${restart}
+                    RESULT_VARIABLE rc)
   endif()
   if(NOT rc EQUAL 0)
     message(FATAL_ERROR "reset failed. Is the ST-Link plugged in and the board powered?")
