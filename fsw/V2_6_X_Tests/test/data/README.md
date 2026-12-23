@@ -19,3 +19,8 @@ on that board, so there is no GPS column. Made from
 `~/DeSCENT/2026-10-18/pulls/1432-board9/dump.txt` (the raw slots, CRC checked). Release at about
 293 s in boot 24 and 382 s in boot 32. The second one is the most complete fall we have: about 19
 records a second, no gap over 162 ms in the fall, IMU and barometer valid from the climb to rest.
+
+`lrfhss_presets.inc`: LR-FHSS packets on both presets, for test_lrfhss: preset, CSID, packet counter,
+hop ID, device offset, bits, hops, then the payload, the frame and the hop plan as symbols:frequency
+steps from the carrier. The frame is RadioLib 7.1.2's encoder's; the hop ID, the offset and the plan
+were worked out from the format by a program that shares no code with ours.
