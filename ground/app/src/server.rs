@@ -2598,7 +2598,13 @@ mod tests {
         for image in &crate::flight::carried().images {
             assert_eq!(image.sha256, sha256(image.bytes), "{}", image.file);
             assert!(
-                health.contains(&format!("{{\"id\":\"{}\",\"module\":\"{}\",\"bytes\":{}}}", &sha256(image.bytes)[..16], image.module, image.bytes.len())),
+                health.contains(&format!(
+                    "{{\"id\":\"{}\",\"module\":\"{}\",{}\"bytes\":{}}}",
+                    &sha256(image.bytes)[..16],
+                    image.module,
+                    if image.lrfhss { "\"downlink\":\"lrfhss\"," } else { "" },
+                    image.bytes.len()
+                )),
                 "{}",
                 health
             );
