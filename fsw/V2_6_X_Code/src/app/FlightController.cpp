@@ -276,8 +276,9 @@ void FlightController::startSchedule()
   }
 }
 
-// Awake only: the slot clock stops in Stop1. A packet due is still held to its gap from the last one's
-// end, so moving the slots right after a packet can't bring the next closer than the band allows
+// Awake only: the slot clock stops in Stop1. Moving the slots right after a packet can't bring the next
+// one inside the band's gap from the last one's end, which transmitDue still holds it to. Only a phase
+// change or a first fix skips that gap, as in LoRa
 void FlightController::followUtc()
 {
   if (!gps_.utcValid()) {

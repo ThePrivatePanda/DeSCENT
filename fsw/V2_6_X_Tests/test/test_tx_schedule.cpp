@@ -222,6 +222,8 @@ static void testUtcSlots()
         schedule.toUtc(ahead - 21000, moved) && moved == -21, "then held to 20 ms, and moved for 21");
   schedule.woken();
   check(!schedule.onUtc() && schedule.toUtc(ahead - 16000, moved) && moved == 5, "after a wake the first time is taken, however near");
+  schedule.woken();
+  check(schedule.toUtc(ahead - 5016000, moved) && moved == 3000, "5 s ahead of UTC on an 8 s period: 3 s on is the short way");
 
   uint32_t words[TxSchedule::kWords] = {};
   schedule.save(5000000, 5000, words);

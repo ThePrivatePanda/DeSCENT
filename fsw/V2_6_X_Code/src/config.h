@@ -414,7 +414,8 @@ constexpr uint32_t kSlotMarginMs = 100;
 constexpr uint32_t kSlotWindowMs = 50;
 constexpr uint32_t kScheduleSaveMs = 1000;        // how often the time is put where a reset leaves it
 // GPS time for the slots (app/UtcClock.h): this many NAV-PVTs in a row, each under the error and all
-// within the spread. Then only moved for more than the slack: the HSE32 is 2 ppm, 7 ms an hour
+// within the spread. Then only moved for more than the slack: the HSE32 is 2 ppm, 7 ms an hour. On the
+// MSI fallback the slots saw-tooth past it, 28 ms at 0.1 % off and 96 ms at 1.2 % (simulated)
 constexpr uint8_t  kUtcStamps = 5;
 constexpr uint32_t kUtcMaxAccNs = 1000000;
 constexpr uint32_t kUtcAgreeMs = 100;

@@ -13,7 +13,8 @@ namespace ChipSatApp
 // that a reset zeroes and a Stop1 holds still, so what has to outlive a reset is kept in five words of
 // the RTC's backup registers with the RTC's own count, which runs on the LSI through a reset (RM0461
 // 6.2.15). A woken board has lost its place until GPS time comes again: the time asleep isn't added,
-// since the LSI drifts by more than a slot over a parked wake interval
+// since the LSI drifts by more than a slot over a parked wake interval. A reset while parked does add it,
+// off the RTC, so the place it restores is only rough until then
 class TxSchedule
 {
 public:
