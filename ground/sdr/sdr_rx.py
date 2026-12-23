@@ -81,7 +81,7 @@ def uptime_ms():
 
 def receiver_id():
     try:
-        with open(ID_FILE) as f:
+        with open(ID_FILE, errors='replace') as f:
             kept = f.read().strip()
     except FileNotFoundError:
         kept = ''
