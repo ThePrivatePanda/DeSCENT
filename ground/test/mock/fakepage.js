@@ -31,7 +31,7 @@ function page(scripts, hub, o) {
   const sandbox = {
     console,
     setInterval: (fn, ms) => { fn.ms = ms; timers.push(fn); return timers.length; },
-    clearInterval() {},
+    clearInterval: (id) => { if (timers[id - 1]) timers[id - 1] = Object.assign(() => {}, { ms: timers[id - 1].ms }); },
     // What the page keeps in the browser. o.storage seeds it, and handing it to the next
     // page() stands for a reload.
     localStorage: { getItem: (k) => (k in storage ? storage[k] : null), setItem(k, v) { storage[k] = String(v); } },

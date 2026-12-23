@@ -273,7 +273,7 @@ async function screen(o) {
 test('the screen picks the newest pull, asks the app to read it and opens its newest boot', async () => {
   const p = await screen();
   assert.deepStrictEqual(p.hub.asked, ['2026-11-07/pulls/1813-board15/dump.txt']);
-  assert.match(p.text('an-list'), /^board15 Pull · 7 Nov, 18:13 board15 Pull · 7 Nov, 17:4\d · empty$/);
+  assert.match(p.text('an-list'), /^board15 Pull · 7 Nov( 2026)?, 18:13 board15 Pull · 7 Nov( 2026)?, 17:4\d · empty$/);
   const sheet = p.html('an-sheet');
   assert.match(text(sheet), /Read with the dump firmware built here 17:38 from 886261c\./);
   assert.ok(paneOf(sheet, 2) && !paneOf(sheet, 0), 'only the newest boot is open');

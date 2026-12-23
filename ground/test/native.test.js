@@ -13,7 +13,8 @@ test('nothing in the dashboard reaches the network', () => {
   for (const f of walk(dir)) {
     if (!/\.(html|js|css)$/.test(f) || f.includes(path.join('web', 'vendor'))) continue;
     const text = fs.readFileSync(f, 'utf8');
-    for (const m of text.matchAll(/(?:src|href)\s*=\s*["']https?:\/\/[^"']+/g)) offenders.push(f + ': ' + m[0]);
+    const outside = /(?:(?:src|href)\s*=\s*|fetch\(\s*|url\(\s*|@import\s+)["'`]?(?:https?:)?\/\/[^"'`)\s]+/g;
+    for (const m of text.matchAll(outside)) offenders.push(f + ': ' + m[0]);
   }
   assert.deepStrictEqual(offenders, []);
 });

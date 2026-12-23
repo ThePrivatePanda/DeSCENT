@@ -44,7 +44,7 @@ function dashboard(o) {
   const downloads = [];
   const intervals = [];
   const stored = {};
-  const model = Object.assign({ lostAfterMs: 600000, staleIntervals: 3, staleMinMs: 5000, lowBatteryV: 3.5, weakRssiDbm: -115, accelSatMs2: 75, dedupeWindowMs: 1500 }, o.model);
+  const model = Object.assign({ lostAfterMs: 600000, staleIntervals: 3, staleMinMs: 5000, lowBatteryPct: 20, weakRssiDbm: -115, accelSatMs2: 75, dedupeWindowMs: 1500 }, o.model);
   const json = (j, status) => ({ ok: (status || 200) < 400, status: status || 200, json: async () => j, text: async () => JSON.stringify(j), blob: async () => ({ size: 1 }) });
   const fetch = async (url, init) => {
     const method = (init && init.method) || 'GET';
@@ -97,7 +97,7 @@ function dashboard(o) {
     localStorage: { getItem: (k) => (k in stored ? stored[k] : null), setItem: (k, v) => { stored[k] = v; } },
     URL: { createObjectURL: (b) => { downloads.push(b); return 'blob:' + downloads.length; }, revokeObjectURL() {} },
     setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
-    clearInterval() {},
+    clearInterval: (id) => { if (intervals[id - 1]) intervals[id - 1].fn = () => {}; },
     setTimeout: (fn, ms) => (ms >= 500 ? net.setTimeout(fn, ms) : setTimeout(fn, 0)),
     clearTimeout() {},
     requestAnimationFrame: (fn) => setTimeout(fn, 0),
