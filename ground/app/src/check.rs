@@ -3168,6 +3168,30 @@ I BOOT 0 c0: start test=flashdump\r\n";
     const BUS: u8 = 2;
 
     #[test]
+    fn a_new_fix_found_while_parked_is_not_a_held_one() {
+        let parked = |n: u64, ms: u32, lat: i32, gps_mm: i32| {
+            let mut p = packet(0, 17, ALL_SET);
+            p[0..4].copy_from_slice(&lat.to_le_bytes());
+            p[8..12].copy_from_slice(&gps_mm.to_le_bytes());
+            let crc = dump::crc16(&p[..53]);
+            p[53..].copy_from_slice(&crc.to_le_bytes());
+            raw(n, 0xA5, 0, ms, &p)
+        };
+        let text = [
+            parked(0, 1000, 424_440_000, 100_000),
+            system_detail(1, 0, 6000, [PHASE, 7, 4, 10], 1, 5000, 5000, 2400),
+            parked(2, 40_000, 424_440_000, 100_000),
+            parked(3, 640_000, 424_441_000, 130_000),
+            parked(4, 670_000, 424_441_000, 130_000),
+            found(5),
+        ]
+        .concat();
+        let p = pull(&text);
+        let alt = p.boots[0].ranges.iter().find(|r| r.key == "gpsAlt").unwrap();
+        assert_eq!((alt.set, alt.held, alt.hi), (2, 2, Some((130.0, 640_000))));
+    }
+
+    #[test]
     fn system_event_runs_are_listed_by_when_they_began_in_words() {
         let text = [
             rec(0, 0, 1000, ALL_SET),
