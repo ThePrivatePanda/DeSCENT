@@ -477,7 +477,8 @@
   $('sel-unit').addEventListener('change', (e) => { view.sel = e.target.value; render(true); });
   $('btn-hide').addEventListener('click', () => {
     if (view.sel === null) return;
-    fleet().hidden.add(Number(view.sel)); toast('Hid CSID ' + view.sel); view.sel = null; render(true);
+    const { csid } = fleet().unit(view.sel);   // an earlier run's label is 64a
+    fleet().hidden.add(csid); toast('Hid CSID ' + csid); view.sel = null; render(true);
   });
   $('btn-restore').addEventListener('click', () => {
     const n = fleet().hidden.size;
@@ -699,7 +700,7 @@
 
   function renderFleet(f, t) {
     const rows = f.rows(t, view.sort);
-    if (view.sel === null || !f.unit(view.sel) || f.hidden.has(Number(view.sel))) view.sel = rows.length ? rows[0].unit.label : null;
+    if (view.sel === null || !f.unit(view.sel) || f.hidden.has(f.unit(view.sel).csid)) view.sel = rows.length ? rows[0].unit.label : null;
     $('fleet-empty').hidden = rows.length > 0;
     paint($('fleet').querySelector('tbody'), V.fleetHtml(f, t, { sort: view.sort, sel: view.sel, rxName }));
     const n = f.hidden.size;
