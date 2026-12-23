@@ -33,11 +33,13 @@
 //   144..152 four times in seconds, 0 the compiled default for each: the air minimum, no landing
 //           sooner than this after going up (180 s), landed the time for a first good fix (300 s)
 //           and from it for the rest (300 s), each up to 3600; a parked GPS search (120 s), up to 1800
-//   152     LR-FHSS preset, 1 Preset A, the lab lead's, 2 Preset B, 0 the image's compiled default (A)
-//   153     boards per period, 0 the default (100)
-//   154..156 period in ms, 0 the default (8000). Only an LR-FHSS image reads these four bytes;
-//           a LoRa image ignores them and is always given zeros
-//   156..158 reserved, zero
+//   152..158 reserved, zero, in layout 4. Layout 6 is an LR-FHSS image's, the same but for these:
+//     152   bits 0-1 the coding rate (5/6 2/3 1/2 1/3), 2-3 the headers less 1, 4 the 3.9 kHz grid,
+//           5 a rotating hop ID, 6 the device offset
+//     153   boards per period, 0 the default (100)
+//     154   period in ms, two bytes, 0 the default (8000)
+//     156   bits 0-3 the bandwidth code, 4 the fixed hop ID's bit 8
+//     157   the rest of the fixed hop ID, 0 with a rotating one
 //   158..160 CRC16 over 0..158, low byte first, the same way dump.rs reads a slot's
 //
 // The two parked values came later (2026-11-30) without a new layout, and the four times after
@@ -61,6 +63,7 @@
 // nobody knows is reported as that and never decoded: there is no telling where its
 // check sits, let alone its fields.
 use crate::dump::crc16;
+use crate::fhss::Fhss;
 
 pub const MAGIC: [u8; 16] = [
     0x5A, 0xA5, 0x43, 0x48, 0x49, 0x50, 0x53, 0x41, 0x54, 0x43, 0x46, 0x47, 0x5A, 0xA5, 0x7B, 0x3C,
@@ -68,6 +71,8 @@ pub const MAGIC: [u8; 16] = [
 pub const SIZE: usize = 160;
 const CRC_AT: usize = 158;
 pub const LAYOUT: u8 = 4;
+// An LR-FHSS image's, which takes no other. 5 is another branch's
+pub const FHSS_LAYOUT: u8 = 6;
 const V1_SIZE: usize = 32;
 const V1_CRC_AT: usize = 30;
 pub const PHASES: usize = 2;
@@ -79,19 +84,10 @@ const PARK_MS_AT: usize = RATES_AT + RATE_BYTES * SLOTS;
 const PARK_WAKES_AT: usize = PARK_MS_AT + 4;
 const TIMES_AT: usize = PARK_WAKES_AT + 2;
 const FHSS_AT: usize = TIMES_AT + 2 * TIMES;
-const RESERVED_AT: usize = FHSS_AT + 4;
 // The four times, in the block's order: air minimum, first fix, more fixes, parked search.
 pub const TIMES: usize = 4;
 pub const TIME_WORDS: [&str; TIMES] = ["air minimum", "time for a first fix", "time for more fixes", "parked GPS search"];
 const TIME_MAX_S: [u16; TIMES] = [3600, 3600, 3600, 1800];
-// The LR-FHSS presets from 1 up: what the page calls each, and its 55-byte packet's time on air in
-// ms, rounded down as the firmware does (1065 and 1786 bits at 488.28 bit/s), and how far from the carrier it can send in Hz.
-// In steps of 488.28 Hz the outermost of 185 positions 8 apart is 736 out and of 60 positions 52
-// apart 1534, plus the device offset (Preset B, up to 26), the half step a header is shifted, and one
-// for the hop's own width
-pub const PRESETS: [(&str, i64, u32); 2] = [("Preset A", 2181, 360_108), ("Preset B", 3657, 762_452)];
-// kSlotMarginMs in the firmware's config.h, which refuses a period without it
-const SLOT_MARGIN_MS: i64 = 100;
 // Layouts 2 and 3 had four transmit slots; layout 3's log gaps sat after them.
 const OLD_SLOTS: usize = 4;
 const OLD_LOGS_AT: usize = 138;
@@ -117,26 +113,6 @@ pub struct Rate {
     pub follow: bool,
     pub percent: [u8; BANDS - 1],
     pub interval_ms: [u32; BANDS],
-}
-
-// The block's LR-FHSS bytes, 0 in any of them the image's compiled default.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Fhss {
-    pub preset: u8,
-    pub boards: u8,
-    pub period_ms: u16,
-}
-
-impl Fhss {
-    // "LR-FHSS, Preset B, 40 boards per 12 s"
-    fn words(&self) -> String {
-        format!(
-            "LR-FHSS, {}, {} boards per {} s",
-            PRESETS[self.preset as usize - 1].0,
-            if self.boards == 0 { 100 } else { self.boards },
-            if self.period_ms == 0 { 8.0 } else { self.period_ms as f64 / 1000.0 }
-        )
-    }
 }
 
 // A slot of layout 2 or 3 that is not its phase's slot 0 or 1 and differs from it. Those were
@@ -169,11 +145,8 @@ pub struct Settings {
     pub park_wakes: Option<u16>,
     // The four times in seconds, TIME_WORDS's order. None before layout 4, 0 the default.
     pub times: Option<[u16; TIMES]>,
-    // None before layout 4.
+    // None for a LoRa image's block
     pub fhss: Option<Fhss>,
-    // Whether the board sends LR-FHSS. The block says it only by its preset, so a caller that
-    // recognised the image around it sets this.
-    pub lrfhss: bool,
     pub older: Vec<OlderSlot>,
     // False means something this layout calls reserved is in use, and a writer that
     // patched the block would be overwriting it without knowing what it is.
@@ -272,11 +245,12 @@ pub fn differences(wanted: &Settings, on_board: &Settings) -> Vec<String> {
         (wanted.tx_interval_ms != on_board.tx_interval_ms && wanted.transmit.is_none(), "transmit gaps"),
         (wanted.park_ms != on_board.park_ms, "parked wake interval"),
         (wanted.park_wakes != on_board.park_wakes, "parked wakes per GPS search"),
-        (wanted.fhss.map(|f| f.preset) != on_board.fhss.map(|f| f.preset), "LR-FHSS preset"),
-        (wanted.fhss.map(|f| f.boards) != on_board.fhss.map(|f| f.boards), "LR-FHSS boards per period"),
-        (wanted.fhss.map(|f| f.period_ms) != on_board.fhss.map(|f| f.period_ms), "LR-FHSS period"),
+        (wanted.fhss.is_some() != on_board.fhss.is_some(), "downlink"),
     ];
     let mut out: Vec<String> = checks.iter().filter(|(off, _)| *off).map(|(_, word)| word.to_string()).collect();
+    if let (Some(w), Some(b)) = (&wanted.fhss, &on_board.fhss) {
+        out.extend(w.differences(b));
+    }
     for (t, word) in TIME_WORDS.iter().enumerate() {
         if wanted.times.map(|w| w[t]) != on_board.times.map(|b| b[t]) {
             out.push(word.to_string());
@@ -347,7 +321,6 @@ fn decode_v1(b: &[u8]) -> Result<Found, String> {
         park_wakes: None,
         times: None,
         fhss: None,
-        lrfhss: false,
         older: Vec::new(),
         reserved_clear: b[26..V1_CRC_AT].iter().all(|v| *v == 0),
     }))
@@ -448,40 +421,15 @@ pub fn new_times_trouble(times: &[i64; TIMES]) -> Option<String> {
     times_trouble(times)
 }
 
-// The carriers, in tenths of a MHz, that keep every hop of a preset between 902 and 928 MHz
-pub fn carriers(reach_hz: u32) -> std::ops::RangeInclusive<u16> {
-    let in_by = reach_hz.div_ceil(100_000) as u16;
-    9020 + in_by..=9280 - in_by
-}
-
-// What a preset, a number of boards and a period in ms have to be to go in a block. A period
-// too short for one packet would run it into the board's own next slot.
-pub fn fhss_trouble(preset: i64, boards: i64, period_ms: i64) -> Option<String> {
-    let Some((name, air_ms, _)) = usize::try_from(preset).ok().and_then(|p| PRESETS.get(p.wrapping_sub(1))) else {
-        return Some(format!("LR-FHSS preset {}, which has to be 1 or 2", preset));
-    };
-    if !(0..=255).contains(&boards) {
-        return Some(format!("{} boards per period, which has to be 1 to 255, or 0 for the default", boards));
-    }
-    let least = air_ms + SLOT_MARGIN_MS;
-    if period_ms != 0 && !(least..=65_535).contains(&period_ms) {
-        return Some(format!(
-            "a period of {} ms, which has to be 0 or {} to 65535: a packet on {} is {} ms on air and needs {} ms to spare",
-            period_ms, least, name, air_ms, SLOT_MARGIN_MS
-        ));
-    }
-    None
-}
-
-// Layout 4.
-fn decode_v4(b: &[u8]) -> Result<Found, String> {
-    let (csid, module, sf, dbm, set_by) = decode_head(b, LAYOUT)?;
-    let slot = |n: usize| decode_rate(b, LAYOUT, n, SLOT_NAMES[n]);
+// Layouts 4 and 6, the same but for the LR-FHSS bytes.
+fn decode_v4(b: &[u8], layout: u8) -> Result<Found, String> {
+    let (csid, module, sf, dbm, set_by) = decode_head(b, layout)?;
+    let slot = |n: usize| decode_rate(b, layout, n, SLOT_NAMES[n]);
     let transmit = [slot(0)?, slot(1)?];
     let log = [slot(2)?, slot(3)?];
     for (p, r) in log.iter().enumerate() {
         if let Some(t) = log_rate_trouble(p, r) {
-            return Err(odd(LAYOUT, "for", t));
+            return Err(odd(layout, "for", t));
         }
     }
     let park_ms = u32_at(b, PARK_MS_AT);
@@ -493,9 +441,15 @@ fn decode_v4(b: &[u8]) -> Result<Found, String> {
     if let Some(t) = times_trouble(&times.map(i64::from)) {
         return Err(format!("the settings block on the board has {}, so the board is running the values it was built with", t));
     }
-    let fhss = Fhss { preset: b[FHSS_AT], boards: b[FHSS_AT + 1], period_ms: u16::from_le_bytes([b[FHSS_AT + 2], b[FHSS_AT + 3]]) };
+    let bytes: [u8; 6] = std::array::from_fn(|i| b[FHSS_AT + i]);
+    let fhss = match layout {
+        FHSS_LAYOUT => Some(Fhss::from_block(bytes).map_err(|t| {
+            format!("the settings block on the board has {}, so the board is running the values it was built with", t)
+        })?),
+        _ => None,
+    };
     Ok(Found::Block(Settings {
-        layout: LAYOUT,
+        layout,
         csid,
         module,
         sf,
@@ -507,10 +461,9 @@ fn decode_v4(b: &[u8]) -> Result<Found, String> {
         park_ms: Some(park_ms),
         park_wakes: Some(park_wakes),
         times: Some(times),
-        fhss: Some(fhss),
-        lrfhss: fhss.preset != 0,
+        fhss,
         older: Vec::new(),
-        reserved_clear: b[RESERVED_AT..CRC_AT].iter().all(|v| *v == 0) && fhss.preset as usize <= PRESETS.len(),
+        reserved_clear: fhss.is_some() || bytes == [0; 6],
     }))
 }
 
@@ -563,7 +516,6 @@ fn decode_v2(b: &[u8], layout: u8) -> Result<Found, String> {
         park_wakes: None,
         times: None,
         fhss: None,
-        lrfhss: false,
         older,
         reserved_clear,
     }))
@@ -576,7 +528,7 @@ pub fn find_at(image: &[u8]) -> Result<(Found, Option<usize>), String> {
     let Some(&layout) = image.get(at + 16) else { return Ok((Found::Damaged, Some(at))) };
     let (size, crc_at) = match layout {
         1 => (V1_SIZE, V1_CRC_AT),
-        2..=LAYOUT => (SIZE, CRC_AT),
+        2..=LAYOUT | FHSS_LAYOUT => (SIZE, CRC_AT),
         v => return Ok((Found::Layout(v), Some(at))),
     };
     let Some(b) = image.get(at..at + size) else { return Ok((Found::Damaged, Some(at))) };
@@ -585,7 +537,7 @@ pub fn find_at(image: &[u8]) -> Result<(Found, Option<usize>), String> {
     }
     let found = match layout {
         1 => decode_v1(b)?,
-        LAYOUT => decode_v4(b)?,
+        LAYOUT | FHSS_LAYOUT => decode_v4(b, layout)?,
         _ => decode_v2(b, layout)?,
     };
     Ok((found, Some(at)))
@@ -602,7 +554,7 @@ pub fn writable(image: &[u8]) -> Result<(usize, Settings), String> {
     match find_at(image)? {
         // Only an image already at this layout. Firmware needs its exact layout, so a block
         // stamped newer than the code around it boots on compiled defaults and reads back fine.
-        (Found::Block(s), Some(at)) if s.layout == LAYOUT && s.reserved_clear => Ok((at, s)),
+        (Found::Block(s), Some(at)) if s.layout >= LAYOUT && s.reserved_clear => Ok((at, s)),
         (Found::Block(s), _) if s.layout == 1 => Err(format!(
             "the settings block is layout {}, from before the flight phases, so it is not patched: flash the flight image this app carries instead",
             s.layout
@@ -650,12 +602,17 @@ pub fn patch(image: &[u8], at: usize, asked: &Asked) -> Result<Vec<u8>, String> 
     if let Some(t) = new_times_trouble(&asked.times.map(i64::from)) {
         return Err(format!("not written: {}", t));
     }
-    if let Some(t) = asked.fhss.and_then(|f| fhss_trouble(f.preset as i64, f.boards as i64, f.period_ms as i64)) {
-        return Err(format!("not written: {}", t));
+    let layout = if asked.fhss.is_some() { FHSS_LAYOUT } else { LAYOUT };
+    if image[at + 16] != layout {
+        return Err(format!(
+            "not written: the image has settings block layout {} and {} is layout {}. The flight software here is from another version than this app",
+            image[at + 16],
+            if asked.fhss.is_some() { "LR-FHSS" } else { "LoRa" },
+            layout
+        ));
     }
     let mut out = image.to_vec();
     let b = &mut out[at..at + SIZE];
-    b[16] = LAYOUT;
     b[17] = asked.csid;
     b[19] = asked.sf;
     b[20] = asked.dbm as u8;
@@ -674,11 +631,7 @@ pub fn patch(image: &[u8], at: usize, asked: &Asked) -> Result<Vec<u8>, String> 
     for (t, v) in asked.times.iter().enumerate() {
         b[TIMES_AT + 2 * t..TIMES_AT + 2 * t + 2].copy_from_slice(&v.to_le_bytes());
     }
-    let fhss = asked.fhss.unwrap_or_default();
-    b[FHSS_AT] = fhss.preset;
-    b[FHSS_AT + 1] = fhss.boards;
-    b[FHSS_AT + 2..RESERVED_AT].copy_from_slice(&fhss.period_ms.to_le_bytes());
-    b[RESERVED_AT..CRC_AT].fill(0);
+    b[FHSS_AT..CRC_AT].copy_from_slice(&asked.fhss.map(|f| f.block()).unwrap_or_default());
     let crc = crc16(&b[..CRC_AT]);
     b[CRC_AT..].copy_from_slice(&crc.to_le_bytes());
     // This goes onto a board whole. A byte changed anywhere else would be flight
@@ -732,10 +685,6 @@ fn time_json(times: &Option<[u16; TIMES]>, t: usize) -> String {
     times.map(|v| v[t].to_string()).unwrap_or_else(|| String::from("null"))
 }
 
-fn fhss_json(s: &Settings, field: fn(Fhss) -> u16) -> String {
-    s.fhss.map(|f| field(f).to_string()).unwrap_or_else(|| String::from("null"))
-}
-
 impl Found {
     // As /api/chip/read gives it under "settings". A layout this build does not know and
     // a damaged block give nothing here; the caller says what is there in words.
@@ -743,7 +692,7 @@ impl Found {
         match self {
             Found::Nothing | Found::Layout(_) | Found::Damaged => String::from("null"),
             Found::Block(s) => format!(
-                "{{\"layoutVersion\":{},\"csid\":{},\"module\":\"{}\",\"sf\":{},\"dbm\":{},\"setBy\":\"{}\",\"txIntervalMs\":{},\"transmit\":{},\"log\":{},\"parkMs\":{},\"parkWakes\":{},\"airMinS\":{},\"fixFirstS\":{},\"fixMoreS\":{},\"parkFixS\":{},\"downlink\":\"{}\",\"preset\":{},\"slotBoards\":{},\"slotMs\":{},\"olderSlots\":[{}],\"reservedClear\":{}}}",
+                "{{\"layoutVersion\":{},\"csid\":{},\"module\":\"{}\",\"sf\":{},\"dbm\":{},\"setBy\":\"{}\",\"txIntervalMs\":{},\"transmit\":{},\"log\":{},\"parkMs\":{},\"parkWakes\":{},\"airMinS\":{},\"fixFirstS\":{},\"fixMoreS\":{},\"parkFixS\":{},\"downlink\":{},\"olderSlots\":[{}],\"reservedClear\":{}}}",
                 s.layout,
                 s.csid,
                 s.module,
@@ -759,10 +708,7 @@ impl Found {
                 time_json(&s.times, 1),
                 time_json(&s.times, 2),
                 time_json(&s.times, 3),
-                if s.lrfhss { "lrfhss" } else { "lora" },
-                fhss_json(s, |f| f.preset as u16),
-                fhss_json(s, |f| f.boards as u16),
-                fhss_json(s, |f| f.period_ms),
+                s.fhss.map(|f| format!("\"lrfhss\",{}", f.json())).unwrap_or_else(|| String::from("\"lora\"")),
                 s.older
                     .iter()
                     .map(|o| format!(
@@ -993,15 +939,14 @@ mod tests {
                 park_ms: Some(0),
                 park_wakes: Some(0),
                 times: Some([0; TIMES]),
-                fhss: Some(Fhss::default()),
-                lrfhss: false,
+                fhss: None,
                 older: Vec::new(),
                 reserved_clear: true,
             })
         );
         let j = found.json();
         assert!(j.starts_with("{\"layoutVersion\":4,\"csid\":7,\"module\":\"hp\",\"sf\":9,\"dbm\":-4,\"setBy\":\"tool\",\"txIntervalMs\":30000,\"transmit\":[{\"fixedMs\":300000,\"follow\":true,\"percent\":[90,60,30,5],\"intervalMs\":[5000,20000,60000,90000,200000]},{\"fixedMs\":30000,"), "{}", j);
-        assert!(j.ends_with("\"log\":[{\"fixedMs\":10000,\"follow\":false,\"percent\":[75,50,35,20],\"intervalMs\":[10000,10000,10000,10000,10000]},{\"fixedMs\":50,\"follow\":true,\"percent\":[70,40,20,10],\"intervalMs\":[50,100,200,500,1000]}],\"parkMs\":0,\"parkWakes\":0,\"airMinS\":0,\"fixFirstS\":0,\"fixMoreS\":0,\"parkFixS\":0,\"downlink\":\"lora\",\"preset\":0,\"slotBoards\":0,\"slotMs\":0,\"olderSlots\":[],\"reservedClear\":true}"), "{}", j);
+        assert!(j.ends_with("\"log\":[{\"fixedMs\":10000,\"follow\":false,\"percent\":[75,50,35,20],\"intervalMs\":[10000,10000,10000,10000,10000]},{\"fixedMs\":50,\"follow\":true,\"percent\":[70,40,20,10],\"intervalMs\":[50,100,200,500,1000]}],\"parkMs\":0,\"parkWakes\":0,\"airMinS\":0,\"fixFirstS\":0,\"fixMoreS\":0,\"parkFixS\":0,\"downlink\":\"lora\",\"olderSlots\":[],\"reservedClear\":true}"), "{}", j);
         assert_eq!(by_battery.words(TRANSMIT_ZERO_WORDS), "by battery: 5 s above 90 %, 20 s to 60 %, 60 s to 30 %, 90 s to 5 %, then 200 s (300 s when the gauge cannot be read)");
         assert_eq!(rate(1_000, false).words(TRANSMIT_ZERO_WORDS), "every 1 s");
         assert_eq!(rate(0, false).words(TRANSMIT_ZERO_WORDS), "back to back");
@@ -1062,7 +1007,7 @@ mod tests {
         assert_eq!((s.layout, s.csid, s.module, s.sf, s.dbm, s.set_by, s.tx_interval_ms, s.reserved_clear), (1, 12, "le", 9, 14, "tool", 500, true));
         assert_eq!((s.transmit.clone(), s.log.clone()), (None, None));
         assert!(found.json().starts_with("{\"layoutVersion\":1,"));
-        assert!(found.json().contains("\"txIntervalMs\":500,\"transmit\":null,\"log\":null,\"parkMs\":null,\"parkWakes\":null,\"airMinS\":null,\"fixFirstS\":null,\"fixMoreS\":null,\"parkFixS\":null,\"downlink\":\"lora\",\"preset\":null,\"slotBoards\":null,\"slotMs\":null,\"olderSlots\":[],"));
+        assert!(found.json().contains("\"txIntervalMs\":500,\"transmit\":null,\"log\":null,\"parkMs\":null,\"parkWakes\":null,\"airMinS\":null,\"fixFirstS\":null,\"fixMoreS\":null,\"parkFixS\":null,\"downlink\":\"lora\",\"olderSlots\":[],"));
         // Its CRC is at 30, and what follows it is whatever the image held: not read.
         let mut flipped_tail = image(&[(1001, b.clone())]);
         flipped_tail[1001 + 40] ^= 0xFF;
@@ -1231,7 +1176,7 @@ mod tests {
         assert!(find(&image(&[(1001, sealed(b))])).unwrap().json().ends_with("\"reservedClear\":false}"));
         // Of the bytes layout 3 kept log gaps in, layout 4 has the parked values in the first six
         // and the four times in the next eight, and keeps the rest reserved.
-        for at in [RESERVED_AT, CRC_AT - 1] {
+        for at in [FHSS_AT, CRC_AT - 1] {
             let mut b = block4(7, 2, 9, -4, 2, &transmit(1000), &log());
             b[at] = 1;
             let image = image(&[(1001, sealed(b))]);
@@ -1366,62 +1311,109 @@ mod tests {
         assert!(Found::Block(s).json().contains("\"airMinS\":null,\"fixFirstS\":null,\"fixMoreS\":null,\"parkFixS\":null,"));
     }
 
+    // Blocks from the flight software: Preset A for board 2 and B for board 9, each with the
+    // boards and the period left at 0 and written out
+    const FIRMWARE: [(u8, [&str; 8], &str); 4] = [
+        (2, ["2/3", "3", "3.9", "6", "256", "0", "0", "0"], "1900000016001207"),
+        (9, ["1/3", "3", "25.4", "8", "rotate", "1", "0", "0"], "6b0000000800a0b2"),
+        (2, ["2/3", "3", "3.9", "6", "256", "0", "100", "8000"], "1964401f16000696"),
+        (9, ["1/3", "3", "25.4", "8", "rotate", "1", "100", "8000"], "6b64401f0800b423"),
+    ];
+    const FIRMWARE_HEAD: &str = "5aa5434849505341544346475aa57b3c06";
+    const FIRMWARE_RATES: [&str; 2] = [
+        "02070e0260ea0000004b322314102700003075000060ea0000c0d4010020bf0200e8030000004b322314102700003075000060ea0000c0d4010020bf020060ea000000",
+        "4b32231460ea000060ea000060ea000060ea000060ea000032000000004b32231432000000320000003200000032000000320000000000000000000000000000000000",
+    ];
+
+    fn firmware_block(csid: u8, end: &str) -> Vec<u8> {
+        let hex = format!("{}{:02x}{}{}", FIRMWARE_HEAD, csid, FIRMWARE_RATES.concat(), end);
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+    }
+
     #[test]
-    fn the_lr_fhss_bytes_are_read_written_and_refused_and_a_lora_write_leaves_them_zero() {
-        let before = image(&[(1001, block4(9, 2, 7, 14, 1, &transmit(1000), &log()))]);
-        let (at, s) = writable(&before).unwrap();
-        assert_eq!((s.fhss, s.lrfhss), (Some(Fhss::default()), false));
-        let lora = patch(&before, at, &asked()).unwrap();
-        assert_eq!(lora[at + 152..at + 158], [0; 6]);
+    fn the_flight_softwares_lr_fhss_blocks_are_read_and_written_byte_for_byte() {
+        // As built: another board, other values, and the build for a source
+        let mut built = firmware_block(255, FIRMWARE[1].2);
+        built[21] = 1;
+        let built = image(&[(1001, sealed(built))]);
+        for (csid, values, end) in FIRMWARE {
+            let fhss = Fhss::parse(values).unwrap();
+            let theirs = image(&[(1001, firmware_block(csid, end))]);
+            let (at, s) = writable(&theirs).unwrap();
+            assert_eq!((s.layout, s.csid, s.module, s.sf, s.dbm, s.fhss), (6, csid, "hp", 7, 14, Some(fhss)));
+            let same = Asked {
+                csid,
+                sf: 7,
+                dbm: 14,
+                transmit: s.transmit.clone().unwrap(),
+                log: s.log.clone().unwrap(),
+                park_ms: 0,
+                park_wakes: 0,
+                times: [0; 4],
+                fhss: Some(fhss),
+            };
+            assert_eq!(patch(&built, at, &same).unwrap(), theirs);
+            let j = find(&theirs).unwrap().json();
+            let says = match csid {
+                2 => "\"downlink\":\"lrfhss\",\"cr\":\"2/3\",\"headers\":3,\"grid\":\"3.9\",\"bw\":6,\"devoff\":0,",
+                _ => "\"downlink\":\"lrfhss\",\"cr\":\"1/3\",\"headers\":3,\"grid\":\"25.4\",\"bw\":8,\"devoff\":1,",
+            };
+            assert!(j.contains(says) && j.contains(if csid == 2 { "\"hop\":256," } else { "\"hop\":\"rotate\"," }), "{}", j);
+        }
+    }
 
-        for fhss in [
-            Fhss { preset: 1, boards: 0, period_ms: 0 },
-            Fhss { preset: 2, boards: 40, period_ms: 12_000 },
-            Fhss { preset: 1, boards: 255, period_ms: 2281 },
-            Fhss { preset: 2, boards: 1, period_ms: u16::MAX },
+    #[test]
+    fn a_lora_image_takes_no_lr_fhss_and_an_lr_fhss_one_nothing_else() {
+        let lora = image(&[(1001, block4(9, 2, 7, 14, 1, &transmit(1000), &log()))]);
+        let lrfhss = image(&[(1001, firmware_block(9, FIRMWARE[1].2))]);
+        let set = Asked { fhss: Some(Fhss::parse(FIRMWARE[0].1).unwrap()), ..asked() };
+        assert_eq!(patch(&lora, 1001, &asked()).unwrap()[1001 + 152..1001 + 158], [0; 6]);
+        let e = patch(&lora, 1001, &set).unwrap_err();
+        assert!(e.contains("the image has settings block layout 4 and LR-FHSS is layout 6"), "{}", e);
+        let e = patch(&lrfhss, 1001, &asked()).unwrap_err();
+        assert!(e.contains("the image has settings block layout 6 and LoRa is layout 4"), "{}", e);
+
+        // the lab's first LR-FHSS images: a preset's number where LoRa has zeros
+        let mut early = block4(9, 2, 7, 14, 1, &transmit(1000), &log());
+        early[152] = 1;
+        assert!(writable(&image(&[(1001, sealed(early))])).unwrap_err().contains("reserved"));
+    }
+
+    #[test]
+    fn an_lr_fhss_block_the_firmware_turns_down_is_not_read_as_settings() {
+        for (at, value, says) in [
+            (152, 0xEB, "bits set that have no meaning"),
+            (156, 0x28, "bits set that have no meaning"),
+            (157, 1, "a rotating LR-FHSS hop ID and a fixed one, 1"),
+            (156, 0x0A, "bandwidth code 10"),
+            (156, 0x05, "386.7 kHz has no 25.4 kHz grid"),
+            (155, 0x01, "a period of 256 ms"),
         ] {
-            let after = patch(&before, at, &Asked { fhss: Some(fhss), ..asked() }).unwrap();
-            let [low, high] = fhss.period_ms.to_le_bytes();
-            assert_eq!(after[at + 152..at + 158], [fhss.preset, fhss.boards, low, high, 0, 0]);
-            let (_, s) = writable(&after).unwrap();
-            assert_eq!((s.fhss, s.lrfhss, s.reserved_clear), (Some(fhss), true, true));
-            // the same board given LoRa again has nothing left of it
-            assert_eq!(patch(&after, at, &asked()).unwrap(), lora);
+            let mut b = firmware_block(9, FIRMWARE[1].2);
+            b[at] = value;
+            let e = find(&image(&[(1001, sealed(b))])).unwrap_err();
+            assert!(e.contains(says) && e.ends_with("running the values it was built with"), "{}", e);
         }
-        let set = Fhss { preset: 2, boards: 40, period_ms: 12_000 };
-        let Found::Block(wanted) = find(&patch(&before, at, &Asked { fhss: Some(set), ..asked() }).unwrap()).unwrap() else { panic!() };
-        assert!(Found::Block(wanted.clone()).json().contains("\"downlink\":\"lrfhss\",\"preset\":2,\"slotBoards\":40,\"slotMs\":12000,"));
+    }
 
-        for (preset, boards, period_ms, says) in [
-            (0, 0, 0, "LR-FHSS preset 0, which has to be 1 or 2"),
-            (3, 0, 0, "LR-FHSS preset 3"),
-            (1, 0, 2280, "a period of 2280 ms, which has to be 0 or 2281 to 65535"),
-            (2, 0, 3756, "a packet on Preset B is 3657 ms on air"),
+    #[test]
+    fn a_change_of_an_lr_fhss_value_is_named() {
+        let Found::Block(wanted) = find(&image(&[(1001, firmware_block(9, FIRMWARE[3].2))])).unwrap() else { panic!() };
+        let with = |fhss| Settings { fhss, ..wanted.clone() };
+        for (n, value, word) in [
+            (0, "1/2", "LR-FHSS coding rate"),
+            (1, "2", "LR-FHSS number of headers"),
+            (3, "9", "LR-FHSS bandwidth"),
+            (4, "7", "LR-FHSS hop ID"),
+            (5, "0", "LR-FHSS device offset"),
+            (6, "40", "LR-FHSS boards per period"),
+            (7, "12000", "LR-FHSS period"),
         ] {
-            let e = patch(&before, at, &Asked { fhss: Some(Fhss { preset, boards, period_ms }), ..asked() }).unwrap_err();
-            assert!(e.starts_with("not written: ") && e.contains(says), "{}", e);
+            let mut values = FIRMWARE[3].1;
+            values[n] = value;
+            assert_eq!(differences(&wanted, &with(Some(Fhss::parse(values).unwrap()))), vec![word]);
         }
-        // the reach is the grid's, whatever hop ID and board id: positions, steps between them, offset
-        for ((_, _, reach), (positions, cell, offset)) in PRESETS.iter().zip([(185, 8, 0), (60, 52, 26)]) {
-            let steps = (positions - 1) as f64 * cell as f64 / 2.0 + offset as f64 + 0.5 + 1.0;
-            assert_eq!((steps * 488.28125).ceil() as u32, *reach);
-        }
-        assert_eq!(PRESETS.map(|p| carriers(p.2)), [9024..=9276, 9028..=9272]);
-
-        assert!(fhss_trouble(1, 256, 0).is_some() && fhss_trouble(1, -1, 0).is_some() && fhss_trouble(1, 0, 65_536).is_some());
-
-        for (word, change) in [
-            ("LR-FHSS preset", Fhss { preset: 1, ..set }),
-            ("LR-FHSS boards per period", Fhss { boards: 0, ..set }),
-            ("LR-FHSS period", Fhss { period_ms: 0, ..set }),
-        ] {
-            assert_eq!(differences(&wanted, &Settings { fhss: Some(change), ..wanted.clone() }), vec![word]);
-        }
-
-        // A preset this build has no name for is something newer's, and is not written over.
-        let mut newer = block4(9, 2, 7, 14, 1, &transmit(1000), &log());
-        newer[152] = 3;
-        assert!(writable(&image(&[(1001, sealed(newer))])).unwrap_err().contains("reserved"));
+        assert_eq!(differences(&wanted, &with(None)), vec!["downlink"]);
     }
 
     // The firmware counts no fix before 30 s after landing, and runs a block with less as 31
@@ -1493,8 +1485,7 @@ mod tests {
                     park_ms: Some(0),
                     park_wakes: Some(0),
                     times: Some([0; TIMES]),
-                    fhss: Some(Fhss::default()),
-                    lrfhss: false,
+                    fhss: None,
                     older: Vec::new(),
                     reserved_clear: true,
                 }),
@@ -1676,7 +1667,7 @@ mod tests {
             assert!(s.reserved_clear, "{}", image.file);
             // The rates the image carries are the ones radio.json says a fresh build ships,
             // both written by the flight repo from the same config.h.
-            assert_eq!(s.layout, LAYOUT, "{}", image.file);
+            assert_eq!(s.layout, if image.lrfhss { FHSS_LAYOUT } else { LAYOUT }, "{}", image.file);
             let radio = crate::radio::carried().unwrap();
             assert_eq!(s.transmit.as_ref(), Some(&radio.transmit), "{}", image.file);
             assert_eq!(s.log.as_ref(), Some(&radio.log), "{}", image.file);

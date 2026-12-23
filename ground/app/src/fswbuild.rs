@@ -118,7 +118,7 @@ static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // Same flags as tools/emit_firmware.sh, part names as in fsw/firmware. ~13 s each since a new -D
 // forces a reconfigure. Flight images only get the module and the options so config.h edits
-// stick; board settings, the LR-FHSS preset among them, get patched into the block afterwards like
+// stick; board settings, the LR-FHSS values among them, get patched into the block afterwards like
 // the carried image
 pub fn build_part(at: &Path, part: &str, options: Option<Options>) -> Result<Vec<u8>, String> {
     let mut args: Vec<String> = match part {

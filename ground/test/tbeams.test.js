@@ -155,7 +155,7 @@ test('an SDR that hears LR-FHSS says so, and counts it in a row of its own', asy
   p.parts.tbeams.show();
   await pick(p, 'cmd:sdr');
   assert.match(p.text('tb-list'), /SF10 · SF11 · SF12 · LR-FHSS/);
-  assert.match(p.text('tb-sheet'), /Listens on SF10, SF11, SF12 and LR-FHSS/);
+  assert.match(p.text('tb-sheet'), /Listens on SF10, SF11, SF12 and LR-FHSS ?Every LR-FHSS preset on 915\.0 MHz: it reads the format from each packet's header\./);
   assert.match(p.text('tb-sheet'), /This session Downlink Packets .* LR-FHSS 0 0 0 0 — — —/, 'before the first one');
   at.stats.bySf.push({ mod: 'lrfhss', packets: 3, badCrc: 1, headerDamaged: 0, other: 0, lastT: NOW - 4000, lastSnr: -2.5, boards: [9, 14] });
   await pick(p, 'cmd:sdr');

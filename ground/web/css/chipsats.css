@@ -56,6 +56,12 @@
 #screen-chipsats .form > .l { padding-top: 9px; color: var(--color-text-70); }
 #screen-chipsats .form input[type=text] { width: 90px; }
 #screen-chipsats .form select { width: 124px; }
+#screen-chipsats .presets.acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+/* a name can be 40 characters, in one word */
+#screen-chipsats .presets .seg { flex-wrap: wrap; border-radius: 20px; }
+#screen-chipsats .presets button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+#screen-chipsats .hops { display: grid; grid-template-columns: max-content max-content; align-items: center; gap: 8px; margin-top: 8px; }
+#screen-chipsats .form .preset-name { width: 200px; }
 #screen-chipsats .seg { background: var(--color-control); border-color: transparent; padding: 3px; }
 #screen-chipsats .seg button { min-height: 30px; padding: 0 16px; }
 #screen-chipsats .seg button.on { background: var(--color-select-fill); color: #fff; font-weight: 700; }
