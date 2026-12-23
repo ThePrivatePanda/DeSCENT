@@ -457,8 +457,9 @@ impl Fleet {
         self.receivers.len() - 1
     }
 
-    // A header with another id than the last one on this path: the T-Beams have changed places on
-    // the USB, and the counts go with them. RSSI histories stay with the path.
+    // A header with another id than the last one on this path, or on a new path the id of a T-Beam
+    // known on another: they have changed places on the USB, and the counts go with them. RSSI
+    // histories stay with the path.
     fn moved(&mut self, ri: usize, id: &str) {
         let key = self.receivers[ri].key.clone();
         match self.receivers.iter().position(|r| r.id.as_deref() == Some(id)) {
@@ -507,7 +508,11 @@ impl Fleet {
         self.last_moved = None;
         if let Kind::Device { kind: "rxinfo", info, .. } = &ev.kind {
             let id = info.iter().find(|(k, _)| k == "id").map_or("", |(_, v)| v.as_str());
-            if !id.is_empty() && self.receivers[ri].id.as_deref().is_some_and(|had| had != id) {
+            let moved = match self.receivers[ri].id.as_deref() {
+                Some(had) => had != id,
+                None => self.receivers.iter().any(|r| r.id.as_deref() == Some(id)),
+            };
+            if !id.is_empty() && moved {
                 self.moved(ri, id);
             }
         }
@@ -1630,6 +1635,11 @@ mod tests {
         // one not heard before starts from nothing
         feed(&mut f, "rx1", "#DG,RX,v1,id=A1B2C3,sf=12", 60_000.0);
         assert_eq!(counts(&f), [is("rx1", "A1B2C3", 0), is("rx2", "72E53C", 3)]);
+
+        // back on a path the app has not seen
+        feed(&mut f, "rx3", "#DG,RX,v1,id=72E53C,sf=12", 70_000.0);
+        assert_eq!(f.last_moved.as_deref(), Some("rx2"));
+        assert_eq!(counts(&f), [is("rx1", "A1B2C3", 0), (String::from("rx2"), None, 0, 0), is("rx3", "72E53C", 3)]);
     }
 
     #[test]
