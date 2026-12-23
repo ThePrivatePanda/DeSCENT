@@ -681,8 +681,10 @@ impl Printing {
         let top = self.seen.iter().next_back().map(|n| n + 1).unwrap_or(0);
         // before pages the board's record count was its slot count
         let printed = self.slots.or(self.dump.found).unwrap_or(0) as u64;
-        let expected = if wrapped {
-            // the board skips erased sectors and stops each one at its first erased page
+        let from_0 = self.seen.first().is_none_or(|n| *n < SECTOR_SLOTS);
+        let expected = if wrapped || self.dump.raw && !from_0 {
+            // the board skips erased sectors and stops each one at its first erased page. With the
+            // end in the last sector the erased one is sector 0, and the order shows no wrap
             let mut ends: BTreeMap<u64, u64> = BTreeMap::new();
             for n in &self.seen {
                 ends.insert(n / SECTOR_SLOTS, n % SECTOR_SLOTS + 1);
@@ -2018,6 +2020,19 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
         assert!(!report(&d, 0, 0).complete);
         let text = [packet(2 * s, 1, 100), packet(0, 2, 100), found(4, 4, 0, 2)].concat();
         assert_eq!(parse(&text).missing, 2);
+    }
+
+    // The end in the last sector and sector 0 erased ahead of it, so the addresses only go up
+    #[test]
+    fn a_ring_that_ends_at_the_top_of_the_chip_is_whole_without_sector_0() {
+        let s = SECTOR_SLOTS;
+        let text = [packet(s, 1, 100), packet(s + 1, 1, 150), packet(2 * s, 1, 200)].concat();
+        let d = parse(&[text.clone(), found(3, 3, 0, 1)].concat());
+        assert!(!d.wrapped);
+        assert_eq!(d.missing, 0);
+        assert!(report(&d, 0, 0).complete);
+        // sector 0 lost on the way instead
+        assert_eq!(parse(&[text, found(5, 5, 0, 1)].concat()).missing, 2);
     }
 
     #[test]
