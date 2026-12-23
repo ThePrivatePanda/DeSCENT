@@ -13,6 +13,7 @@
 #include "app/Telemetry.h"
 
 using namespace ChipSatSettings;
+using namespace ChipSatDevices::LrFhss;
 
 static int failures = 0;
 
@@ -58,6 +59,10 @@ static void build(uint8_t out[kBlockBytes], uint8_t csid, uint8_t module, uint8_
     for (size_t i = 0; i < 4; i++) r[kRatePercent + i] = pct[i];
     for (size_t i = 0; i < 5; i++) put32(r + kRateInterval + 4 * i, p < kPhases ? ms[i] : fixed[p]);
   }
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  out[kOffFhss] = 0x19;   // Preset A on an even board: 2/3, 3 headers, 3.9 kHz grid, 722.7 kHz, hop ID 256
+  out[kOffFhssBandwidth] = 0x16;
+#endif
   sign(out, goodCrc);
 }
 
@@ -74,15 +79,110 @@ static Parse run(const uint8_t block[kBlockBytes], Settings* out, const char** w
   return parse(block, out, why);
 }
 
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+// Blocks of Preset A on board 2 and Preset B on board 9, HP at SF7 and 14 dBm, made from the layout by a
+// program that shares no code with ours
+static const char* const kPresetBlocks[2] = {
+  "5aa5434849505341544346475aa57b3c060202070e0260ea0000004b322314102700003075000060ea0000c0d4010020bf0200e8030000004b322314102700003075000060ea0000c0d4010020bf020060ea0000004b32231460ea000060ea000060ea000060ea000060ea000032000000004b322314320000003200000032000000320000003200000000000000000000000000000000001900000016001207",
+  "5aa5434849505341544346475aa57b3c060902070e0260ea0000004b322314102700003075000060ea0000c0d4010020bf0200e8030000004b322314102700003075000060ea0000c0d4010020bf020060ea0000004b32231460ea000060ea000060ea000060ea000060ea000032000000004b322314320000003200000032000000320000003200000000000000000000000000000000006b0000000800a0b2"
+};
+
+static void testFhss()
+{
+  uint8_t block[kBlockBytes];
+  Settings got;
+  const char* why = nullptr;
+  for (size_t b = 0; b < 2; b++) {
+    for (size_t i = 0; i < kBlockBytes; i++) {
+      sscanf(kPresetBlocks[b] + 2 * i, "%2hhx", &block[i]);
+    }
+    const Format want = presetFormat(static_cast<uint8_t>(b + 1), b == 0 ? 2 : 9);
+    check(run(block, &got, &why) == Parse::kGood && got.csid == (b == 0 ? 2 : 9) && got.module == kModuleHp &&
+          got.fhss.codingRate == want.codingRate && got.fhss.bandwidth == want.bandwidth && got.fhss.narrowGrid == want.narrowGrid &&
+          got.fhss.headers == want.headers && got.fhss.rotatingHopId == want.rotatingHopId && got.fhss.hopId == want.hopId &&
+          got.fhss.deviceOffset == want.deviceOffset, b == 0 ? "Preset A's block, board 2" : "Preset B's, board 9");
+  }
+
+  // every value of every field, and the hop IDs either side of each limit
+  unsigned taken = 0, refused = 0, wrong = 0;
+  for (unsigned flags = 0; flags < 128; flags++) {
+    for (unsigned bandwidth = 0; bandwidth < 16; bandwidth++) {
+      for (unsigned hopId : {0, 1, 255, 256, 299, 383, 384, 511}) {
+        build(block, 9, kModuleHp, 7, 14);
+        block[152] = static_cast<uint8_t>(flags);
+        block[156] = static_cast<uint8_t>(bandwidth | hopId / 256 << 4);
+        block[157] = static_cast<uint8_t>(hopId);
+        sign(block);
+        const bool narrow = (flags & 16) != 0;
+        const bool rotates = (flags & 32) != 0;
+        // 25.4 kHz has hops from 722.7 kHz up. Up to 62 positions are 3.9 kHz to 183.6 and all of 25.4
+        const bool good = bandwidth <= 9 && (narrow || bandwidth >= 6) &&
+                          hopId < (rotates ? 1U : narrow && bandwidth >= 4 ? 512U : 384U);
+        const bool took = run(block, &got, &why) == Parse::kGood;
+        taken += took ? 1 : 0;
+        refused += took ? 0 : 1;
+        wrong += took != good || (!took && why == nullptr) ? 1 : 0;
+        if (took) {
+          wrong += static_cast<unsigned>(got.fhss.codingRate) != flags % 4 || got.fhss.headers != flags / 4 % 4 + 1 ||
+                   got.fhss.narrowGrid != narrow || got.fhss.rotatingHopId != rotates ||
+                   got.fhss.deviceOffset != ((flags & 64) != 0) || got.fhss.bandwidth != bandwidth || got.fhss.hopId != hopId ? 1 : 0;
+        }
+      }
+    }
+  }
+  printf("       %u blocks taken, %u refused, %u wrong\n", taken, refused, wrong);
+  check(taken > 1000 && refused > 1000 && wrong == 0, "every LR-FHSS field reads back as written, or the block is refused for it");
+
+  struct Refused { size_t at; uint8_t value; const char* says; const char* what; };
+  for (Refused c : {Refused{152, 0x99, "bits", "bit 7 of 152 set"}, Refused{156, 0x36, "bits", "bit 5 of 156 set"},
+                    Refused{156, 0x1A, "bandwidth over 9", "bandwidth 10"}, Refused{152, 0x09, nullptr, "25.4 kHz at 722.7 is fine"},
+                    Refused{156, 0x10, nullptr, "3.9 kHz at 39.1 is fine"}, Refused{152, 0x39, "rotating", "rotating with an ID"},
+                    Refused{kOffLayout, 4, "layout", "layout 4"}, Refused{kOffLayout, 5, "layout", "layout 5"}}) {
+    build(block, 9, kModuleHp, 7, 14);
+    block[c.at] = c.value;
+    sign(block);
+    const bool took = run(block, &got, &why) == Parse::kGood;
+    check(took == (c.says == nullptr) && (took || strstr(why, c.says) != nullptr), c.what);
+  }
+  build(block, 9, kModuleHp, 7, 14);
+  block[152] = 0x09;
+  block[156] = 0x15;
+  sign(block);
+  check(run(block, &got, &why) == Parse::kRejected && strstr(why, "25.4") != nullptr, "25.4 kHz at 386.7 is refused, saying so");
+
+  // the shortest period each coding rate and header count takes, from the bits of the 55 byte packet
+  static const unsigned coded[4] = {555, 693, 924, 1386};
+  unsigned wrongPeriods = 0;
+  for (unsigned rate = 0; rate < 4; rate++) {
+    for (unsigned headers = 1; headers <= 4; headers++) {
+      const unsigned least = (headers * 114 + coded[rate] + 2 * ((coded[rate] + 47) / 48)) * 2048 / 1000 + 100;
+      for (unsigned periodMs : {0U, least - 1, least, 65535U}) {
+        build(block, 9, kModuleHp, 7, 14);
+        block[152] = static_cast<uint8_t>(16 | (headers - 1) << 2 | rate);
+        block[153] = 40;
+        block[154] = periodMs & 0xFF;
+        block[155] = static_cast<uint8_t>(periodMs >> 8);
+        sign(block);
+        const bool took = run(block, &got, &why) == Parse::kGood;
+        wrongPeriods += took != (periodMs != least - 1) ||
+                        (took && (slotPeriodMs(got) != (periodMs == 0 ? 8000 : periodMs) || slotBoards(got) != 40)) ? 1 : 0;
+      }
+    }
+  }
+  check(wrongPeriods == 0, "a period holds the packet and 100 ms at every coding rate and header count, or 0 for 8 s");
+}
+#endif
+
 int main()
 {
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-  // 0 there would look like a LoRa image's block to a tool
-  check(active().fhssPreset == ChipSatConfig::kFhssPresetDefault, "the compiled defaults name the preset");
+  const auto isPresetA = [](const Settings& s) {
+    return s.fhss.codingRate == CodingRate::TwoThirds && s.fhss.headers == 3 && s.fhss.narrowGrid && s.fhss.bandwidth == 6 &&
+           !s.fhss.rotatingHopId && s.fhss.hopId == 299 && !s.fhss.deviceOffset && s.slotBoards == 0 && s.slotPeriodMs == 0;
+  };
+  check(isPresetA(active()), "compiled: Preset A, id 255 being odd");
   begin();
-  check(source() == Source::kBlock && active().fhssPreset == ChipSatConfig::kFhssPresetDefault &&
-        active().slotBoards == 0 && active().slotPeriodMs == 0,
-        "and so does the block in the image, with the boards and the period left 0");
+  check(source() == Source::kBlock && isPresetA(active()), "and so says the block in the image");
 #endif
 
   uint8_t block[kBlockBytes];
@@ -185,34 +285,19 @@ int main()
   sign(block);
   check(run(block, &got, &why) == Parse::kGood, "1 to 19 ms is still fine for transmit: it never was refused");
 
-  // The bytes layout 3 kept log gaps in hold the parked fields from 138, the four times from 144, and
-  // the LR-FHSS image's from 152 (a LoRa one never looks at them), and are reserved from 156
+  // The bytes layout 3 kept log gaps in hold the parked fields from 138, the four times from 144, and are
+  // reserved from 152, where layout 6 has what an LR-FHSS image sends
   build(block, 9, kModuleLe, 12, 15);
   check(kOffParkedWake == 138 && kOffParkedFix == 142 && kOffAirMin == 144 && kOffFixFirst == 146 && kOffFixMore == 148 &&
-        kOffParkedFixTime == 150 && kOffFhssPreset == 152 && kOffSlotBoards == 153 && kOffSlotPeriod == 154 &&
-        block[kOffReserved] == 0 && block[kOffCrc - 1] == 0 && kOffReserved + 2 == kOffCrc,
-        "the parked fields at 138 and 142, the times at 144 to 151, LR-FHSS at 152 to 155, 156 and 157 reserved zero");
-
-  struct Slots { uint8_t preset, boards; uint16_t periodMs; bool good; const char* what; };
-  for (Slots c : {Slots{0, 0, 0, true, "all 0, the defaults"}, Slots{1, 40, 2281, true, "lead, 2281 ms just holds it"},
-                  Slots{0, 0, 2280, false, "2280 ms, too short for lead"}, Slots{2, 255, 3757, true, "ours, 3757 ms just holds it"},
-                  Slots{2, 0, 3756, false, "3756 ms, too short for ours"}, Slots{2, 1, 65535, true, "one board, 65.5 s"},
-                  Slots{3, 0, 0, false, "preset 3"}, Slots{255, 0, 0, false, "preset 255"}}) {
-    build(block, 9, kModuleLe, 12, 15);
-    block[kOffFhssPreset] = c.preset;
-    block[kOffSlotBoards] = c.boards;
-    block[kOffSlotPeriod] = c.periodMs & 0xFF;
-    block[kOffSlotPeriod + 1] = c.periodMs >> 8;
-    sign(block);
-    const Parse said = run(block, &got, &why);
+        kOffParkedFixTime == 150 && kOffReserved == 152,
+        "the parked fields at 138 and 142, the times at 144 to 151");
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-    check((said == Parse::kGood) == c.good && (c.good || why != nullptr) &&
-          (!c.good || (fhssPreset(got) == (c.preset ? c.preset : 1) && slotBoards(got) == (c.boards ? c.boards : 100) &&
-                       slotPeriodMs(got) == (c.periodMs ? c.periodMs : 8000U))), c.what);
+  testFhss();
 #else
-    check(said == Parse::kGood, "a LoRa image takes the block whatever 152 to 155 say");
+  memset(block + kOffReserved, 0xFF, kOffCrc - kOffReserved);
+  sign(block);
+  check(run(block, &got, &why) == Parse::kGood, "a LoRa image takes the block whatever 152 to 157 say");
 #endif
-  }
   build(block, 9, kModuleLe, 12, 15);
   check(run(block, &got, &why) == Parse::kGood && got.parkedWakeMs == 0 && got.parkedFixEvery == 0 &&
         parkedWakeMs(got) == ChipSatConfig::kParkedWakeMsDefault && parkedFixEvery(got) == ChipSatConfig::kParkedFixEveryDefault,
@@ -272,6 +357,9 @@ int main()
   static const uint8_t golden[kBlockBytes] = {
 #include "data/settings_layout4.inc"
   };
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+  check(run(golden, &got, &why) == Parse::kRejected && strstr(why, "layout") != nullptr, "a LoRa image's golden block is refused");
+#else
   check(run(golden, &got, &why) == Parse::kGood, "the golden layout 4 block is accepted");
   const Rate& gt = got.transmit[0];
   const Rate& at = got.transmit[1];
@@ -303,6 +391,7 @@ int main()
   check(run(goldenTimes, &got, &why) == Parse::kGood && got.parkedWakeMs == 90000 && got.parkedFixEvery == 5 &&
         got.airMinS == 60 && got.fixFirstS == 240 && got.fixMoreS == 420 && got.parkedFixS == 90,
         "golden with the times: air 60 s, fixes 240 s then 420 s, a parked search of 90 s");
+#endif
 
   build(block, 0, kModuleLe, 12, 15);
   check(run(block, &got, &why) == Parse::kRejected, "board id 0 is refused");
@@ -334,7 +423,7 @@ int main()
 
   // the magic has to be exactly the agreed bytes, or a tool and the firmware disagree about where
   // the block is
-  check(kMagic[2] == 'C' && kMagic[11] == 'G' && kBlockBytes == 160 && kOffCrc == 158 && kLayoutVersion == 4 &&
+  check(kMagic[2] == 'C' && kMagic[11] == 'G' && kBlockBytes == 160 && kOffCrc == 158 && kLayoutVersion == (ChipSatConfig::kSlottedDownlink ? 6 : 4) &&
         kRateSlots == 4 && kOffRates + kRateBytes * kRateSlots == kOffParkedWake,
         "the layout is the one the dashboard was given");
 

@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "config.h"
+#include "devices/own/LrFhss.h"
 
 // The things that differ between one board and the next: which board it is, which radio module is
 // on it, the spreading factor and transmit power it should use, how often it transmits and logs,
@@ -38,8 +39,13 @@ constexpr uint8_t kMagic[16] = {
 // interval and GPS search (2026-11-30) went into the first six of those without a new layout: a block
 // written before reads 0 there, which is the compiled default. The air minimum and the landed and
 // parked fix windows (2026-12-05) went into the next eight the same way. A reader has to take the
-// layout byte first and only then knows where the CRC is: layout 1 had it at byte 30
+// layout byte first and only then knows where the CRC is: layout 1 had it at byte 30.
+// An LR-FHSS image has layout 6 (2026-12-23), 4 with its own values from byte 152, and takes no other
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+constexpr uint8_t kLayoutVersion = 6;
+#else
 constexpr uint8_t kLayoutVersion = 4;
+#endif
 
 constexpr size_t kPhases = 2;                 // ground, air, as in app/Phase.h
 constexpr size_t kRateSlots = 2 * kPhases;    // ground transmit, air transmit, ground log, air log
@@ -79,14 +85,20 @@ constexpr size_t kOffAirMin      = 144;
 constexpr size_t kOffFixFirst    = 146;
 constexpr size_t kOffFixMore     = 148;
 constexpr size_t kOffParkedFixTime = 150;
-// The LR-FHSS image's own, which a LoRa image never reads: the preset (0 the compiled default, 1 the lab
-// lead's, 2 ours), how many boards share a period (0 is 100) and the period in ms (uint16, 0 is 8000).
-// An LR-FHSS build writes its preset, which is how a tool tells its block from a LoRa one, and 0 in the
-// other two. A LoRa build writes 0 in all three
-constexpr size_t kOffFhssPreset  = 152;
+// Layout 6 only, what the board sends (devices/own/LrFhss.h Format), with no defaults read into a 0. At
+// 152 the coding rate in bits 0 and 1, the headers less 1 in 2 and 3, then a bit each for the 3.9 kHz
+// grid, a hop ID that rotates and the device offset. At 156 the bandwidth in bits 0 to 3 and the fixed
+// hop ID's bit 8 in 4, at 157 the rest of it, 0 when it rotates. The bits left over are 0.
+// Between them how many boards share a period (0 is 100) and the period in ms (uint16, 0 is 8000)
+constexpr size_t kOffFhss        = 152;
 constexpr size_t kOffSlotBoards  = 153;
 constexpr size_t kOffSlotPeriod  = 154;
-constexpr size_t kOffReserved    = 156;  // zero to the CRC
+constexpr size_t kOffFhssBandwidth = 156;
+constexpr size_t kOffFhssHopId   = 157;
+constexpr uint8_t kFhssNarrowGrid = 0x10;
+constexpr uint8_t kFhssRotates    = 0x20;
+constexpr uint8_t kFhssOffset     = 0x40;
+constexpr size_t kOffReserved    = 152;  // layout 4, zero to the CRC
 constexpr uint32_t kLogMinMs     = 20;
 constexpr uint32_t kParkedWakeMinMs = 5000;      // over the 2 s jitter either way, and a wake's own length
 constexpr uint32_t kParkedWakeMaxMs = 3600000;
@@ -131,8 +143,8 @@ struct Settings
   uint16_t fixMoreS;
   uint16_t parkedFixS;
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-  uint8_t  fhssPreset;          // 0 is the default here too
-  uint8_t  slotBoards;
+  ChipSatDevices::LrFhss::Format fhss;
+  uint8_t  slotBoards;          // 0 is the default for these two as well
   uint16_t slotPeriodMs;
 #endif
 };
@@ -184,8 +196,7 @@ uint32_t fixMoreMs(const Settings& settings);
 uint32_t parkedFixMs(const Settings& settings);
 
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-// The preset and the slots in force, 0 read as the compiled default
-uint8_t fhssPreset(const Settings& settings);
+// The slots in force, 0 read as the compiled default
 uint8_t slotBoards(const Settings& settings);
 uint32_t slotPeriodMs(const Settings& settings);
 #endif

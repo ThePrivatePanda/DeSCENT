@@ -198,7 +198,7 @@ static void rfSwitch(bool transmit)
 static LrFhss::Config frameConfig()
 {
   const ChipSatSettings::Settings &s = radioSettings();
-  return LrFhss::presetConfig(ChipSatSettings::fhssPreset(s), s.csid, packetCounter);
+  return LrFhss::packetConfig(s.fhss, s.csid, packetCounter);
 }
 
 static void putHopEntry(uint8_t hop, uint8_t *entry)

@@ -2955,9 +2955,9 @@ static uint16_t counterOf(const std::vector<uint8_t> &sent)
 static void testSlots()
 {
   std::unique_ptr<Board> board = boot(0xFFFFFFFF);
-  check(world.txStart.empty() && countOf("mod=lrfhss preset=lead boards=100 periodms=8000") == 1 &&
+  check(world.txStart.empty() && countOf("mod=lrfhss cr=2/3 hdr=3 grid=3.9 bw=722.7 hop=299 devoff=0 boards=100 periodms=8000") == 1 &&
         countOf("schedule from=poweron atms=300 slotms=4400") == 1,
-        "slots: nothing sent by the setup, the console has the preset, the slots and the schedule's start");
+        "slots: nothing sent by the setup, the console has what it sends, the slots and the schedule's start");
   runUntil(*board, 100000);
   bool inSlot = world.txStart.size() == 12, counted = true;
   for (size_t i = 0; i < world.txStart.size(); ++i) {
@@ -2966,15 +2966,16 @@ static void testSlots()
   }
   check(inSlot, "slots: a packet in each of the board's own from the first on, at the air's 1 s gap");
   check(counted, "the first is counter 0, and the radio has each packet's own counter for its hop ID");
-  check(countOf("send step=start preset=lead hop=299 slotus=") == 12, "and the console the preset, the hop ID and the time into the slot");
+  check(countOf("send step=start hop=299 slotus=") == 12, "and the console the hop ID and the time into the slot");
 
   auto &settings = const_cast<ChipSatSettings::Settings &>(ChipSatSettings::active());
-  settings.fhssPreset = 2;
+  const ChipSatDevices::LrFhss::Format was = settings.fhss;
+  settings.fhss = ChipSatDevices::LrFhss::presetFormat(2, 255);
   runUntil(*board, 120000);
   char hop[48];
-  snprintf(hop, sizeof hop, "preset=ours hop=%u slotus=", ChipSatDevices::LrFhss::rotatingHopId(255, 13));
-  check(countOf(hop) == 1, "preset ours: the hop ID from the packet's counter");
-  settings.fhssPreset = 0;
+  snprintf(hop, sizeof hop, "start hop=%u slotus=", ChipSatDevices::LrFhss::rotatingHopId(255, 13, 384));
+  check(countOf(hop) == 1, "a rotating hop ID: each packet's own, from the packet's counter");
+  settings.fhss = was;
 
   // a pass 60 ms long over a slot's start
   runUntil(*board, 124390);

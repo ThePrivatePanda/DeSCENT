@@ -128,7 +128,17 @@ void FlightController::setup()
     line.field("parkfixs", ChipSatSettings::parkedFixMs(s) / 1000);
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
     line.field("mod", "lrfhss");
-    line.field("preset", ChipSatSettings::fhssPreset(s) == ChipSatDevices::LrFhss::kPresetOurs ? "ours" : "lead");
+    static const char *const rates[4] = {"5/6", "2/3", "1/2", "1/3"};
+    line.field("cr", rates[static_cast<size_t>(s.fhss.codingRate)]);
+    line.field("hdr", s.fhss.headers);
+    line.field("grid", s.fhss.narrowGrid ? "3.9" : "25.4");
+    line.field("bw", ChipSatDevices::LrFhss::kCarriers[s.fhss.bandwidth] * ChipSatDevices::LrFhss::kCarrierKhz, 1);
+    if (s.fhss.rotatingHopId) {
+      line.field("hop", "rotate");
+    } else {
+      line.field("hop", s.fhss.hopId);
+    }
+    line.field("devoff", ChipSatDevices::LrFhss::packetConfig(s.fhss, s.csid, 0).deviceOffset);   // of 488.28 Hz
     line.field("boards", ChipSatSettings::slotBoards(s));
     line.field("periodms", ChipSatSettings::slotPeriodMs(s));
 #endif
@@ -1478,10 +1488,8 @@ void FlightController::transmit(const uint8_t *data, size_t length)
   radio_.setPacketCounter(sentCounter_);
   LOG_D(Tx, "send") {
     const ChipSatSettings::Settings &s = ChipSatSettings::active();
-    const uint8_t preset = ChipSatSettings::fhssPreset(s);
     line.field("step", "start");
-    line.field("preset", preset == ChipSatDevices::LrFhss::kPresetOurs ? "ours" : "lead");
-    line.field("hop", ChipSatDevices::LrFhss::presetConfig(preset, s.csid, sentCounter_).hopId);
+    line.field("hop", ChipSatDevices::LrFhss::packetConfig(s.fhss, s.csid, sentCounter_).hopId);
     if (!asleep_) {
       line.field("slotus", schedule_.sinceSlotUs(system_.clockUs()));   // since the slot began
     }

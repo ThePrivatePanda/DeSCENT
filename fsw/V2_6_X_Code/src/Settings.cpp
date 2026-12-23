@@ -2,10 +2,10 @@
 
 #include "config.h"
 #include "app/Telemetry.h"
-#include "devices/own/LrFhss.h"
 
 using ChipSatTelemetry::calculateCRC16;
 using namespace ChipSatConfig;
+using namespace ChipSatDevices::LrFhss;
 
 namespace ChipSatSettings
 {
@@ -94,10 +94,15 @@ constexpr BlockBytes buildBlock()
     putRate(out.b + kOffRates + kRateBytes * p, defaultTransmit(p));
     putRate(out.b + kOffRates + kRateBytes * (kPhases + p), defaultLog(p));
   }
-  // the parked fields and the times stay 0, the defaults, so a ground app that wants 138 to 157 clear
-  // can still write it
+  // the parked fields, the times and the slots stay 0, the defaults, so a ground app that wants a LoRa
+  // image's 138 to 157 clear can still write it
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-  out.b[kOffFhssPreset] = kFhssPresetDefault;
+  const Format fhss = presetFormat(CHIPSAT_FHSS_PRESET, CHIPSAT_ID);
+  out.b[kOffFhss] = static_cast<uint8_t>(static_cast<uint8_t>(fhss.codingRate) | (fhss.headers - 1) << 2 |
+                                         (fhss.narrowGrid ? kFhssNarrowGrid : 0) | (fhss.rotatingHopId ? kFhssRotates : 0) |
+                                         (fhss.deviceOffset ? kFhssOffset : 0));
+  out.b[kOffFhssBandwidth] = static_cast<uint8_t>(fhss.bandwidth | fhss.hopId >> 8 << 4);
+  out.b[kOffFhssHopId] = fhss.hopId & 0xFF;
 #endif
   const uint16_t crc = calculateCRC16(out.b, kOffCrc);
   out.b[kOffCrc] = crc & 0xFF;
@@ -130,7 +135,7 @@ Settings compiledDefaults()
   out.fixMoreS = 0;
   out.parkedFixS = 0;
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-  out.fhssPreset = kFhssPresetDefault;
+  out.fhss = presetFormat(CHIPSAT_FHSS_PRESET, CHIPSAT_ID);
   out.slotBoards = 0;
   out.slotPeriodMs = 0;
 #endif
@@ -226,13 +231,21 @@ bool usable(const Settings& settings, const char** whyNot)
     return false;
   }
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-  using namespace ChipSatDevices;
-  if (settings.fhssPreset > LrFhss::kPresetOurs) {
-    *whyNot = "an LR-FHSS preset over 2";
+  const Format& fhss = settings.fhss;
+  if (fhss.bandwidth >= kBandwidths) {
+    *whyNot = "an LR-FHSS bandwidth over 9";
     return false;
   }
-  const LrFhss::Config frame = LrFhss::presetConfig(fhssPreset(settings), settings.csid, 0);
-  if (slotPeriodMs(settings) < LrFhss::airtimeUs(frame, sizeof(ChipSatTelemetry::TelemetryPacket)) / 1000 + kSlotMarginMs) {
+  if (!hasHops(fhss.bandwidth, fhss.narrowGrid)) {
+    *whyNot = "a 25.4 kHz grid under 722.7 kHz of bandwidth";
+    return false;
+  }
+  if (fhss.hopId >= (fhss.rotatingHopId ? 1 : hopIds(fhss.bandwidth, fhss.narrowGrid))) {
+    *whyNot = fhss.rotatingHopId ? "a fixed hop ID with a rotating one" : "a hop ID this grid and bandwidth don't have";
+    return false;
+  }
+  const uint32_t onAirMs = airtimeUs(packetConfig(fhss, settings.csid, 0), sizeof(ChipSatTelemetry::TelemetryPacket)) / 1000;
+  if (slotPeriodMs(settings) < onAirMs + kSlotMarginMs) {
     *whyNot = "a slot period shorter than a packet";
     return false;
   }
@@ -284,14 +297,6 @@ uint32_t parkedFixMs(const Settings& settings)
 }
 
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-static_assert(kFhssPresetDefault == ChipSatDevices::LrFhss::kPresetLead || kFhssPresetDefault == ChipSatDevices::LrFhss::kPresetOurs,
-              "CHIPSAT_FHSS_PRESET is 1 or 2");
-
-uint8_t fhssPreset(const Settings& settings)
-{
-  return settings.fhssPreset != 0 ? settings.fhssPreset : kFhssPresetDefault;
-}
-
 uint8_t slotBoards(const Settings& settings)
 {
   return settings.slotBoards != 0 ? settings.slotBoards : kSlotBoardsDefault;
@@ -351,7 +356,19 @@ Parse parse(const uint8_t block[kBlockBytes], Settings* out, const char** whyNot
   wanted.fixMoreS = get16(block + kOffFixMore);
   wanted.parkedFixS = get16(block + kOffParkedFixTime);
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-  wanted.fhssPreset = block[kOffFhssPreset];
+  const uint8_t fhss = block[kOffFhss];
+  const uint8_t bandwidth = block[kOffFhssBandwidth];
+  if ((fhss & 0x80) != 0 || (bandwidth & 0xE0) != 0) {
+    *whyNot = "LR-FHSS bits this firmware does not know";
+    return Parse::kRejected;
+  }
+  wanted.fhss.codingRate = static_cast<CodingRate>(fhss & 0x03);
+  wanted.fhss.headers = static_cast<uint8_t>((fhss >> 2 & 0x03) + 1);
+  wanted.fhss.narrowGrid = (fhss & kFhssNarrowGrid) != 0;
+  wanted.fhss.rotatingHopId = (fhss & kFhssRotates) != 0;
+  wanted.fhss.deviceOffset = (fhss & kFhssOffset) != 0;
+  wanted.fhss.bandwidth = bandwidth & 0x0F;
+  wanted.fhss.hopId = static_cast<uint16_t>((bandwidth & 0x10) << 4 | block[kOffFhssHopId]);
   wanted.slotBoards = block[kOffSlotBoards];
   wanted.slotPeriodMs = get16(block + kOffSlotPeriod);
 #endif

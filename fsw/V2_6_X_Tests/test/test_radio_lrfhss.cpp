@@ -213,12 +213,16 @@ int main()
         chip.carrier == 0x39300000 && irqPriority > 2 && !chip.irqOn,
         "begin: LR-FHSS packets at 488 bit/s, TxDone and the hops on DIO1, 915 MHz, the interrupt under I2C and still off");
 
-  for (uint8_t preset : {LrFhss::kPresetLead, LrFhss::kPresetOurs}) {
-    settings.fhssPreset = preset;
+  // the two presets, then the longest and shortest packets there are
+  const LrFhss::Format formats[4] = {LrFhss::presetFormat(1, 12), LrFhss::presetFormat(2, 12),
+                                     {LrFhss::CodingRate::Third, 9, true, 4, true, 0, true},
+                                     {LrFhss::CodingRate::FiveSixths, 0, true, 1, false, 1, false}};
+  for (const LrFhss::Format &format : formats) {
+    settings.fhss = format;
     unsigned int wrong = 0, late = 0;
     for (uint16_t counter = 0; counter < 40; ++counter) {
       radio.setPacketCounter(counter);
-      const LrFhss::Config config = LrFhss::presetConfig(preset, 12, counter);
+      const LrFhss::Config config = LrFhss::packetConfig(format, 12, counter);
       uint8_t frame[LrFhss::kMaxFrameBytes];
       const size_t bytes = LrFhss::buildFrame(config, payload, sizeof payload, frame);
       const bool started = radio.startTransmit(payload, sizeof payload) == ChipSatPlatform::Status::Ok;
@@ -231,10 +235,10 @@ int main()
       radio.sleep();
       fakeNow += 1000;
     }
-    printf("     %s: 40 packets of %u hops and %u ms, %u wrong, %u with TxDone at another time\n",
-           preset == LrFhss::kPresetLead ? "lead" : "ours", chip.registers[0x0387], radio.timeOnAirMs(55), wrong, late);
+    printf("     40 packets of %u hops and %u ms, %u wrong, %u with TxDone at another time\n", chip.registers[0x0387], radio.timeOnAirMs(55), wrong, late);
     check(wrong == 0 && late == 0, "every hop on air as planned, the interrupt up to a second late, and TxDone ends the packet");
   }
+  settings.fhss = LrFhss::presetFormat(2, 12);
   check(chip.unsafe == 0, "no table entry written while its hop is on air or next");
   check(chip.trespasses == 0, "nothing but the interrupt handler on the SPI while a packet is on air");
 

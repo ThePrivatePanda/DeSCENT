@@ -399,11 +399,13 @@ constexpr uint32_t kSocIntervalMsDefault[5] = {10000, 30000, 60000, 120000, 1800
 constexpr uint32_t kTxIntervalMs = CHIPSAT_TX_INTERVAL_MS;
 
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-// The slots of the LR-FHSS image, in the settings block, where 0 is these
+// What an LR-FHSS image is built to send, 1 the ground app's Preset A and 2 its Preset B
+// (devices/own/LrFhss.h presetFormat). Its settings block then has the values, not the number
 #ifndef CHIPSAT_FHSS_PRESET
 #define CHIPSAT_FHSS_PRESET 1
 #endif
-constexpr uint8_t  kFhssPresetDefault = CHIPSAT_FHSS_PRESET;   // 1 the lab lead's, 2 ours (devices/own/LrFhss.h)
+static_assert(CHIPSAT_FHSS_PRESET == 1 || CHIPSAT_FHSS_PRESET == 2, "CHIPSAT_FHSS_PRESET is 1 or 2");
+// The slots, 0 in the settings block
 constexpr uint8_t  kSlotBoardsDefault = 100;      // slots a period, one per board
 constexpr uint32_t kSlotPeriodMsDefault = 8000;
 // A period has to hold a packet and this, what a missed TxDone costs, or a packet runs into the board's

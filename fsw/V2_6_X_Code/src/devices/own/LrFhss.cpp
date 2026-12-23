@@ -197,11 +197,9 @@ size_t buildFrame(const Config &config, const uint8_t *payload, size_t length, u
 
 uint8_t planHops(const Config &config, size_t length, Hop *hops)
 {
-  // carriers of 488.28 Hz in each bandwidth, and between two positions of the grid
-  constexpr uint16_t carriers[10] = {80, 176, 280, 376, 688, 792, 1480, 1584, 3120, 3224};
   constexpr int32_t carrierSteps = 512;
-  const int32_t cell = config.narrowGrid ? 8 : 52;
-  const int32_t positions = carriers[config.bandwidth] / cell;
+  const int32_t cell = cellCarriers(config.narrowGrid);
+  const int32_t positions = gridPositions(config.bandwidth, config.narrowGrid);
 
   // The hop generator is a shift register over the positions, its polynomial and seed the hop ID
   uint16_t state = 6;

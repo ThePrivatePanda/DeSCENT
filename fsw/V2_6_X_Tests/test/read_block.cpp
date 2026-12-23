@@ -65,6 +65,11 @@ int main(int argc, char** argv)
       }
       printf("    parked          a wake every %u ms, a GPS search every %u wakes%s\n", parkedWakeMs(s), parkedFixEvery(s),
              s.parkedWakeMs == 0 && s.parkedFixEvery == 0 ? " (0 in the block, the defaults)" : "");
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+      printf("    lr-fhss         rate %u  headers %u  grid %s  bandwidth %u  hop ID %u%s  offset %d  boards %u  period %u ms\n",
+             static_cast<unsigned>(s.fhss.codingRate), s.fhss.headers, s.fhss.narrowGrid ? "3.9" : "25.4", s.fhss.bandwidth,
+             s.fhss.hopId, s.fhss.rotatingHopId ? " (rotating)" : "", s.fhss.deviceOffset, slotBoards(s), slotPeriodMs(s));
+#endif
       return 0;
     case Parse::kDamaged:
       printf("  REFUSED, running the values it was built with: %s\n", why);

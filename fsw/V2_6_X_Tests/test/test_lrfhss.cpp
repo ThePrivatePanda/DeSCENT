@@ -96,7 +96,8 @@ static void testHops()
     for (uint8_t bandwidth = 0; bandwidth < 10; ++bandwidth) {
       for (uint16_t hopId = 0; hopId < 512; ++hopId) {
         for (uint8_t headers = 1; headers <= 4; ++headers) {
-          const Config config = {CodingRate::Third, bandwidth, narrow != 0, headers, hopId, static_cast<int8_t>(hopId % 52 - 26)};
+          const Config config = {static_cast<CodingRate>((hopId + headers) % 4), bandwidth, narrow != 0, headers, hopId,
+                                 static_cast<int8_t>(narrow != 0 ? hopId % 8 - 4 : hopId % 52 - 26)};
           const size_t length = 1 + hopId % 60;
           Hop ours[kMaxHops];
           uint16_t theirs[kMaxHops];
@@ -149,7 +150,7 @@ static const Reference kReferences[] = {
 static void testPresets()
 {
   for (const Reference &r : kReferences) {
-    const Config config = presetConfig(r.preset, r.csid, r.counter);
+    const Config config = packetConfig(presetFormat(r.preset, r.csid), r.csid, r.counter);
     uint8_t payload[55], frame[kMaxFrameBytes];
     for (size_t i = 0; i < sizeof payload; ++i) {
       sscanf(r.payload + 2 * i, "%2hhx", &payload[i]);
@@ -169,11 +170,70 @@ static void testPresets()
     }
     const bool same = config.hopId == r.hopId && config.deviceOffset == r.offset && count == r.hops &&
                       frameBits(config, sizeof payload) == r.bits && hex == r.frame && plan == r.plan;
-    printf("     %s csid %u counter %u: hop ID %u, %u hops, %u us on air\n", r.preset == kPresetLead ? "lead" : "ours", r.csid,
+    printf("     %s csid %u counter %u: hop ID %u, %u hops, %u us on air\n", r.preset == 1 ? "A" : "B", r.csid,
            r.counter, config.hopId, count, airtimeUs(config, sizeof payload));
     check(same, "step 4: the preset's hop ID, offset, frame and plan are the reference's");
   }
 }
+
+// Every format a board can be set to, as the block has it: the time on air from the format's own numbers,
+// the board's hop ID and offset, and its 55 byte packet's frame and hops as RadioLib makes them
+static void testFormats()
+{
+  static const unsigned codedFor55[4] = {555, 693, 924, 1386};
+  unsigned formats = 0, refusals = 0, wrongIds = 0, wrongTimes = 0, wrongFrames = 0, wrongPlans = 0, over383 = 0;
+  for (unsigned i = 0; i < 4 * 4 * 2 * kBandwidths * 2 * 2; ++i) {
+    Format format = {static_cast<CodingRate>(i % 4), static_cast<uint8_t>(i / 16 % kBandwidths), i / 160 % 2 != 0,
+                     static_cast<uint8_t>(i / 4 % 4 + 1), i / 320 % 2 != 0, 0, i / 640 != 0};
+    const unsigned cell = format.narrowGrid ? 8 : 52;
+    const unsigned positions = kCarriers[format.bandwidth] / cell;
+    if (!format.narrowGrid && format.bandwidth < 6) {
+      Hop none[kMaxHops];
+      refusals += planHops(packetConfig(format, 9, 0), 55, none) == 0 && !hasHops(format.bandwidth, false) ? 1 : 0;
+      continue;
+    }
+    const unsigned ids = positions <= 62 ? 384 : 512;
+    ++formats;
+    for (uint8_t csid : {1, 2, 9, 128, 255}) {
+      for (uint16_t counter : {0, 1, 777, 65535}) {
+        format.hopId = format.rotatingHopId ? 0 : static_cast<uint16_t>((counter * 7U + csid) % ids);
+        const Config config = packetConfig(format, csid, counter);
+        const unsigned hopId = format.rotatingHopId ? static_cast<uint32_t>((csid * 65536ULL + counter) * 2654435761ULL) / 65536 % ids
+                                                    : format.hopId;
+        wrongIds += config.hopId != hopId || config.deviceOffset != (format.deviceOffset ? csid * 23 % static_cast<int>(cell) - static_cast<int>(cell) / 2 : 0) ? 1 : 0;
+        over383 += config.hopId > 383 ? 1 : 0;
+        const unsigned coded = codedFor55[i % 4];
+        const unsigned bits = format.headers * 114 + coded + 2 * ((coded + 47) / 48);
+        wrongTimes += airtimeUs(config, 55) != bits * 2048 ? 1 : 0;
+
+        uint8_t payload[55], ours[kMaxFrameBytes], theirs[256];
+        fill(payload, sizeof payload, i + csid + counter);
+        const size_t bytes = buildFrame(config, payload, sizeof payload, ours);
+        size_t theirBytes = 0, theirBits = 0, theirHops = 0;
+        LrFhssOracle::buildPacket(oracleParams(config), payload, sizeof payload, theirs, &theirBytes, &theirBits, &theirHops);
+        wrongFrames += bytes == 0 || bytes != theirBytes || memcmp(ours, theirs, bytes) != 0 ? 1 : 0;
+
+        Hop hops[kMaxHops];
+        uint16_t sequence[kMaxHops];
+        bool same = planHops(config, sizeof payload, hops) == theirHops && LrFhssOracle::hopSequence(oracleParams(config), theirHops, sequence);
+        for (size_t hop = 0; same && hop < theirHops; ++hop) {
+          const int index = sequence[hop] - 1 - (sequence[hop] - 1 >= static_cast<int>(positions / 2) ? static_cast<int>(positions) : 0);
+          const int carrier = -index * static_cast<int>(cell) - static_cast<int>((1 + positions % 2) * cell / 2) - config.deviceOffset;
+          same = hops[hop].steps == carrier * 512 + (hop < format.headers && (format.headers - hop) % 2 == 0 ? 256 : 0);
+        }
+        wrongPlans += same ? 0 : 1;
+      }
+    }
+  }
+  printf("     %u formats: %u wrong hop IDs or offsets, %u times on air, %u frames, %u plans; %u packets on hop IDs over 383\n", formats,
+         wrongIds, wrongTimes, wrongFrames, wrongPlans, over383);
+  check(formats == 896 && refusals == 384 && wrongIds == 0 && wrongTimes == 0 && over383 > 0, "every format's time on air, hop ID and device offset, on 5 boards");
+  check(wrongFrames == 0 && wrongPlans == 0, "and its frame and hops are RadioLib's");
+}
+
+// The two presets, and the longest and shortest packets there are
+static const Format kFlown[4] = {presetFormat(1, 7), presetFormat(2, 7), {CodingRate::Third, 9, true, 4, true, 0, true},
+                                 {CodingRate::FiveSixths, 0, true, 1, false, 1, false}};
 
 // The radio: hop k's interrupt comes as hop k starts, and each hop reads its slot then. Interrupts
 // blocked over [blockFrom, blockTo) merge into one flag taken at the end. clock scales the time the
@@ -226,8 +286,8 @@ static Air fly(const Config &config, size_t length, uint32_t blockFrom, uint32_t
 
 static void testRefills()
 {
-  for (uint8_t preset : {kPresetLead, kPresetOurs}) {
-    const Config config = presetConfig(preset, 7, 1);
+  for (const Format &format : kFlown) {
+    const Config config = packetConfig(format, 7, 1);
     const uint32_t airMs = airtimeUs(config, 55) / 1000;
     Air air = fly(config, 55, 0, 0, 1.0, false);
     check(air.stale == 0 && air.unsafe == 0 && air.flagged == hopCount(config, 55) - 1,
@@ -253,7 +313,7 @@ static void testRefills()
   }
   // Over the slack. Hops 16 to 21 start meanwhile, 22 is the next one and never written, and 23 may be
   // the next by the time margin. From 24 on they are right again
-  const Config config = presetConfig(kPresetOurs, 7, 1);
+  const Config config = packetConfig(presetFormat(2, 7), 7, 1);
   const Air air = fly(config, 55, 0, 2600, 1.0, false);
   printf("     blocked the first 2.6 s: %u hops stale\n", air.stale);
   check(air.stale == 8 && air.unsafe == 0, "blocked past the slack, hops 16 to 23 are lost and no more");
@@ -265,6 +325,7 @@ int main()
   testFrames();
   testHops();
   testPresets();
+  testFormats();
   testRefills();
   printf("%s: %d checks, %d failed\n", failures == 0 ? "PASSED" : "FAILED", checks, failures);
   return failures == 0 ? 0 : 1;

@@ -28,27 +28,54 @@ enum class CodingRate : uint8_t { FiveSixths, TwoThirds, Half, Third };
 struct Config
 {
   CodingRate codingRate;
-  uint8_t bandwidth;     // 0 39.06 kHz, 6 722.66, 8 1523.4, 9 1574.2, the rest between
+  uint8_t bandwidth;     // the header's number for it, an index into kCarriers
   bool narrowGrid;       // 3.90625 kHz between positions, otherwise 25.390625
   uint8_t headers;       // 1 to 4
   uint16_t hopId;        // 0 to 383, or 511 from 86 positions up
   int8_t deviceOffset;   // every hop moved down by this many 488.28 Hz
 };
 
-// The two settings a board can have (Settings.h kOffFhssPreset)
-constexpr uint8_t kPresetLead = 1;   // the lab lead's, so his decoder can check our transmitter
-constexpr uint8_t kPresetOurs = 2;   // the fleet's: a hop ID per packet and each board its own place in the grid's cells
+constexpr float    kCarrierKhz = 0.48828125f;
+constexpr uint8_t  kBandwidths = 10;
+constexpr uint16_t kCarriers[kBandwidths] = {80, 176, 280, 376, 688, 792, 1480, 1584, 3120, 3224};
 
-constexpr uint16_t rotatingHopId(uint8_t csid, uint16_t counter)
+// The carriers between two positions of the grid, and the positions
+constexpr uint8_t cellCarriers(bool narrowGrid) { return narrowGrid ? 8 : 52; }
+constexpr uint16_t gridPositions(uint8_t bandwidth, bool narrowGrid) { return kCarriers[bandwidth] / cellCarriers(narrowGrid); }
+constexpr bool hasHops(uint8_t bandwidth, bool narrowGrid) { return narrowGrid || bandwidth >= 6; }   // the wide grid from 722.7 kHz up
+constexpr uint16_t hopIds(uint8_t bandwidth, bool narrowGrid) { return gridPositions(bandwidth, narrowGrid) <= 62 ? 384 : 512; }
+
+// What a board is set to send (Settings.h kOffFhss), the same for its every packet
+struct Format
 {
-  return static_cast<uint16_t>((((static_cast<uint32_t>(csid) << 16 | counter) * 2654435761UL & 0xFFFFFFFFUL) >> 16) % 384);
+  CodingRate codingRate;
+  uint8_t bandwidth;
+  bool narrowGrid;
+  uint8_t headers;
+  bool rotatingHopId;   // another each packet, so two boards on one hop sequence aren't on it again
+  uint16_t hopId;       // 0 when it rotates
+  bool deviceOffset;    // each board its own place in the grid's cells
+};
+
+// What an image is built with, CHIPSAT_FHSS_PRESET: the ground app's Preset A, on which the lab lead's
+// decoder can check our transmitter, and Preset B for a fleet
+constexpr Format presetFormat(uint8_t preset, uint8_t csid)
+{
+  return preset == 2 ? Format{CodingRate::Third, 8, false, 3, true, 0, true}
+                     : Format{CodingRate::TwoThirds, 6, true, 3, false, static_cast<uint16_t>(csid % 2 == 0 ? 256 : 299), false};
 }
 
-constexpr Config presetConfig(uint8_t preset, uint8_t csid, uint16_t counter)
+constexpr uint16_t rotatingHopId(uint8_t csid, uint16_t counter, uint16_t ids)
 {
-  return preset == kPresetOurs
-    ? Config{CodingRate::Third, 8, false, 3, rotatingHopId(csid, counter), static_cast<int8_t>(csid * 23 % 52 - 26)}
-    : Config{CodingRate::TwoThirds, 6, true, 3, static_cast<uint16_t>(csid % 2 == 0 ? 256 : 299), 0};
+  return static_cast<uint16_t>((((static_cast<uint32_t>(csid) << 16 | counter) * 2654435761UL & 0xFFFFFFFFUL) >> 16) % ids);
+}
+
+constexpr Config packetConfig(const Format &format, uint8_t csid, uint16_t counter)
+{
+  const uint8_t cell = cellCarriers(format.narrowGrid);
+  return {format.codingRate, format.bandwidth, format.narrowGrid, format.headers,
+          format.rotatingHopId ? rotatingHopId(csid, counter, hopIds(format.bandwidth, format.narrowGrid)) : format.hopId,
+          static_cast<int8_t>(format.deviceOffset ? csid * 23 % cell - cell / 2 : 0)};
 }
 
 // The payload, its CRC and the coder's 6 bit tail, coded and punctured
@@ -77,8 +104,8 @@ constexpr uint32_t airtimeUs(const Config &config, size_t length)
   return frameBits(config, length) * kSymbolUs;
 }
 
-static_assert(frameBits(presetConfig(kPresetLead, 2, 0), 55) == 1065 && hopCount(presetConfig(kPresetLead, 2, 0), 55) == 18, "lead");
-static_assert(frameBits(presetConfig(kPresetOurs, 2, 0), 55) == 1786 && hopCount(presetConfig(kPresetOurs, 2, 0), 55) == 32, "ours");
+static_assert(frameBits(packetConfig(presetFormat(1, 2), 2, 0), 55) == 1065 && hopCount(packetConfig(presetFormat(1, 2), 2, 0), 55) == 18, "A");
+static_assert(frameBits(packetConfig(presetFormat(2, 2), 2, 0), 55) == 1786 && hopCount(packetConfig(presetFormat(2, 2), 2, 0), 55) == 32, "B");
 
 // The whitened payload, its bytes nibble-swapped as they are sent
 void whiten(const uint8_t *in, size_t length, uint8_t *out);
