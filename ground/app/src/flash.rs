@@ -150,7 +150,6 @@ pub fn backup(port: &str, dir: &Path, broadcast: &crate::ws::Broadcast) -> Resul
     let now = std::time::SystemTime::now();
     let place = crate::layout::folder(dir, crate::layout::RECEIVER_IMAGES, now)?;
     let path = crate::layout::unused(&place.dir, &crate::layout::hhmm(now), &crate::layout::board_word(port), ".bin")?;
-    let dir = place.dir.as_path();
 
     // espflash reads to a file of its own and truncates it, so the chip is taken a
     // piece at a time and the pieces appended. Without this the operator watches one
