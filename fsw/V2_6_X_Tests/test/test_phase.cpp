@@ -1186,8 +1186,8 @@ static void padLanding()
   setSystemSink(nullptr, nullptr);
 }
 
-// Parked, the controller reads the barometer once every 4 s, and more than 3 m off the ground keeps
-// reading it every 200 ms for 10 s (FlightController::watchBarometer). Readings 4 s apart are each
+// Parked, the controller reads the barometer once every 29 s, and more than 3 m off the ground keeps
+// reading it every 200 ms for 10 s (FlightController::watchBarometer). Readings that far apart are each
 // after a gap, so a fall can't show as a descent on them alone; at 200 ms it does
 static void parkedBarometer()
 {
@@ -1196,13 +1196,13 @@ static void parkedBarometer()
   s.paced = true;
   s.run(60000, [](uint32_t) { return 120.0f; }, 0.1f, 0.01f);
   float alt = 120.0f;
-  for (int chunk = 0; chunk < 20; ++chunk) {
-    s.now += 4000;
-    alt -= 32.0f;
+  for (int chunk = 0; chunk < 3; ++chunk) {
+    s.now += 29000;
+    alt -= 232.0f;
     f.imuLost(s.now);
     f.envSample(s.now, alt);
   }
-  check(f.phase() == Phase::Ground && f.aboveGroundM() < -3.0f, "falling 8 m/s read every 4 s: never the descent, but over 3 m off");
+  check(f.phase() == Phase::Ground && f.aboveGroundM() < -3.0f, "falling 8 m/s read every 29 s: never the descent, but over 3 m off");
   const uint32_t from = s.now;
   while (f.phase() != Phase::Air && s.now - from < 10000) {
     s.now += 200;

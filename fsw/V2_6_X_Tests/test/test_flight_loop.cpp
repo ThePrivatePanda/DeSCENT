@@ -1409,8 +1409,8 @@ static void testSetTimes()
 // Parked with a fix held and the settings' parked fields 0, so their defaults: left one wake past the
 // first GPS search, a wake each parked wake interval, one packet and one record each with the held
 // position and the GPS bit clear. The GPS stays in standby but on the search wake, which finds a fresh
-// fix in a second or so. Stop1 between, 4 s at a time with the gauge and a barometer reading after every
-// fifth, everything off
+// fix in a second or so. Stop1 between, 29 s at a time with the gauge and a barometer reading after each,
+// everything off
 static void testAsleep()
 {
   const uint32_t wakeMs = ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
@@ -1469,6 +1469,11 @@ static void testAsleep()
         "default wake interval, give or take 2 s, not the same each time, plus the wake");
   check(searches.size() == 1 && searches[0] <= 1500, "the GPS woken once, on the search wake, on a second or so");
   check(countOf("asleep nexts=") == sent.size(), "one console line a wake");
+  bool counted = true;
+  for (size_t i = 1; i < sent.size(); ++i) {
+    counted = counted && sent[i].packetCounter == static_cast<uint16_t>(sent[i - 1].packetCounter + 1);
+  }
+  check(counted, "the packet counter goes up by one a packet");
 
   const std::vector<uint32_t> records = packetsIn(memory, asleepMs + 1, fakeNow);
   bool ordered = records.size() == sent.size();
@@ -1655,7 +1660,8 @@ static void testAsleepClimb()
         onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseAwake, ChipSatLog::kPartEnv, ChipSatLog::kWhyClimb) &&
         onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseToAir, ChipSatLog::kPartEnv, ChipSatLog::kWhyClimb),
         "parked, carried 30 m up with the IMU still: woken by the climb at the next barometer reading, within 30 s, into the air");
-  check(!board->flash.paused() && !board->imu.sleeping() && fastTx > 5, "and then the air: the chip and the IMU awake, packets at the air's gap");
+  check(!board->flash.paused() && !board->imu.sleeping() && fastTx > 5 && world.gpsOn,
+        "and then the air: the chip, the IMU and the GPS awake, packets at the air's gap");
   check(world.watchdogMs == ChipSatConfig::kWatchdogTimeoutMs, "and the watchdog back at its awake 5 s");
 
   board = asleep();
@@ -1818,7 +1824,8 @@ static void testAsleepImuDead()
   const uint32_t deadMs = fakeNow;
   world.imuStopsAtMs = deadMs;
   runUntil(*board, fakeNow + 5 * (wakeMs + 10000));
-  const size_t wakes = sentAfter(deadMs).size();
+  const std::vector<ChipSatTelemetry::TelemetryPacket> sent = sentAfter(deadMs);
+  const size_t wakes = sent.size();
   printf("     IMU dead: %u wakes, %u pin resets\n", static_cast<unsigned int>(wakes),
          static_cast<unsigned int>(occurrences(world.boot, "pin1 ")));
   check(wakes >= 4 && occurrences(world.boot, "pin1 ") == wakes,
@@ -1826,6 +1833,8 @@ static void testAsleepImuDead()
   check(onChip(ChipSatLog::kSourceSensor, ChipSatLog::kSensorAside, ChipSatLog::kPartImu, ChipSatLog::kWhyAsleep) &&
         captured.find("recover", capturedAt) == std::string::npos && captured.find("awake phase=", capturedAt) == std::string::npos,
         "set aside on the chip, Health touching nothing, and still parked");
+  check(wakes > 0 && (sent.back().sensorValidity & 0x0F) == 0 && (sent.back().sensorValidity & ChipSatTelemetry::kEnvironmentalValidBit) != 0,
+        "the dead IMU's last readings are not sent as valid, the barometer's are");
 }
 
 // The LED, 1 s lit every 30 s. Awake it is turned off by the clock a second later and the loop runs
@@ -2082,7 +2091,7 @@ static void testDeskKnockedOffAir()
   settings.transmit[static_cast<size_t>(ChipSatApp::Phase::Ground)].fixedMs = 5000;
   runUntil(*board, 300000);
   check(txAfter(61000) + 25 <= world.txStart.size(), "transmitting every 8 s from the first gap on");
-  check(!onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseToAir, ChipSatLog::kPartImu, ChipSatLog::kWhyClimb) &&
+  check(!onChip(ChipSatLog::kSourcePhase, ChipSatLog::kPhaseToAir, ChipSatLog::kPartEnv, ChipSatLog::kWhyClimb) &&
         captured.find(": now phase=1") == std::string::npos,
         "knocked on a desk, the barometer 40 m up through every packet: never the air");
   settings.transmit[static_cast<size_t>(ChipSatApp::Phase::Ground)].fixedMs = groundWas;
