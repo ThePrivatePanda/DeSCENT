@@ -1557,7 +1557,7 @@ impl PullCheck {
         match self.settings() {
             Some(s) => {
                 line(out, format!("settings {}{}", s.settings.as_deref().unwrap_or(""), if s.settings_cut { " (line cut short)" } else { "" }));
-                line(out, String::from("  as printed when the board restarted for the pull, flash keeps none. fixedms are transmit gaps, ground first. Log gaps are not printed"));
+                line(out, String::from("  as printed when the board restarted for the pull, flash keeps none. fixedms are transmit gaps, ground first"));
                 if let Some(why) = &s.refused {
                     line(out, format!("  REFUSED: {}, so the block was not used", why));
                 }
@@ -1569,7 +1569,7 @@ impl PullCheck {
         }
         console_text(&self.consoles, false, "  ", out);
         if self.consoles.iter().all(|s| s.watch.is_empty()) {
-            line(out, String::from("sensor recovery and BUS lines: none in this file. They go to the console only, never to flash, so this does not mean there were none"));
+            line(out, String::from("sensor recovery and BUS lines: none in this file. Firmware before 2026-11-08 sends them to the console only, never to flash, so this does not mean there were none"));
         }
         if !self.boots.is_empty() {
             line(out, String::from("boots, worst first:"));
