@@ -604,6 +604,7 @@ fn meaning(e: &dump::SystemEvent) -> &'static str {
         (1, 2) => "In the air the IMU stopped some of its reports but not all. The board does not reset a part that still partly works in the air, so it kept reading it. It resets it if it stops completely, or once on the ground.",
         (1, 3) => "The sensor stayed bad, so the board reset it: a soft reset for the IMU, a restart of the barometer or fuel gauge driver, or reopening the GPS serial port. The detail says whether the driver took the reset.",
         (1, 4) => "The first reset did not bring the sensor back, so the board tried the stronger one: the IMU's reset pin, or a GPS hot start.",
+        (1, 5) if e.reason == 1 => "Asleep after landing the IMU would not wake, not even after a pulse on its reset pin, so the board left it until the next wake (the detail says how long).",
         (1, 5) => "The resets did not bring the sensor back, so the board stopped trying for a while (the detail says how long) and then starts again from the first reset. The wait doubles each time, up to a limit that is shorter in the air.",
         (1, 6) => "The sensor gave a good reading again. The detail says how long it was bad.",
         (1, 7) => "The board pulsed the IMU's reset pin, which restarts the IMU completely. The reason says why: at every boot, before clearing a stuck I2C bus the IMU is blamed for, after the IMU's own restart failed, as the second reset of a bad IMU, or asleep after landing when the IMU would not wake (once a wake).",
@@ -617,7 +618,7 @@ fn meaning(e: &dump::SystemEvent) -> &'static str {
         (2, 7) => "The quarantine ended and the board talks to the part again. One more jam soon puts it straight back in, for twice as long.",
         (3, 1) => "The board decided it was in the air: it writes what was in its RAM ring to the chip, then logs every record at full rate and sends at the air rate. The reason says what decided it.",
         (3, 2) => "The board decided it was on the ground: the log and radio go to their ground rates and the IMU to its slow rate. After a flight this is landed: the board looks for a first good GPS fix, then a while longer for a few more, holds the best of them and parks. With reason pad nothing flew: the board had been on the ground since boot-air ended and lay still by the same rules as a landing, so it counts as landed and does the same. The phase itself does not change then, it was the ground already. The detail is the landing rule that decided.",
-        (3, 3) => "In the air the barometer read a steady fall. While it keeps reading that, the board stays in the air even if the IMU goes quiet.",
+        (3, 3) => "In the air the altitude fell steadily, by the barometer or, with gpsdescent, by the GPS. While it keeps reading that, the board stays in the air even if the IMU goes quiet.",
         (3, 4) => "Every boot starts in boot-air, logging and transmitting at the air's rates, in case the reset came in the middle of a fall. This ended it: the log and radio go to their ground rates. Firmware before 2026-11-16 kept the radio on its ground rate all through boot-air.",
         (3, 5) => "On the ground the IMU read movement, or asleep after landing the board found itself tilted or its IMU said it was moved, so the board stepped the IMU up to its fast rate so the start of a fall is not missed. The phase is still the ground.",
         (3, 6) => "The IMU stayed still long enough after being stepped up, so the board put it back to its slow ground rate. It never went to the air.",
@@ -704,7 +705,7 @@ fn detail_words(e: &dump::SystemEvent) -> String {
         (1, 3 | 4) => String::from(if d == 1 { "the driver said ok" } else { "the driver did not say ok" }),
         (1, 5) => format!("backs off {}", seconds(d as u64)),
         (1, 6) => format!("bad for {}", seconds(d as u64)),
-        (1, 7) => format!("{} after it", plural(d as usize, "failed restart")),
+        (1, 7) => format!("{} before it", plural(d as usize, "failed restart")),
         (1, 8) => String::from(if d == 1 { "ok" } else { "failed" }),
         (2, 1 | 2 | 7) => format!("address 0x{:02X}", d),
         (2, 3) => format!("held back {}", seconds(d as u64)),
@@ -875,17 +876,18 @@ fn ranges(rows: &[(u64, &Decoded)], held: &[(u64, u64)]) -> Vec<Range> {
         .iter()
         .map(|(key, words, unit, bit)| {
             let mut r = Range { key, words, unit, flag: bit.map(|b| VALIDITY_KEYS[b]), lo: None, hi: None, set: 0, clear: 0, held: 0 };
-            // asleep, the same fix again is the held one: firmware since 2026-11-24 sets the flag there
-            // only for a new one
-            let mut last_fix = None;
+            // Asleep, firmware since 2026-11-24 sets the flag only for a new fix, before that on the held
+            // one too. New is one after a record without the flag, or at another place
+            let mut before = None;   // the record before this one in the same spell asleep
             for (ms, d) in rows {
+                let asleep = held.iter().position(|(from, to)| ms >= from && ms <= to);
+                let fix = d.valid[4].then(|| (d.value("lat"), d.value("lon")));
+                let new = before.replace((asleep, fix)).is_some_and(|(spell, last)| spell == asleep && last != fix);
                 if bit.is_some_and(|b| !d.valid[b]) {
                     r.clear += 1;
                     continue;
                 }
-                let fix = (d.value("lat"), d.value("lon"));
-                let same = last_fix.replace(fix) == Some(fix);
-                if *bit == Some(4) && same && held.iter().any(|(from, to)| ms >= from && ms <= to) {
+                if *bit == Some(4) && asleep.is_some() && !new {
                     r.held += 1;
                     continue;
                 }
@@ -1527,7 +1529,7 @@ impl PullCheck {
             line(out, format!("chip id {}", uid));
         }
         if self.from_log {
-            line(out, String::from("read from a log made out of a pull, which keeps no reset causes, no dropped counts and no slot counts: dump.txt has those"));
+            line(out, String::from("read from a log made out of a pull, which keeps no reset causes, no dropped counts, no slot counts and no GPS time anchors: dump.txt has those"));
         } else if self.format == "none" {
             line(out, format!("no log in this file: {} bytes, nothing that reads as a record", self.bytes));
         } else {
@@ -2504,7 +2506,7 @@ pub fn run(args: &[String]) -> i32 {
         match check_path(Path::new(path)) {
             Ok(c) => answers.push(c),
             Err(e) => {
-                println!("{}", e);
+                eprintln!("{}", e);
                 code = 1;
             }
         }
@@ -3180,9 +3182,9 @@ I BOOT 0 c0: start test=flashdump\r\n";
         let text = [
             parked(0, 1000, 424_440_000, 100_000),
             system_detail(1, 0, 6000, [PHASE, 7, 4, 10], 1, 5000, 5000, 2400),
-            parked(2, 40_000, 424_440_000, 100_000),
+            parked(2, 40_000, 424_440_500, 900_000),   // held, the best of several and not the last one logged
             parked(3, 640_000, 424_441_000, 130_000),
-            parked(4, 670_000, 424_441_000, 130_000),
+            parked(4, 1_240_000, 424_441_000, 130_000),
             found(5),
         ]
         .concat();

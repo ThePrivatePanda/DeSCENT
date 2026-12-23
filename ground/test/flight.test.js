@@ -140,7 +140,8 @@ test('a flash track keeps its flags: a held fix is marked and a flag clear is cl
   assert.deepStrictEqual(s.map((x) => x.ok.gps), [true, false, true]);
   assert.deepStrictEqual(s.map((x) => x.held), [false, false, true]);
   const searched = Object.assign({}, tr, { lat: [LAT, null, LAT + 0.0001] });
-  assert.deepStrictEqual(F.fromTrack(searched, [[1100, 2000]]).map((x) => x.held), [false, false, false], 'a new fix found by a wake');
+  assert.deepStrictEqual(F.fromTrack(searched, [[1040, 2000]]).map((x) => x.held), [false, false, false], 'a new fix found by a wake');
+  assert.deepStrictEqual(F.fromTrack(searched, [[1100, 2000]]).map((x) => x.held), [false, false, true], 'the best of several, held from before the park');
   assert.strictEqual(s[2].ok.env, false);
   assert.strictEqual(s[2].baroAlt, 999, 'the value as logged, its flag beside it');
   const h = F.heights(s, 'baro');

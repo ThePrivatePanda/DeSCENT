@@ -50,23 +50,27 @@
   }
 
   // A boot's track from /api/check (check.rs): uptime ms, the validity byte, GPS only where its
-  // flag is set and everything else as logged. held: [fromMs, toMs] spells asleep, where the same fix
-  // again is the held one: firmware since 2026-11-24 sets the flag there only for a new one
+  // flag is set and everything else as logged. held: [fromMs, toMs] spells asleep. Firmware since
+  // 2026-11-24 sets the flag there only for a new fix, before that on the held one too. New is one
+  // after a record without the flag, or at another place (check.rs ranges)
   function fromTrack(tr, held) {
     const out = [];
-    let fix = null;   // the last sample with the flag
     for (let i = 0; i < tr.ms.length; i++) {
       const ms = tr.ms[i];
       const bits = tr.valid[i];
+      const gps = !!(bits & BIT.gps);
+      const asleep = (held || []).find(([a, b]) => ms >= a && ms <= b);
+      const last = out[i - 1];
+      const inSpell = asleep && last && last.ms >= asleep[0];
+      const same = inSpell && last.ok.gps && last.lat === tr.lat[i] && last.lon === tr.lon[i];
       const axes = (a, b, d) => (tr[a][i] === null ? null : [tr[a][i], tr[b][i], tr[d][i]]);
       out.push({
         t: ms / 1000, ms, counter: null, lat: tr.lat[i], lon: tr.lon[i], gpsAlt: tr.gpsAlt[i], baroAlt: tr.envAlt[i],
         q: tr.qr[i] === null ? null : [tr.qr[i], tr.qi[i], tr.qj[i], tr.qk[i]],
         gyro: axes('gx', 'gy', 'gz'), accel: axes('ax', 'ay', 'az'),
-        ok: { gps: !!(bits & BIT.gps), env: !!(bits & BIT.env), quat: !!(bits & BIT.quat), gyro: !!(bits & BIT.gyro), accel: !!(bits & BIT.accel) },
-        held: !!fix && fix.lat === tr.lat[i] && fix.lon === tr.lon[i] && (held || []).some(([a, b]) => ms >= a && ms <= b),
+        ok: { gps, env: !!(bits & BIT.env), quat: !!(bits & BIT.quat), gyro: !!(bits & BIT.gyro), accel: !!(bits & BIT.accel) },
+        held: gps && !!asleep && (!inSpell || same),
       });
-      if (bits & BIT.gps) fix = out[out.length - 1];
     }
     return out;
   }
