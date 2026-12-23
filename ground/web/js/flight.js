@@ -50,9 +50,11 @@
   }
 
   // A boot's track from /api/check (check.rs): uptime ms, the validity byte, GPS only where its
-  // flag is set and everything else as logged. held: [fromMs, toMs] spells on a held fix.
+  // flag is set and everything else as logged. held: [fromMs, toMs] spells asleep, where the same fix
+  // again is the held one: firmware since 2026-11-24 sets the flag there only for a new one
   function fromTrack(tr, held) {
     const out = [];
+    let fix = null;   // the last sample with the flag
     for (let i = 0; i < tr.ms.length; i++) {
       const ms = tr.ms[i];
       const bits = tr.valid[i];
@@ -62,8 +64,9 @@
         q: tr.qr[i] === null ? null : [tr.qr[i], tr.qi[i], tr.qj[i], tr.qk[i]],
         gyro: axes('gx', 'gy', 'gz'), accel: axes('ax', 'ay', 'az'),
         ok: { gps: !!(bits & BIT.gps), env: !!(bits & BIT.env), quat: !!(bits & BIT.quat), gyro: !!(bits & BIT.gyro), accel: !!(bits & BIT.accel) },
-        held: (held || []).some(([a, b]) => ms >= a && ms <= b),
+        held: !!fix && fix.lat === tr.lat[i] && fix.lon === tr.lon[i] && (held || []).some(([a, b]) => ms >= a && ms <= b),
       });
+      if (bits & BIT.gps) fix = out[out.length - 1];
     }
     return out;
   }

@@ -421,7 +421,7 @@
     if (b.end === 'pull') said.push('This boot ended when the board was restarted for the pull, not in a reset of its own.');
     said.push('Up to about 30 s before ' + (b.end === 'pull' ? 'that restart' : 'its reset') + ' may be missing: what was still in the RAM ring and the system events still pooling.');
     if (!b.records) said.push('No records in this boot' + (b.events.length ? ', only its events.' : '.'));
-    if (b.phases.some((s) => s.heldFix)) said.push('While landed asleep the GPS fields are the fix it held, with the valid bit set.');
+    if (b.phases.some((s) => s.heldFix)) said.push('While landed asleep the GPS fields are the fix it held. Current firmware sets their valid bit only when that wake found a new fix, older firmware always did.');
     said.push('On the ground the current firmware keeps one packet record per ground log gap.');
     return '<ul class="holes">' + said.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ul>';
   }

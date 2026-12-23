@@ -773,7 +773,7 @@ struct Segment {
     to_ms: u64,
     phase: &'static str,
     by: Option<dump::SystemEvent>,
-    held_fix: bool,   // asleep: the GPS fields are the fix it held, valid bit and all
+    held_fix: bool,   // asleep: the GPS fields are the fix it held, with older firmware's valid bit set
 }
 
 // imufast and imuslow change the IMU's rate, not the phase, so they are only in the event list
@@ -875,12 +875,17 @@ fn ranges(rows: &[(u64, &Decoded)], held: &[(u64, u64)]) -> Vec<Range> {
         .iter()
         .map(|(key, words, unit, bit)| {
             let mut r = Range { key, words, unit, flag: bit.map(|b| VALIDITY_KEYS[b]), lo: None, hi: None, set: 0, clear: 0, held: 0 };
+            // asleep, the same fix again is the held one: firmware since 2026-11-24 sets the flag there
+            // only for a new one
+            let mut last_fix = None;
             for (ms, d) in rows {
                 if bit.is_some_and(|b| !d.valid[b]) {
                     r.clear += 1;
                     continue;
                 }
-                if *bit == Some(4) && held.iter().any(|(from, to)| ms >= from && ms <= to) {
+                let fix = (d.value("lat"), d.value("lon"));
+                let same = last_fix.replace(fix) == Some(fix);
+                if *bit == Some(4) && same && held.iter().any(|(from, to)| ms >= from && ms <= to) {
                     r.held += 1;
                     continue;
                 }
@@ -944,7 +949,7 @@ struct BootCheck {
     records: usize,
     first_ms: u64,
     last_ms: u64,
-    start_utc: Option<String>,
+    start_utc_ms: Option<u64>,
     anchors: usize,
     anchors_rejected: usize,
     anchor_ms: Vec<u64>,             // every time record's uptime, rejected ones included
@@ -1047,8 +1052,8 @@ impl BootCheck {
         } else {
             out.push_str(&format!("\n  boot {}: no records\n", self.n));
         }
-        match &self.start_utc {
-            Some(at) => line(out, format!("first record {} UTC, GPS time from {}{}", at, plural(self.anchors, "anchor"), rejected(self.anchors_rejected))),
+        match self.start_utc_ms {
+            Some(at) => line(out, format!("first record {} UTC, GPS time from {}{}", utc(at), plural(self.anchors, "anchor"), rejected(self.anchors_rejected))),
             None => line(out, format!("no GPS time in this boot{}", rejected(self.anchors_rejected))),
         }
         line(
@@ -1268,7 +1273,8 @@ impl BootCheck {
             self.records,
             self.first_ms,
             self.last_ms,
-            opt_text(&self.start_utc),
+            // to the ms, which the page's flight clock counts on from
+            opt_text(&self.start_utc_ms.map(|ms| humantime::format_rfc3339_millis(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms)).to_string())),
             self.anchors,
             self.anchors_rejected,
             join_ids(&self.anchor_ms),
@@ -1367,7 +1373,7 @@ fn check_boot(dump: &Dump, b: &dump::BootReport, several_boards: bool) -> BootCh
         records: mine.len(),
         first_ms: b.first_ms,
         last_ms: b.last_ms,
-        start_utc: b.anchored.then(|| utc((b.uptime0_ms + b.first_ms as i64).max(0) as u64)),
+        start_utc_ms: b.anchored.then(|| (b.uptime0_ms + b.first_ms as i64).max(0) as u64),
         anchors: b.anchors_used,
         anchors_rejected: b.anchors_rejected,
         anchor_ms: dump.anchors.iter().filter(|a| a.boot == b.n).map(|a| a.ms).collect(),
