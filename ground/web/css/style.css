@@ -743,8 +743,6 @@ body:not([data-screen="live"]) .live-only { display: none; }
   .charts { grid-template-columns: minmax(0, 1fr); padding: 4px 12px 14px; }
   .tabs { flex-wrap: wrap; }
   .phases { grid-template-columns: minmax(0, 1fr); }
-  .kv { grid-template-columns: minmax(0, auto) minmax(0, auto) minmax(min-content, 1fr); }
-  .kv > div { min-width: 0; overflow-wrap: anywhere; }
   .benchlive .parts { grid-template-columns: minmax(0, 1fr); }
   .datapane input[type=search] { width: 100%; }
   .drawer { border-radius: 0; }
