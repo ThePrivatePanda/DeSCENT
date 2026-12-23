@@ -490,7 +490,7 @@ function fact(label, value, note) {
   el('facts').appendChild(d);
 }
 function note(html) { const p = document.createElement('p'); p.innerHTML = html; el('notes').appendChild(p); }
-el('eyebrow').textContent = `DeSCENT ChipSat · board ${M.board} · drone drop · 6 December 2026 · ${M.flight}`;
+el('eyebrow').textContent = `DeSCENT ChipSat · board ${M.board} · drone drop · ${new Date(M.release_utc * 1000).toISOString().slice(0, 10)} · ${M.flight}`;
 el('title').textContent = `Board ${M.board}, drop ${M.n}`;
 el('lede').innerHTML = `Released at <b>${M.release_hms} UTC</b> from <b>${fmt(H, 1)} m</b> above where it landed, it fell for <b>${fmt(T, 2)} s</b>, spinning at up to <b>${Math.round(M.spin_peak)} °/s</b>. ${M.partner} Everything here comes from the board's own flash log, 20 records a second.`;
 fact('Released from', fmt(H, 1) + ' m', 'barometer: hovering vs settled on the ground');
