@@ -28,7 +28,7 @@ except RadioLib 7.1.2: build.sh fetches that for the bench sketches that use it 
 
 ## Notes
 
-- our own drivers for all five parts by default. The library versions still build, pick them per part in config.h (SparkFun BNO08x 1.0.6, SparkFun u-blox GNSS 2.2.28, Adafruit BME280 2.3.0, Adafruit MAX1704X 1.0.3, RadioLib 7.1.2)
+- our own drivers for all five parts by default. The library versions of the barometer and the gauge can be picked per part in config.h, the other three have fallen behind the flight code and don't build (SparkFun BNO08x 1.0.6, SparkFun u-blox GNSS 2.2.28, Adafruit BME280 2.3.0, Adafruit MAX1704X 1.0.3, RadioLib 7.1.2)
 - two phases, ground and air, and two landed states after a flight, looking for a fix and asleep. The IMU decides and a live altitude has to agree, except a fall: tumbling a second or 150 ms near 0 g is the air at once. A 15 m climb is the air too, and so is the IMU moving half of 2 s: the air at the slightest hint, the ground after a long quiet. A minute with the IMU quiet lands a board at any height. docs/phases.md has every rule
 - a packet every 60 s on the ground and every 1 s in the air, as shipped
 - after any reset it logs as in the air but transmits at the ground rate until it really climbs, for 5 min at most, so a reboot mid-fall keeps the fall
