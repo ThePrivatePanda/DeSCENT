@@ -339,7 +339,10 @@ test('the four times sit beside the parked values, in seconds, 0 or blank is the
 
   for (const [key, value, says] of [
     ['airmin', '3601', /The air minimum has to be 0 to 3600 s, a whole number, 0 for the firmware's 180 s\./],
-    ['fixfirst', '2.5', /The time for a first fix has to be 0 to 3600 s/],
+    ['fixfirst', '2.5', /The time for a first fix has to be 31 to 3600 s, a whole number, or 0 for the firmware's 300 s: no fix counts before 30 s after landing\./],
+    ['fixfirst', '1', /The time for a first fix has to be 31 to 3600 s/],
+    ['fixfirst', '30', /The time for a first fix has to be 31 to 3600 s/],
+    ['fixfirst', '3601', /The time for a first fix has to be 31 to 3600 s/],
     ['fixmore', '-1', /The time for more fixes has to be 0 to 3600 s/],
     ['parkfix', '1801', /The parked GPS search has to be 0 to 1800 s, a whole number, 0 for the firmware's 120 s\./],
     ['parkfix', '1x', /parked GPS search has to be 0 to 1800 s/],
@@ -351,7 +354,7 @@ test('the four times sit beside the parked values, in seconds, 0 or blank is the
     await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
     assert.equal(p.o.flashed, undefined, key + ' ' + value);
   }
-  for (const [key, value] of [['airmin', '3600'], ['fixfirst', '1'], ['parkfix', '1800']]) {
+  for (const [key, value] of [['airmin', '1'], ['airmin', '3600'], ['fixfirst', '0'], ['fixfirst', '31'], ['fixfirst', '3600'], ['fixmore', '1'], ['parkfix', '1800']]) {
     p = await chipsats({ read: FLIGHT, chips });
     await p.fire('screen-chipsats', 'input', { 'data-build': key }, { tagName: 'INPUT', value });
     assert.match(p.sheet(), /data-buildembed="1"(?![^>]*disabled)[^>]*>/, key + ' ' + value);
@@ -1478,4 +1481,15 @@ test('a control still on the page from the board before changes nothing in this 
   await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
   const f = p.o.flashed;
   assert.deepStrictEqual([f.uid, f.csid, f.sf, f.follow1], [UID12, '12', 7, '0']);
+});
+
+test('a board holding a first fix time under 31 s shows it as it is, and only the write is stopped', async () => {
+  const p = await chipsats({ read: readOf(UID9, FLIGHT.firmware, block({ fixFirstS: 20 })), chips: [FLIGHT9] });
+  assert.match(p.sheet(), /data-build="fixfirst" value="20"/);
+  assert.match(p.words(), /First fix within s 20 s/);
+  assert.match(p.sheet(), /data-buildembed="1"[^>]*disabled/);
+  assert.match(p.words(), /no fix counts before 30 s after landing/);
+  await p.fire('screen-chipsats', 'input', { 'data-build': 'fixfirst' }, { tagName: 'INPUT', value: '31' });
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.equal(p.o.flashed.fixfirsts, '31');
 });

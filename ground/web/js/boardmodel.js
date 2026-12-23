@@ -332,10 +332,11 @@
 
   // The four times in the block, in seconds: the box, the block's field, the app's form key, and
   // the firmware's default for 0 (config.h kAirMinMs, kFixFirstMs, kFixMoreMs, kParkedFixMs) and
-  // the most usable() takes (Settings.h).
+  // the most usable() takes (Settings.h). No fix counts before 30 s after landing, so a first fix
+  // time other than 0 starts at 31.
   const TIMES = [
     { key: 'airmin', field: 'airMinS', form: 'airmins', label: 'Air at least', what: 'air minimum', def: 180, max: 3600 },
-    { key: 'fixfirst', field: 'fixFirstS', form: 'fixfirsts', label: 'First fix within', what: 'time for a first fix', def: 300, max: 3600 },
+    { key: 'fixfirst', field: 'fixFirstS', form: 'fixfirsts', label: 'First fix within', what: 'time for a first fix', def: 300, min: 31, max: 3600 },
     { key: 'fixmore', field: 'fixMoreS', form: 'fixmores', label: 'More fixes within', what: 'time for more fixes', def: 300, max: 3600 },
     { key: 'parkfix', field: 'parkFixS', form: 'parkfixs', label: 'Parked search', what: 'parked GPS search', def: 120, max: 1800 },
   ];
@@ -348,7 +349,8 @@
 
   function timeStop(d) {
     const want = draftTimes(d);
-    const t = TIMES.find((t, i) => !Number.isInteger(want[i]) || want[i] < 0 || want[i] > t.max);
+    const t = TIMES.find((t, i) => !Number.isInteger(want[i]) || want[i] < 0 || want[i] > t.max || (want[i] > 0 && want[i] < t.min));
+    if (t && t.min) return 'The ' + t.what + ' has to be ' + t.min + ' to ' + t.max + ' s, a whole number, or 0 for the firmware\'s ' + t.def + ' s: no fix counts before 30 s after landing.';
     return t ? 'The ' + t.what + ' has to be 0 to ' + t.max + ' s, a whole number, 0 for the firmware\'s ' + t.def + ' s.' : '';
   }
 

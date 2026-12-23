@@ -707,7 +707,7 @@ async function buildAndFlash() {
         B.TIMES.map((t) => row(t.label, t.key, 's', String(t.def), differs[t.key], 'firmware default, ' + t.def + ' s',
           settings && settings[t.field], (v) => B.timeWords(t, v))).join('') +
       '</tbody></table></div>' +
-      '<p class="hint">No landing sooner than the air time after going up, then up to the first fix time for a good fix and the more fixes time for 2 more, each up to 3600 s. Each parked search up to 1800 s. Blank or 0 is the firmware\'s own.</p>';
+      '<p class="hint">No landing sooner than the air time after going up, then up to the first fix time for a good fix and the more fixes time for 2 more, each up to 3600 s. The first fix time is at least 31 s, since no fix counts before 30 s after landing. Each parked search up to 1800 s. Blank or 0 is the firmware\'s own.</p>';
   }
 
   // The log level and the frequency, beside the radio settings. Without a tree the carried image
