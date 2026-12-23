@@ -402,8 +402,12 @@
   const LOG_LEVELS = ['nothing', 'errors', '+ warnings', '+ info', '+ debug'];
   const mhzWords = (v) => Number(v).toFixed(1);
 
-  // Every board flown now has the HP module, so one nothing is known about is taken for one
-  const moduleOf = (r) => r.module || 'hp';
+  // The board's module as it was marked, else as its image or its block says. Every board flown now
+  // has the HP module, so one nothing is known about is taken for one
+  function moduleOf(r) {
+    const block = r.onProbe && !state.stale && state.read && state.read.settings;
+    return r.module || (r.fw && r.fw.module) || (block && block.module) || 'hp';
+  }
   // The one carrier the built-in SDR is tuned for (sdr.rs)
   const SDR_MHZ = '915.0';
   // The band the app builds for, in the 0.1 MHz a T-Beam is told, less what LR-FHSS hops either side.

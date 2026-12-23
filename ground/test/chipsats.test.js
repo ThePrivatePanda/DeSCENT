@@ -1709,8 +1709,17 @@ test('LR-FHSS is built at log level 3 unless told otherwise, and LoRa again at w
 });
 
 test('a board whose module is not known is taken for an HP one, and the flash says so to the app', async () => {
-  const p = await chipsats({ read: FLIGHT, chips: [Object.assign({}, FLIGHT9, { module: null })] });
+  const unmarked = { uid: UID9, name: '', module: null, lastSeen: 1, firmware: 'dump' };
+  let p = await chipsats({ chips: [unmarked], storage: KEPT() });
   assert.match(p.sheet(), /data-module="hp" aria-pressed="true"/);
   await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
   assert.deepStrictEqual([p.o.modules, p.o.flashed.module], [[[UID9, 'hp']], 'hp']);
+
+  const noImage = readOf(UID9, { kind: 'unknown', module: null, id: 'aa' }, FLIGHT.settings);
+  for (const read of [FLIGHT, noImage]) {
+    p = await chipsats({ read, chips: [Object.assign({}, unmarked, { firmware: null })] });
+    assert.match(p.sheet(), /data-module="le" aria-pressed="true"/, 'its image or its block says LE');
+    await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+    assert.deepStrictEqual([p.o.modules, p.o.flashed.module], [[[UID9, 'le']], 'le']);
+  }
 });

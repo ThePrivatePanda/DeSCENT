@@ -128,7 +128,7 @@ test('a sensor bench write that cannot go says why beside the button', async () 
   assert.match(p.headWords(), /Write the sensor bench Put the board on the ST-Link and press Read the board\./);
   p = await bench({ chips: [Object.assign({}, FLIGHT9, { module: null })], probes: [PROBE], read: readOf('flight') });
   await p.fire('screen-chipsats', 'click', { 'data-benchwrite': '1' });
-  assert.match(p.headWords(), /Writes the HP sensor bench/, 'a board whose module is not known is taken for an HP one');
+  assert.match(p.headWords(), /Writes the LE sensor bench/, 'a board nobody marked, read as LE');
 });
 
 test('a refused sensor bench write stays on the sheet, not only in a toast', async () => {
