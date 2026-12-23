@@ -2657,6 +2657,34 @@ static void testBurstMotion()
         "moved mid-burst: no more copies, the air's next packet 55 bytes at SF12");
   spreadingFactor(sfWas);
 }
+
+// The shortest parked wake the settings take, 5 s, under the 10 s burst: every burst still goes out whole,
+// and a wake's gauge reading is far enough from the last copy to move the band, here to Low's 20 min
+static void testBurstShortWake()
+{
+  std::unique_ptr<Board> board = asleep(ChipSatSettings::kParkedWakeMinMs);
+  const size_t n = ChipSatConfig::kParkedCopies;
+  world.toaMs = 50;
+  const uint32_t fromMs = fakeNow;
+  runUntil(*board, fromMs + 300000);
+  size_t wakes = 0;
+  bool whole = true;
+  size_t copies = n;
+  for (size_t i = txAfter(fromMs); i < world.sent.size(); ++i) {
+    if (world.sent[i][9] >> 5 == 0) {
+      whole = whole && (wakes == 0 || copies == n);
+      ++wakes;
+      copies = 0;
+    }
+    ++copies;
+  }
+  printf("     a 5 s wake: %u bursts in 5 min\n", static_cast<unsigned int>(wakes));
+  check(whole && wakes >= 15, "a parked wake under the burst's length: every copy of every burst goes out");
+  world.voltsFrom = {{fakeNow, 3.47f}};
+  runUntil(*board, fakeNow + 60000);
+  check(countOf("band band=low was=nominal") == 1, "and the band still follows the cell");
+  parked(0, 0);
+}
 #endif
 
 #if CHIPSAT_BENCH_PARKED
@@ -2764,6 +2792,7 @@ int main()
 {
 #if CHIPSAT_PARKED_BURST
   testBurst();
+  testBurstShortWake();
   if (ChipSatConfig::kWakeOnMotion) {
     testBurstMotion();
   }

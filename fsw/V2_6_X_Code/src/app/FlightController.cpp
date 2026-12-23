@@ -366,7 +366,16 @@ uint32_t FlightController::parkedWakeMs() const
   if (band_ != Band::Nominal) {
     return kParkedWakeLowMs;
   }
-  return gaugeWakeMs_ != 0 ? gaugeWakeMs_ : ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
+  const uint32_t wakeMs = gaugeWakeMs_ != 0 ? gaugeWakeMs_ : ChipSatSettings::parkedWakeMs(ChipSatSettings::active());
+#if CHIPSAT_PARKED_BURST
+  // A wake cuts the running burst off, and its gauge reading only moves the band kQuietAfterTxMs after
+  // the last copy, so with the jitter against it the next wake still comes after both
+  constexpr uint32_t leastMs = kParkedBurstMs + kQuietAfterTxMs + kLandedJitterMs;
+  if (wakeMs < leastMs) {
+    return leastMs;
+  }
+#endif
+  return wakeMs;
 }
 
 bool FlightController::configRadio()

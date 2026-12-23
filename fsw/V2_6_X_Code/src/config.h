@@ -264,7 +264,8 @@ constexpr uint32_t kParkedFixMs = CHIPSAT_PARKED_FIX_S * 1000UL;
 // 1 a burst of the 12-byte ground packet (app/Telemetry.h) at SF7, kParkedCopies copies over
 // kParkedBurstMs. The window is split into one slot per copy and each copy goes at a random moment in
 // its slot, the radio asleep and the MCU in Stop1 between, so two boards waking together don't collide
-// on every copy. The flash log keeps the full record either way. Our radio driver only
+// on every copy. The flash log keeps the full record either way. A parked wake interval too short for
+// the burst is stretched to it, 13 s with these. Our radio driver only
 #ifndef CHIPSAT_PARKED_BURST
 #define CHIPSAT_PARKED_BURST 0
 #endif
