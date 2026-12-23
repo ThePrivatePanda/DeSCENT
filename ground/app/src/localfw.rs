@@ -22,9 +22,11 @@ pub struct Part {
     pub module: Option<&'static str>,
 }
 
-pub const PARTS: [Part; 6] = [
+pub const PARTS: [Part; 8] = [
     Part { name: "flight-le", label: "flight LE", kind: "flight", module: Some("le") },
     Part { name: "flight-hp", label: "flight HP", kind: "flight", module: Some("hp") },
+    Part { name: "flight-le-fhss", label: "LR-FHSS flight LE", kind: "flight", module: Some("le") },
+    Part { name: "flight-hp-fhss", label: "LR-FHSS flight HP", kind: "flight", module: Some("hp") },
     Part { name: "flash_dump", label: "dump firmware", kind: "dump", module: None },
     Part { name: "bench-le", label: "sensor bench LE", kind: "bench", module: Some("le") },
     Part { name: "bench-hp", label: "sensor bench HP", kind: "bench", module: Some("hp") },
@@ -239,6 +241,8 @@ impl Carried {
             parts: vec![
                 ("flight-le", crate::flash::CHIPSAT_FLIGHT_LE),
                 ("flight-hp", crate::flash::CHIPSAT_FLIGHT_HP),
+                ("flight-le-fhss", crate::flash::CHIPSAT_FLIGHT_LE_FHSS),
+                ("flight-hp-fhss", crate::flash::CHIPSAT_FLIGHT_HP_FHSS),
                 ("flash_dump", crate::flash::CHIPSAT_DUMP),
                 ("bench-le", crate::flash::CHIPSAT_BENCH_LE),
                 ("bench-hp", crate::flash::CHIPSAT_BENCH_HP),
@@ -313,6 +317,10 @@ impl Local {
 
     pub fn carried(&self, name: &str) -> Option<&'static [u8]> {
         self.carried.get(name)
+    }
+
+    pub fn lrfhss(&self) -> bool {
+        self.tree.as_deref().is_some_and(fswbuild::has_lrfhss)
     }
 
     fn folder(&self, source: &str) -> PathBuf {
@@ -563,10 +571,11 @@ impl Local {
             None => String::from("null"),
         };
         format!(
-            "{{\"ok\":true,\"tree\":{},\"source\":{},\"parts\":[{}]}}",
+            "{{\"ok\":true,\"tree\":{},\"source\":{},\"parts\":[{}],\"lrfhss\":{}}}",
             q(&self.tree.as_ref().map(|t| t.display().to_string())),
             source,
             parts.join(","),
+            self.lrfhss(),
         )
     }
 }

@@ -68,7 +68,7 @@ fn main() {
     // because cargo reruns this script every time for a path it cannot find.
     let chipsat = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fsw/firmware");
     println!("cargo:rerun-if-changed={}", chipsat.display());
-    for file in ["flash_dump.bin", "flight-le.bin", "flight-hp.bin", "bench-le.bin", "bench-hp.bin", "flight.json", "radio.json"] {
+    for file in ["flash_dump.bin", "flight-le.bin", "flight-hp.bin", "flight-le-fhss.bin", "flight-hp-fhss.bin", "bench-le.bin", "bench-hp.bin", "flight.json", "radio.json"] {
         let at = chipsat.join(file);
         if at.is_file() {
             println!("cargo:rerun-if-changed={}", at.display());
@@ -81,10 +81,15 @@ fn main() {
     let (dump, dump_sha) = image(&chipsat, "flash_dump.bin", "CHIPSAT_DUMP");
     let dump_id = format!("pub static CHIPSAT_DUMP_ID: &str = {:?};\n", dump_sha.get(..16).unwrap_or(""));
 
-    // One flight image per module, and the flight repo's own account of them. Nothing in
+    // One flight image per module and downlink, and the flight repo's own account of them. Nothing in
     // flight.json is read here; the app reads it when it starts.
     let mut flight = String::new();
-    for (file, name) in [("flight-le.bin", "CHIPSAT_FLIGHT_LE"), ("flight-hp.bin", "CHIPSAT_FLIGHT_HP")] {
+    for (file, name) in [
+        ("flight-le.bin", "CHIPSAT_FLIGHT_LE"),
+        ("flight-hp.bin", "CHIPSAT_FLIGHT_HP"),
+        ("flight-le-fhss.bin", "CHIPSAT_FLIGHT_LE_FHSS"),
+        ("flight-hp-fhss.bin", "CHIPSAT_FLIGHT_HP_FHSS"),
+    ] {
         let (decl, sha) = image(&chipsat, file, name);
         flight.push_str(&decl);
         flight.push_str(&format!("pub static {}_SHA256: &str = {:?};\n", name, sha));

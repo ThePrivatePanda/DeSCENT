@@ -33,7 +33,11 @@
 //   144..152 four times in seconds, 0 the compiled default for each: the air minimum, no landing
 //           sooner than this after going up (180 s), landed the time for a first good fix (300 s)
 //           and from it for the rest (300 s), each up to 3600; a parked GPS search (120 s), up to 1800
-//   152..158 reserved, zero
+//   152     LR-FHSS preset, 1 the lab lead's, 2 ours, 0 the image's compiled default (the lead's)
+//   153     boards per period, 0 the default (100)
+//   154..156 period in ms, 0 the default (8000). Only an LR-FHSS image reads these four bytes;
+//           a LoRa image ignores them and is always given zeros
+//   156..158 reserved, zero
 //   158..160 CRC16 over 0..158, low byte first, the same way dump.rs reads a slot's
 //
 // The two parked values came later (2026-11-30) without a new layout, and the four times after
@@ -74,11 +78,15 @@ const RATE_BYTES: usize = 29;
 const PARK_MS_AT: usize = RATES_AT + RATE_BYTES * SLOTS;
 const PARK_WAKES_AT: usize = PARK_MS_AT + 4;
 const TIMES_AT: usize = PARK_WAKES_AT + 2;
-const RESERVED_AT: usize = TIMES_AT + 2 * TIMES;
+const FHSS_AT: usize = TIMES_AT + 2 * TIMES;
+const RESERVED_AT: usize = FHSS_AT + 4;
 // The four times, in the block's order: air minimum, first fix, more fixes, parked search.
 pub const TIMES: usize = 4;
 pub const TIME_WORDS: [&str; TIMES] = ["air minimum", "time for a first fix", "time for more fixes", "parked GPS search"];
 const TIME_MAX_S: [u16; TIMES] = [3600, 3600, 3600, 1800];
+// The LR-FHSS presets from 1 up: what the page calls each, and its 55-byte packet's time on air in
+// ms, rounded up (1065 and 1786 bits at 488.28 bit/s)
+pub const PRESETS: [(&str, i64); 2] = [("Lead's settings", 2182), ("Ours", 3658)];
 // Layouts 2 and 3 had four transmit slots; layout 3's log gaps sat after them.
 const OLD_SLOTS: usize = 4;
 const OLD_LOGS_AT: usize = 138;
@@ -104,6 +112,26 @@ pub struct Rate {
     pub follow: bool,
     pub percent: [u8; BANDS - 1],
     pub interval_ms: [u32; BANDS],
+}
+
+// The block's LR-FHSS bytes, 0 in any of them the image's compiled default.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Fhss {
+    pub preset: u8,
+    pub boards: u8,
+    pub period_ms: u16,
+}
+
+impl Fhss {
+    // "LR-FHSS, Ours, 40 boards per 12 s"
+    fn words(&self) -> String {
+        format!(
+            "LR-FHSS, {}, {} boards per {} s",
+            PRESETS[self.preset as usize - 1].0,
+            if self.boards == 0 { 100 } else { self.boards },
+            if self.period_ms == 0 { 8.0 } else { self.period_ms as f64 / 1000.0 }
+        )
+    }
 }
 
 // A slot of layout 2 or 3 that is not its phase's slot 0 or 1 and differs from it. Those were
@@ -136,6 +164,11 @@ pub struct Settings {
     pub park_wakes: Option<u16>,
     // The four times in seconds, TIME_WORDS's order. None before layout 4, 0 the default.
     pub times: Option<[u16; TIMES]>,
+    // None before layout 4.
+    pub fhss: Option<Fhss>,
+    // Whether the board sends LR-FHSS. The block says it only by its preset, so a caller that
+    // recognised the image around it sets this.
+    pub lrfhss: bool,
     pub older: Vec<OlderSlot>,
     // False means something this layout calls reserved is in use, and a writer that
     // patched the block would be overwriting it without knowing what it is.
@@ -167,6 +200,13 @@ pub struct Asked {
     pub park_ms: u32,
     pub park_wakes: u16,
     pub times: [u16; TIMES],
+    pub fhss: Option<Fhss>,   // None for a LoRa image
+}
+
+impl Asked {
+    pub fn downlink_words(&self) -> String {
+        self.fhss.map(|f| f.words()).unwrap_or_else(|| format!("SF{}", self.sf))
+    }
 }
 
 // A band as the page's row says it: above 75 %, to 50 %, to 35 %, to 20 %, below 20 %.
@@ -227,6 +267,9 @@ pub fn differences(wanted: &Settings, on_board: &Settings) -> Vec<String> {
         (wanted.tx_interval_ms != on_board.tx_interval_ms && wanted.transmit.is_none(), "transmit gaps"),
         (wanted.park_ms != on_board.park_ms, "parked wake interval"),
         (wanted.park_wakes != on_board.park_wakes, "parked wakes per GPS search"),
+        (wanted.fhss.map(|f| f.preset) != on_board.fhss.map(|f| f.preset), "LR-FHSS preset"),
+        (wanted.fhss.map(|f| f.boards) != on_board.fhss.map(|f| f.boards), "LR-FHSS boards per period"),
+        (wanted.fhss.map(|f| f.period_ms) != on_board.fhss.map(|f| f.period_ms), "LR-FHSS period"),
     ];
     let mut out: Vec<String> = checks.iter().filter(|(off, _)| *off).map(|(_, word)| word.to_string()).collect();
     for (t, word) in TIME_WORDS.iter().enumerate() {
@@ -298,6 +341,8 @@ fn decode_v1(b: &[u8]) -> Result<Found, String> {
         park_ms: None,
         park_wakes: None,
         times: None,
+        fhss: None,
+        lrfhss: false,
         older: Vec::new(),
         reserved_clear: b[26..V1_CRC_AT].iter().all(|v| *v == 0),
     }))
@@ -398,6 +443,24 @@ pub fn new_times_trouble(times: &[i64; TIMES]) -> Option<String> {
     times_trouble(times)
 }
 
+// What a preset, a number of boards and a period in ms have to be to go in a block. A period
+// shorter than one packet has no slot to send it in.
+pub fn fhss_trouble(preset: i64, boards: i64, period_ms: i64) -> Option<String> {
+    let Some((name, air_ms)) = usize::try_from(preset).ok().and_then(|p| PRESETS.get(p.wrapping_sub(1))) else {
+        return Some(format!("LR-FHSS preset {}, which has to be 1 or 2", preset));
+    };
+    if !(0..=255).contains(&boards) {
+        return Some(format!("{} boards per period, which has to be 1 to 255, or 0 for the default", boards));
+    }
+    if period_ms != 0 && !(*air_ms..=65_535).contains(&period_ms) {
+        return Some(format!(
+            "a period of {} ms, which has to be 0 or {} to 65535: a packet on {} is {} ms on air",
+            period_ms, air_ms, name, air_ms
+        ));
+    }
+    None
+}
+
 // Layout 4.
 fn decode_v4(b: &[u8]) -> Result<Found, String> {
     let (csid, module, sf, dbm, set_by) = decode_head(b, LAYOUT)?;
@@ -418,6 +481,7 @@ fn decode_v4(b: &[u8]) -> Result<Found, String> {
     if let Some(t) = times_trouble(&times.map(i64::from)) {
         return Err(format!("the settings block on the board has {}, so the board is running the values it was built with", t));
     }
+    let fhss = Fhss { preset: b[FHSS_AT], boards: b[FHSS_AT + 1], period_ms: u16::from_le_bytes([b[FHSS_AT + 2], b[FHSS_AT + 3]]) };
     Ok(Found::Block(Settings {
         layout: LAYOUT,
         csid,
@@ -431,8 +495,10 @@ fn decode_v4(b: &[u8]) -> Result<Found, String> {
         park_ms: Some(park_ms),
         park_wakes: Some(park_wakes),
         times: Some(times),
+        fhss: Some(fhss),
+        lrfhss: fhss.preset != 0,
         older: Vec::new(),
-        reserved_clear: b[RESERVED_AT..CRC_AT].iter().all(|v| *v == 0),
+        reserved_clear: b[RESERVED_AT..CRC_AT].iter().all(|v| *v == 0) && fhss.preset as usize <= PRESETS.len(),
     }))
 }
 
@@ -484,6 +550,8 @@ fn decode_v2(b: &[u8], layout: u8) -> Result<Found, String> {
         park_ms: None,
         park_wakes: None,
         times: None,
+        fhss: None,
+        lrfhss: false,
         older,
         reserved_clear,
     }))
@@ -570,6 +638,9 @@ pub fn patch(image: &[u8], at: usize, asked: &Asked) -> Result<Vec<u8>, String> 
     if let Some(t) = new_times_trouble(&asked.times.map(i64::from)) {
         return Err(format!("not written: {}", t));
     }
+    if let Some(t) = asked.fhss.and_then(|f| fhss_trouble(f.preset as i64, f.boards as i64, f.period_ms as i64)) {
+        return Err(format!("not written: {}", t));
+    }
     let mut out = image.to_vec();
     let b = &mut out[at..at + SIZE];
     b[16] = LAYOUT;
@@ -591,6 +662,10 @@ pub fn patch(image: &[u8], at: usize, asked: &Asked) -> Result<Vec<u8>, String> 
     for (t, v) in asked.times.iter().enumerate() {
         b[TIMES_AT + 2 * t..TIMES_AT + 2 * t + 2].copy_from_slice(&v.to_le_bytes());
     }
+    let fhss = asked.fhss.unwrap_or_default();
+    b[FHSS_AT] = fhss.preset;
+    b[FHSS_AT + 1] = fhss.boards;
+    b[FHSS_AT + 2..RESERVED_AT].copy_from_slice(&fhss.period_ms.to_le_bytes());
     b[RESERVED_AT..CRC_AT].fill(0);
     let crc = crc16(&b[..CRC_AT]);
     b[CRC_AT..].copy_from_slice(&crc.to_le_bytes());
@@ -645,6 +720,10 @@ fn time_json(times: &Option<[u16; TIMES]>, t: usize) -> String {
     times.map(|v| v[t].to_string()).unwrap_or_else(|| String::from("null"))
 }
 
+fn fhss_json(s: &Settings, field: fn(Fhss) -> u16) -> String {
+    s.fhss.map(|f| field(f).to_string()).unwrap_or_else(|| String::from("null"))
+}
+
 impl Found {
     // As /api/chip/read gives it under "settings". A layout this build does not know and
     // a damaged block give nothing here; the caller says what is there in words.
@@ -652,7 +731,7 @@ impl Found {
         match self {
             Found::Nothing | Found::Layout(_) | Found::Damaged => String::from("null"),
             Found::Block(s) => format!(
-                "{{\"layoutVersion\":{},\"csid\":{},\"module\":\"{}\",\"sf\":{},\"dbm\":{},\"setBy\":\"{}\",\"txIntervalMs\":{},\"transmit\":{},\"log\":{},\"parkMs\":{},\"parkWakes\":{},\"airMinS\":{},\"fixFirstS\":{},\"fixMoreS\":{},\"parkFixS\":{},\"olderSlots\":[{}],\"reservedClear\":{}}}",
+                "{{\"layoutVersion\":{},\"csid\":{},\"module\":\"{}\",\"sf\":{},\"dbm\":{},\"setBy\":\"{}\",\"txIntervalMs\":{},\"transmit\":{},\"log\":{},\"parkMs\":{},\"parkWakes\":{},\"airMinS\":{},\"fixFirstS\":{},\"fixMoreS\":{},\"parkFixS\":{},\"downlink\":\"{}\",\"preset\":{},\"slotBoards\":{},\"slotMs\":{},\"olderSlots\":[{}],\"reservedClear\":{}}}",
                 s.layout,
                 s.csid,
                 s.module,
@@ -668,6 +747,10 @@ impl Found {
                 time_json(&s.times, 1),
                 time_json(&s.times, 2),
                 time_json(&s.times, 3),
+                if s.lrfhss { "lrfhss" } else { "lora" },
+                fhss_json(s, |f| f.preset as u16),
+                fhss_json(s, |f| f.boards as u16),
+                fhss_json(s, |f| f.period_ms),
                 s.older
                     .iter()
                     .map(|o| format!(
@@ -840,6 +923,7 @@ mod tests {
             park_ms: 0,
             park_wakes: 0,
             times: [0; TIMES],
+            fhss: None,
         }
     }
 
@@ -897,13 +981,15 @@ mod tests {
                 park_ms: Some(0),
                 park_wakes: Some(0),
                 times: Some([0; TIMES]),
+                fhss: Some(Fhss::default()),
+                lrfhss: false,
                 older: Vec::new(),
                 reserved_clear: true,
             })
         );
         let j = found.json();
         assert!(j.starts_with("{\"layoutVersion\":4,\"csid\":7,\"module\":\"hp\",\"sf\":9,\"dbm\":-4,\"setBy\":\"tool\",\"txIntervalMs\":30000,\"transmit\":[{\"fixedMs\":300000,\"follow\":true,\"percent\":[90,60,30,5],\"intervalMs\":[5000,20000,60000,90000,200000]},{\"fixedMs\":30000,"), "{}", j);
-        assert!(j.ends_with("\"log\":[{\"fixedMs\":10000,\"follow\":false,\"percent\":[75,50,35,20],\"intervalMs\":[10000,10000,10000,10000,10000]},{\"fixedMs\":50,\"follow\":true,\"percent\":[70,40,20,10],\"intervalMs\":[50,100,200,500,1000]}],\"parkMs\":0,\"parkWakes\":0,\"airMinS\":0,\"fixFirstS\":0,\"fixMoreS\":0,\"parkFixS\":0,\"olderSlots\":[],\"reservedClear\":true}"), "{}", j);
+        assert!(j.ends_with("\"log\":[{\"fixedMs\":10000,\"follow\":false,\"percent\":[75,50,35,20],\"intervalMs\":[10000,10000,10000,10000,10000]},{\"fixedMs\":50,\"follow\":true,\"percent\":[70,40,20,10],\"intervalMs\":[50,100,200,500,1000]}],\"parkMs\":0,\"parkWakes\":0,\"airMinS\":0,\"fixFirstS\":0,\"fixMoreS\":0,\"parkFixS\":0,\"downlink\":\"lora\",\"preset\":0,\"slotBoards\":0,\"slotMs\":0,\"olderSlots\":[],\"reservedClear\":true}"), "{}", j);
         assert_eq!(by_battery.words(TRANSMIT_ZERO_WORDS), "by battery: 5 s above 90 %, 20 s to 60 %, 60 s to 30 %, 90 s to 5 %, then 200 s (300 s when the gauge cannot be read)");
         assert_eq!(rate(1_000, false).words(TRANSMIT_ZERO_WORDS), "every 1 s");
         assert_eq!(rate(0, false).words(TRANSMIT_ZERO_WORDS), "back to back");
@@ -964,7 +1050,7 @@ mod tests {
         assert_eq!((s.layout, s.csid, s.module, s.sf, s.dbm, s.set_by, s.tx_interval_ms, s.reserved_clear), (1, 12, "le", 9, 14, "tool", 500, true));
         assert_eq!((s.transmit.clone(), s.log.clone()), (None, None));
         assert!(found.json().starts_with("{\"layoutVersion\":1,"));
-        assert!(found.json().contains("\"txIntervalMs\":500,\"transmit\":null,\"log\":null,\"parkMs\":null,\"parkWakes\":null,\"airMinS\":null,\"fixFirstS\":null,\"fixMoreS\":null,\"parkFixS\":null,\"olderSlots\":[],"));
+        assert!(found.json().contains("\"txIntervalMs\":500,\"transmit\":null,\"log\":null,\"parkMs\":null,\"parkWakes\":null,\"airMinS\":null,\"fixFirstS\":null,\"fixMoreS\":null,\"parkFixS\":null,\"downlink\":\"lora\",\"preset\":null,\"slotBoards\":null,\"slotMs\":null,\"olderSlots\":[],"));
         // Its CRC is at 30, and what follows it is whatever the image held: not read.
         let mut flipped_tail = image(&[(1001, b.clone())]);
         flipped_tail[1001 + 40] ^= 0xFF;
@@ -1268,6 +1354,57 @@ mod tests {
         assert!(Found::Block(s).json().contains("\"airMinS\":null,\"fixFirstS\":null,\"fixMoreS\":null,\"parkFixS\":null,"));
     }
 
+    #[test]
+    fn the_lr_fhss_bytes_are_read_written_and_refused_and_a_lora_write_leaves_them_zero() {
+        let before = image(&[(1001, block4(9, 2, 7, 14, 1, &transmit(1000), &log()))]);
+        let (at, s) = writable(&before).unwrap();
+        assert_eq!((s.fhss, s.lrfhss), (Some(Fhss::default()), false));
+        let lora = patch(&before, at, &asked()).unwrap();
+        assert_eq!(lora[at + 152..at + 158], [0; 6]);
+
+        for fhss in [
+            Fhss { preset: 1, boards: 0, period_ms: 0 },
+            Fhss { preset: 2, boards: 40, period_ms: 12_000 },
+            Fhss { preset: 1, boards: 255, period_ms: 2182 },
+            Fhss { preset: 2, boards: 1, period_ms: u16::MAX },
+        ] {
+            let after = patch(&before, at, &Asked { fhss: Some(fhss), ..asked() }).unwrap();
+            let [low, high] = fhss.period_ms.to_le_bytes();
+            assert_eq!(after[at + 152..at + 158], [fhss.preset, fhss.boards, low, high, 0, 0]);
+            let (_, s) = writable(&after).unwrap();
+            assert_eq!((s.fhss, s.lrfhss, s.reserved_clear), (Some(fhss), true, true));
+            // the same board given LoRa again has nothing left of it
+            assert_eq!(patch(&after, at, &asked()).unwrap(), lora);
+        }
+        let set = Fhss { preset: 2, boards: 40, period_ms: 12_000 };
+        let Found::Block(wanted) = find(&patch(&before, at, &Asked { fhss: Some(set), ..asked() }).unwrap()).unwrap() else { panic!() };
+        assert!(Found::Block(wanted.clone()).json().contains("\"downlink\":\"lrfhss\",\"preset\":2,\"slotBoards\":40,\"slotMs\":12000,"));
+
+        for (preset, boards, period_ms, says) in [
+            (0, 0, 0, "LR-FHSS preset 0, which has to be 1 or 2"),
+            (3, 0, 0, "LR-FHSS preset 3"),
+            (1, 0, 2181, "a period of 2181 ms, which has to be 0 or 2182 to 65535"),
+            (2, 0, 3657, "a packet on Ours is 3658 ms on air"),
+        ] {
+            let e = patch(&before, at, &Asked { fhss: Some(Fhss { preset, boards, period_ms }), ..asked() }).unwrap_err();
+            assert!(e.starts_with("not written: ") && e.contains(says), "{}", e);
+        }
+        assert!(fhss_trouble(1, 256, 0).is_some() && fhss_trouble(1, -1, 0).is_some() && fhss_trouble(1, 0, 65_536).is_some());
+
+        for (word, change) in [
+            ("LR-FHSS preset", Fhss { preset: 1, ..set }),
+            ("LR-FHSS boards per period", Fhss { boards: 0, ..set }),
+            ("LR-FHSS period", Fhss { period_ms: 0, ..set }),
+        ] {
+            assert_eq!(differences(&wanted, &Settings { fhss: Some(change), ..wanted.clone() }), vec![word]);
+        }
+
+        // A preset this build has no name for is something newer's, and is not written over.
+        let mut newer = block4(9, 2, 7, 14, 1, &transmit(1000), &log());
+        newer[152] = 3;
+        assert!(writable(&image(&[(1001, sealed(newer))])).unwrap_err().contains("reserved"));
+    }
+
     // The firmware counts no fix before 30 s after landing, and runs a block with less as 31
     #[test]
     fn a_first_fix_time_no_fix_can_meet_is_not_written() {
@@ -1305,7 +1442,7 @@ mod tests {
     }
 
     fn asked() -> Asked {
-        Asked { csid: 12, sf: 9, dbm: 20, transmit: transmit(1000), log: log(), park_ms: 0, park_wakes: 0, times: [0; 4] }
+        Asked { csid: 12, sf: 9, dbm: 20, transmit: transmit(1000), log: log(), park_ms: 0, park_wakes: 0, times: [0; 4], fhss: None }
     }
 
     #[test]
@@ -1337,6 +1474,8 @@ mod tests {
                     park_ms: Some(0),
                     park_wakes: Some(0),
                     times: Some([0; TIMES]),
+                    fhss: Some(Fhss::default()),
+                    lrfhss: false,
                     older: Vec::new(),
                     reserved_clear: true,
                 }),
@@ -1355,10 +1494,10 @@ mod tests {
             Rate { fixed_ms: 20, follow: true, percent: [80, 40, 20, 10], interval_ms: [0, 20, 21, u32::MAX, 3_600_000] },
             flat(u32::MAX),
         ];
-        let odd = patch(&before, at, &Asked { csid: 1, sf: 12, dbm: -9, transmit: odd_tx.clone(), log: odd_log.clone(), park_ms: 0, park_wakes: 0, times: [0; 4] }).unwrap();
+        let odd = patch(&before, at, &Asked { csid: 1, sf: 12, dbm: -9, transmit: odd_tx.clone(), log: odd_log.clone(), park_ms: 0, park_wakes: 0, times: [0; 4], fhss: None }).unwrap();
         assert_eq!(odd[1001..1001 + SIZE], block4(1, 2, 12, -9, 2, &odd_tx, &odd_log)[..]);
         // Patching what a tool already set works the same way.
-        let again = patch(&after, at, &Asked { csid: 13, sf: 7, dbm: 14, transmit: transmit(0), log: log(), park_ms: 0, park_wakes: 0, times: [0; 4] }).unwrap();
+        let again = patch(&after, at, &Asked { csid: 13, sf: 7, dbm: 14, transmit: transmit(0), log: log(), park_ms: 0, park_wakes: 0, times: [0; 4], fhss: None }).unwrap();
         assert_eq!(again[1001..1001 + SIZE], block4(13, 2, 7, 14, 2, &transmit(0), &log())[..]);
         // A table the firmware would refuse is not written, whichever slot it is in.
         let mut bad = asked();

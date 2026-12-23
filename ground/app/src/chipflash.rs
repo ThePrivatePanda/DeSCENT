@@ -185,6 +185,7 @@ pub struct Known {
 
 pub struct FlightImage {
     pub module: &'static str,
+    pub lrfhss: bool,
     pub bytes: &'static [u8],
     pub id: String,                // as /api/health gives it
     // Where the image keeps its settings block. Those 32 bytes are rewritten on a board
@@ -215,6 +216,7 @@ impl Known {
                 .into_iter()
                 .map(|i| FlightImage {
                     module: i.module,
+                    lrfhss: i.lrfhss,
                     bytes: i.bytes,
                     id: i.id().to_string(),
                     block_at: settings::locate(i.bytes).ok().flatten(),
@@ -248,13 +250,14 @@ pub struct Firmware {
     pub kind: &'static str,             // "dump", "flight", "bench" or "unknown"
     pub current: bool,                  // for dump: it is the image this build carries
     pub module: Option<&'static str>,   // for flight and bench: which module the image is built for
+    pub lrfhss: bool,                   // for flight
     pub id: Option<String>,
     pub built: Option<crate::localfw::Identity>,
 }
 
 impl Firmware {
     fn unknown() -> Firmware {
-        Firmware { kind: "unknown", current: false, module: None, id: None, built: None }
+        Firmware { kind: "unknown", current: false, module: None, lrfhss: false, id: None, built: None }
     }
 
     fn built_json(&self) -> String {
@@ -274,9 +277,10 @@ impl Firmware {
                 self.built_json()
             ),
             ("flight", Some(module)) | ("bench", Some(module)) => format!(
-                "{{\"kind\":\"{}\",\"module\":\"{}\",\"id\":\"{}\"{}}}",
+                "{{\"kind\":\"{}\",\"module\":\"{}\",{}\"id\":\"{}\"{}}}",
                 self.kind,
                 module,
+                if self.lrfhss { "\"downlink\":\"lrfhss\"," } else { "" },
                 esc(self.id.as_deref().unwrap_or("")),
                 self.built_json()
             ),
@@ -335,6 +339,7 @@ pub fn recognise(image: &[u8], known: &Known) -> Firmware {
         kind: p.kind,
         current,
         module: p.module.or(carried.module),
+        lrfhss: p.name.ends_with("-fhss"),
         id: carried.id.clone().or_else(|| Some(b.id().to_string())),
         built: Some(b.clone()),
     }
@@ -365,10 +370,10 @@ fn recognise_carried(image: &[u8], known: &Known) -> Firmware {
     }
     // no settings block, so exact bytes
     if let Some((module, bytes)) = known.bench.iter().find(|(_, b)| !b.is_empty() && image.starts_with(b)) {
-        return Firmware { kind: "bench", current: true, module: Some(*module), id: id(&sha256(bytes)), built: None };
+        return Firmware { kind: "bench", current: true, module: Some(*module), lrfhss: false, id: id(&sha256(bytes)), built: None };
     }
     match known.flight.iter().find(|f| is_flight(image, f)) {
-        Some(f) => Firmware { kind: "flight", current: false, module: Some(f.module), id: Some(f.id.clone()), built: None },
+        Some(f) => Firmware { kind: "flight", current: false, module: Some(f.module), lrfhss: f.lrfhss, id: Some(f.id.clone()), built: None },
         None => Firmware::unknown(),
     }
 }
@@ -429,7 +434,10 @@ pub fn read(shared: &Shared, registry: &chips::Shared, bench: &dyn Bench, known:
 fn read_json(seen: &Seen, firmware: &Firmware) -> (String, Option<String>) {
     // The dump and bench images have no block and are smaller than a flight image, whose end can
     // still be there above them. A block found there is not one the board is using.
-    let settings = if matches!(firmware.kind, "dump" | "bench") { Ok((Found::Nothing, None)) } else { settings::find_at(&seen.image) };
+    let mut settings = if matches!(firmware.kind, "dump" | "bench") { Ok((Found::Nothing, None)) } else { settings::find_at(&seen.image) };
+    if let (Ok((Found::Block(s), _)), "flight") = (&mut settings, firmware.kind) {
+        s.lrfhss = firmware.lrfhss;
+    }
     let trouble = match &settings {
         Ok((Found::Layout(v), _)) => Some(format!(
             "the settings block on the board is layout {}, which this build does not know, so it was not read",
@@ -1241,8 +1249,8 @@ mod tests {
             dump: Some(DUMP),
             older_dumps: older,
             flight: vec![
-                FlightImage { module: "le", bytes: FLIGHT_LE, id: "f84691175ddf2641".to_string(), block_at: None },
-                FlightImage { module: "hp", bytes: FLIGHT_HP, id: "c2b044e470464918".to_string(), block_at: None },
+                FlightImage { module: "le", lrfhss: false, bytes: FLIGHT_LE, id: "f84691175ddf2641".to_string(), block_at: None },
+                FlightImage { module: "hp", lrfhss: false, bytes: FLIGHT_HP, id: "c2b044e470464918".to_string(), block_at: None },
             ],
             bench: vec![("le", BENCH_LE), ("hp", BENCH_HP)],
             built: Vec::new(),
@@ -1317,13 +1325,34 @@ mod tests {
             dump: Some(DUMP),
             older_dumps: &[],
             flight: vec![
-                FlightImage { module: "le", bytes: flight_with_block(1), id: "c4fb204d8f79e725".to_string(), block_at: Some(BLOCK_AT) },
-                FlightImage { module: "hp", bytes: flight_with_block(2), id: "6935d29957db19b5".to_string(), block_at: Some(BLOCK_AT) },
+                FlightImage { module: "le", lrfhss: false, bytes: flight_with_block(1), id: "c4fb204d8f79e725".to_string(), block_at: Some(BLOCK_AT) },
+                FlightImage { module: "hp", lrfhss: false, bytes: flight_with_block(2), id: "6935d29957db19b5".to_string(), block_at: Some(BLOCK_AT) },
             ],
             bench: Vec::new(),
             built: Vec::new(),
             source_now: None,
         }
+    }
+
+    #[test]
+    fn a_board_is_on_the_downlink_of_its_image_whatever_its_preset_says_and_on_the_presets_when_unknown() {
+        let seen = |image: &[u8]| desk().look().map(|s| Seen { image: image.to_vec(), ..s }).unwrap();
+        let image = flight_with_block(1);
+        let mut known = with_blocks();
+        let read = |image: &[u8], known: &Known| read_json(&seen(image), &recognise(image, known)).0;
+        // As built, preset 0: only the image says which it is
+        assert!(read(image, &known).contains("\"downlink\":\"lora\",\"preset\":0,"));
+        known.flight[0].lrfhss = true;
+        let j = read(image, &known);
+        assert!(j.contains("\"module\":\"le\",\"downlink\":\"lrfhss\",\"id\"") && j.contains("\"downlink\":\"lrfhss\",\"preset\":0,"), "{}", j);
+        let mut set = image.to_vec();
+        set[BLOCK_AT + 152] = 2;
+        let crc = crate::dump::crc16(&set[BLOCK_AT..BLOCK_AT + 158]);
+        set[BLOCK_AT + 158..BLOCK_AT + 160].copy_from_slice(&crc.to_le_bytes());
+        known.flight.clear();
+        assert!(read(&set, &known).contains("\"downlink\":\"lrfhss\",\"preset\":2,"));
+        // A LoRa image ignores the preset
+        assert!(read(&set, &with_blocks()).contains("\"downlink\":\"lora\",\"preset\":2,"));
     }
 
     fn on(desk: Desk, image: &[u8]) -> Desk {
@@ -1422,7 +1451,7 @@ mod tests {
         let dir = scratch("tree");
         let image = flight_with_block(1).to_vec();
         let rate = |fixed_ms: u32| settings::Rate { fixed_ms, follow: false, percent: [75, 50, 35, 20], interval_ms: [10_000, 30_000, 60_000, 120_000, 180_000] };
-        let asked = settings::Asked { csid: 9, sf: 7, dbm: 14, transmit: [rate(60_000), rate(1000)], log: [rate(10_000), rate(50)], park_ms: 0, park_wakes: 0, times: [0; 4] };
+        let asked = settings::Asked { csid: 9, sf: 7, dbm: 14, transmit: [rate(60_000), rate(1000)], log: [rate(10_000), rate(50)], park_ms: 0, park_wakes: 0, times: [0; 4], fhss: None };
         let make: Make = Box::new(move |say: &dyn Fn(&str)| {
             say("building the flight LE from the flight software in /tree");
             Ok((image, String::from("flight LE built here 14:02 from abc1234 + config.h changed")))
@@ -1468,7 +1497,7 @@ mod tests {
         let crc = crate::dump::crc16(&old[BLOCK_AT..BLOCK_AT + 158]);
         old[BLOCK_AT + 158..BLOCK_AT + 160].copy_from_slice(&crc.to_le_bytes());
         let rate = |fixed_ms: u32| settings::Rate { fixed_ms, follow: false, percent: [75, 50, 35, 20], interval_ms: [10_000, 30_000, 60_000, 120_000, 180_000] };
-        let asked = settings::Asked { csid: 9, sf: 7, dbm: 14, transmit: [rate(60_000), rate(1000)], log: [rate(10_000), rate(50)], park_ms: 0, park_wakes: 0, times: [0; 4] };
+        let asked = settings::Asked { csid: 9, sf: 7, dbm: 14, transmit: [rate(60_000), rate(1000)], log: [rate(10_000), rate(50)], park_ms: 0, park_wakes: 0, times: [0; 4], fhss: None };
         let make: Make = Box::new(move |_: &dyn Fn(&str)| Ok((old, String::from("flight LE built here"))));
         let state = shared();
         let dir = scratch("old-tree");
@@ -1616,7 +1645,7 @@ mod tests {
     #[test]
     fn a_flight_image_this_build_carries_is_recognised_with_its_module() {
         let le = recognise(&in_flash(FLIGHT_LE), &everything());
-        assert_eq!(le, Firmware { kind: "flight", current: false, module: Some("le"), id: Some("f84691175ddf2641".into()), built: None });
+        assert_eq!(le, Firmware { kind: "flight", current: false, module: Some("le"), lrfhss: false, id: Some("f84691175ddf2641".into()), built: None });
         assert_eq!(le.json(), "{\"kind\":\"flight\",\"module\":\"le\",\"id\":\"f84691175ddf2641\"}");
         assert_eq!(le.word(), "flight-le");
 
@@ -1627,7 +1656,7 @@ mod tests {
         let mut flipped = in_flash(FLIGHT_HP);
         flipped[FLIGHT_HP.len() - 1] ^= 0x80;
         let no = recognise(&flipped, &everything());
-        assert_eq!(no, Firmware { kind: "unknown", current: false, module: None, id: None, built: None });
+        assert_eq!(no, Firmware { kind: "unknown", current: false, module: None, lrfhss: false, id: None, built: None });
         assert_eq!(no.json(), "{\"kind\":\"unknown\"}");
         assert_eq!(no.word(), "unknown");
         // Flight software this build does not carry has nothing to be told by.
@@ -1642,7 +1671,7 @@ mod tests {
         if let Some(dump) = known.dump {
             // Named as /api/health names it, so the sheet and the health line agree.
             let id = Some(crate::flash::CHIPSAT_DUMP_ID.to_string());
-            assert_eq!(recognise(dump, &known), Firmware { kind: "dump", current: true, module: None, id, built: None });
+            assert_eq!(recognise(dump, &known), Firmware { kind: "dump", current: true, module: None, lrfhss: false, id, built: None });
         }
         for carried in &known.flight {
             let f = recognise(carried.bytes, &known);
@@ -1759,7 +1788,7 @@ mod tests {
         *desk.on_board.lock().unwrap() = image.clone();
         let answer = read(&shared(), &known(), &desk, &only_dump());
         assert!(
-            answer.contains("\"settings\":{\"layoutVersion\":1,\"csid\":7,\"module\":\"hp\",\"sf\":9,\"dbm\":14,\"setBy\":\"tool\",\"txIntervalMs\":0,\"transmit\":null,\"log\":null,\"parkMs\":null,\"parkWakes\":null,\"airMinS\":null,\"fixFirstS\":null,\"fixMoreS\":null,\"parkFixS\":null,\"olderSlots\":[],\"reservedClear\":true},\"settingsError\":null,"),
+            answer.contains("\"settings\":{\"layoutVersion\":1,\"csid\":7,\"module\":\"hp\",\"sf\":9,\"dbm\":14,\"setBy\":\"tool\",\"txIntervalMs\":0,\"transmit\":null,\"log\":null,\"parkMs\":null,\"parkWakes\":null,\"airMinS\":null,\"fixFirstS\":null,\"fixMoreS\":null,\"parkFixS\":null,\"downlink\":\"lora\",\"preset\":null,\"slotBoards\":null,\"slotMs\":null,\"olderSlots\":[],\"reservedClear\":true},\"settingsError\":null,"),
             "{}",
             answer
         );

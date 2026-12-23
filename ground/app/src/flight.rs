@@ -14,6 +14,7 @@ pub type Carried = (&'static str, Option<&'static [u8]>, &'static str);
 pub struct Image {
     pub file: String,
     pub module: &'static str,
+    pub lrfhss: bool,
     pub bytes: &'static [u8],
     pub sha256: String,   // of the bytes in this build
     pub listed: String,   // what flight.json says it should be
@@ -37,6 +38,7 @@ pub struct Flight {
 struct Listed {
     file: String,
     module: &'static str,
+    lrfhss: bool,
     sha256: String,
 }
 
@@ -63,11 +65,17 @@ fn parse(text: &str) -> Result<(Build, Vec<Listed>), String> {
         let module = field("module")?;
         let module = crate::chips::module_word(&module)
             .ok_or_else(|| format!("it says {} is built for {:?}, which is neither le nor hp", file, module))?;
+        // An image without the field is a LoRa one
+        let lrfhss = match str_field(object, "downlink").as_deref() {
+            None | Some("lora") => false,
+            Some("lrfhss") => true,
+            Some(other) => return Err(format!("it says {} sends {:?}, which is neither lora nor lrfhss", file, other)),
+        };
         let sha256 = field("sha256")?;
         if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(format!("its sha256 for {} is not one", file));
         }
-        listed.push(Listed { file, module, sha256 });
+        listed.push(Listed { file, module, lrfhss, sha256 });
     }
     if listed.is_empty() {
         return Err(String::from("it lists no images"));
@@ -82,6 +90,11 @@ impl Image {
 
     pub fn id(&self) -> &str {
         &self.sha256[..self.sha256.len().min(16)]
+    }
+
+    // "LE", or "LE LR-FHSS"
+    pub fn kind(&self) -> String {
+        format!("{}{}", self.module.to_uppercase(), if self.lrfhss { " LR-FHSS" } else { "" })
     }
 }
 
@@ -109,7 +122,7 @@ impl Flight {
         for l in listed {
             match files.iter().find(|(file, _, _)| *file == l.file) {
                 Some((_, Some(bytes), sha256)) => {
-                    let image = Image { file: l.file, module: l.module, bytes, sha256: sha256.to_string(), listed: l.sha256 };
+                    let image = Image { file: l.file, module: l.module, lrfhss: l.lrfhss, bytes, sha256: sha256.to_string(), listed: l.sha256 };
                     if image.stale() {
                         trouble.push(format!(
                             "{} in this build is not the file flight.json describes, so it is not offered. Copy both from the flight repo again and rebuild",
@@ -124,10 +137,10 @@ impl Flight {
         Flight { build: Some(build), images, trouble }
     }
 
-    // The image for a board, by the module the operator said it has. Nothing here can be
+    // The image for a board, by the module the operator said it has and the downlink asked for. Nothing here can be
     // forced: there is no reading the module off the board, so a guess is all a force
     // would be.
-    pub fn choose(&self, module: Option<&str>) -> Result<&Image, String> {
+    pub fn choose(&self, module: Option<&str>, lrfhss: bool) -> Result<&Image, String> {
         if self.images.is_empty() {
             return Err(String::from("this build carries no flight image"));
         }
@@ -139,12 +152,12 @@ impl Flight {
         let image = self
             .images
             .iter()
-            .find(|i| i.module == module)
-            .ok_or_else(|| format!("this build carries no flight image for the {} module", module.to_uppercase()))?;
+            .find(|i| i.module == module && i.lrfhss == lrfhss)
+            .ok_or_else(|| format!("this build carries no {}flight image for the {} module", if lrfhss { "LR-FHSS " } else { "" }, module.to_uppercase()))?;
         if image.stale() {
             return Err(format!(
                 "the {} flight image in this build is not the one its flight.json describes (it is {}, flight.json says {}), so it is not written. Copy both from the flight repo again and rebuild",
-                module.to_uppercase(),
+                image.kind(),
                 image.id(),
                 &image.listed[..16]
             ));
@@ -165,7 +178,13 @@ impl Flight {
             .images
             .iter()
             .filter(|i| !i.stale())
-            .map(|i| format!("{{\"id\":\"{}\",\"module\":\"{}\",\"bytes\":{}}}", esc(i.id()), i.module, i.bytes.len()))
+            .map(|i| format!(
+                "{{\"id\":\"{}\",\"module\":\"{}\",{}\"bytes\":{}}}",
+                esc(i.id()),
+                i.module,
+                if i.lrfhss { "\"downlink\":\"lrfhss\"," } else { "" },
+                i.bytes.len()
+            ))
             .collect();
         format!("[{}]", items.join(","))
     }
@@ -176,7 +195,7 @@ impl Flight {
             .images
             .iter()
             .filter(|i| !i.stale())
-            .map(|i| format!("{} {}", i.module.to_uppercase(), i.id()))
+            .map(|i| format!("{} {}", i.kind(), i.id()))
             .collect();
         each.join(" and ")
     }
@@ -200,6 +219,8 @@ pub fn carried() -> &'static Flight {
             &[
                 ("flight-le.bin", crate::flash::CHIPSAT_FLIGHT_LE, crate::flash::CHIPSAT_FLIGHT_LE_SHA256),
                 ("flight-hp.bin", crate::flash::CHIPSAT_FLIGHT_HP, crate::flash::CHIPSAT_FLIGHT_HP_SHA256),
+                ("flight-le-fhss.bin", crate::flash::CHIPSAT_FLIGHT_LE_FHSS, crate::flash::CHIPSAT_FLIGHT_LE_FHSS_SHA256),
+                ("flight-hp-fhss.bin", crate::flash::CHIPSAT_FLIGHT_HP_FHSS, crate::flash::CHIPSAT_FLIGHT_HP_FHSS_SHA256),
             ],
         )
     })
@@ -235,14 +256,14 @@ mod tests {
     fn the_image_written_is_the_one_built_for_the_boards_module() {
         let f = both();
         assert!(f.trouble.is_empty(), "{:?}", f.trouble);
-        assert_eq!(f.choose(Some("le")).unwrap().bytes, LE);
-        assert_eq!(f.choose(Some("hp")).unwrap().bytes, HP);
-        assert_eq!(f.choose(Some("hp")).unwrap().id(), "c2b044e470464918");
+        assert_eq!(f.choose(Some("le"), false).unwrap().bytes, LE);
+        assert_eq!(f.choose(Some("hp"), false).unwrap().bytes, HP);
+        assert_eq!(f.choose(Some("hp"), false).unwrap().id(), "c2b044e470464918");
     }
 
     #[test]
     fn a_board_whose_module_was_never_set_gets_no_flight_image() {
-        let e = both().choose(None).unwrap_err();
+        let e = both().choose(None, false).unwrap_err();
         assert!(e.contains("LE or HP"), "{}", e);
         assert!(e.contains("transmits almost nothing"), "the reason has to be in it: {}", e);
         assert!(!e.contains("force"), "{}", e);
@@ -254,14 +275,14 @@ mod tests {
             Some(&json(LE_SHA, HP_SHA)),
             &[("flight-le.bin", Some(LE), LE_SHA), ("flight-hp.bin", None, "")],
         );
-        assert_eq!(only_le.choose(Some("le")).unwrap().bytes, LE);
-        let e = only_le.choose(Some("hp")).unwrap_err();
+        assert_eq!(only_le.choose(Some("le"), false).unwrap().bytes, LE);
+        let e = only_le.choose(Some("hp"), false).unwrap_err();
         assert!(e.contains("no flight image for the HP module"), "{}", e);
         assert!(only_le.trouble.iter().any(|t| t.contains("flight-hp.bin")), "{:?}", only_le.trouble);
 
         let none = Flight::from(None, &[("flight-le.bin", None, ""), ("flight-hp.bin", None, "")]);
-        assert_eq!(none.choose(Some("le")).unwrap_err(), "this build carries no flight image");
-        assert_eq!(none.choose(None).unwrap_err(), "this build carries no flight image");
+        assert_eq!(none.choose(Some("le"), false).unwrap_err(), "this build carries no flight image");
+        assert_eq!(none.choose(None, false).unwrap_err(), "this build carries no flight image");
         assert!(none.trouble.is_empty(), "a build without flight images is an ordinary one");
     }
 
@@ -273,10 +294,10 @@ mod tests {
             Some(&json(newer, HP_SHA)),
             &[("flight-le.bin", Some(LE), LE_SHA), ("flight-hp.bin", Some(HP), HP_SHA)],
         );
-        let e = f.choose(Some("le")).unwrap_err();
+        let e = f.choose(Some("le"), false).unwrap_err();
         assert!(e.contains("f84691175ddf2641") && e.contains("0000000000000000"), "{}", e);
         assert!(e.contains("not written"), "{}", e);
-        assert_eq!(f.choose(Some("hp")).unwrap().bytes, HP);
+        assert_eq!(f.choose(Some("hp"), false).unwrap().bytes, HP);
         // And the page is not offered what would be refused.
         assert_eq!(f.images_json(), "[{\"id\":\"c2b044e470464918\",\"module\":\"hp\",\"bytes\":49}]");
         assert!(f.trouble.iter().any(|t| t.contains("flight-le.bin")), "{:?}", f.trouble);
@@ -285,7 +306,30 @@ mod tests {
             Some(&json(&LE_SHA.to_uppercase(), HP_SHA)),
             &[("flight-le.bin", Some(LE), LE_SHA), ("flight-hp.bin", Some(HP), HP_SHA)],
         );
-        assert!(upper.choose(Some("le")).is_ok());
+        assert!(upper.choose(Some("le"), false).is_ok());
+    }
+
+    #[test]
+    fn an_lr_fhss_image_is_written_only_when_asked_for_and_only_for_its_module() {
+        const FHSS: &[u8] = b"an LR-FHSS image for the LE module";
+        let sha = "12ab".repeat(16);
+        let sha: &'static str = Box::leak(sha.into_boxed_str());
+        let with = |downlink: &str| {
+            let text = json(LE_SHA, HP_SHA).replace(
+                "\n  ]\n",
+                &format!(",\n    {{\"file\": \"flight-le-fhss.bin\", \"module\": \"le\", \"downlink\": \"{}\", \"bytes\": 34, \"sha256\": \"{}\"}}\n  ]\n", downlink, sha),
+            );
+            Flight::from(Some(&text), &[("flight-le.bin", Some(LE), LE_SHA), ("flight-hp.bin", Some(HP), HP_SHA), ("flight-le-fhss.bin", Some(FHSS), sha)])
+        };
+        let f = with("lrfhss");
+        assert!(f.trouble.is_empty(), "{:?}", f.trouble);
+        assert_eq!(f.choose(Some("le"), false).unwrap().bytes, LE);
+        assert_eq!(f.choose(Some("le"), true).unwrap().bytes, FHSS);
+        assert_eq!(f.choose(Some("hp"), true).unwrap_err(), "this build carries no LR-FHSS flight image for the HP module");
+        assert!(f.images_json().ends_with(",{\"id\":\"12ab12ab12ab12ab\",\"module\":\"le\",\"downlink\":\"lrfhss\",\"bytes\":34}]"), "{}", f.images_json());
+        // The images of 1.9.0 are LoRa, and nothing in them answers for LR-FHSS
+        assert!(both().choose(Some("le"), true).unwrap_err().contains("no LR-FHSS flight image"));
+        assert!(with("fsk").trouble[0].contains("neither lora nor lrfhss"));
     }
 
     #[test]
@@ -317,7 +361,7 @@ mod tests {
             let f = Flight::from(Some(bad), &files);
             assert_eq!(f.images_json(), "[]", "{}", bad);
             assert_eq!(f.build_json(), "null", "{}", bad);
-            assert_eq!(f.choose(Some("le")).unwrap_err(), "this build carries no flight image", "{}", bad);
+            assert_eq!(f.choose(Some("le"), false).unwrap_err(), "this build carries no flight image", "{}", bad);
             assert!(f.trouble.iter().any(|t| t.contains("flight.json")), "{:?}", f.trouble);
         }
         // Images with no flight.json beside them are as good as absent, and said to be.
@@ -333,7 +377,7 @@ mod tests {
         assert!(f.trouble.is_empty(), "{:?}", f.trouble);
         for image in &f.images {
             assert!(!image.stale(), "{}", image.file);
-            assert!(f.choose(Some(image.module)).is_ok());
+            assert!(f.choose(Some(image.module), image.lrfhss).is_ok());
             // And what flight.json says about a settings block is what the image holds:
             // none, or one that names the module the image is listed under.
             let block = crate::settings::find(image.bytes).unwrap();

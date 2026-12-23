@@ -628,10 +628,11 @@ const MAX_UPLOAD: u64 = 512 * 1024;
 // as 0 or 1, soc0..3 as four thresholds and socms0..3 as five intervals, comma separated.
 // parkms is the parked wake interval and parkgps the parked wakes per GPS search, and airmins,
 // fixfirsts, fixmores and parkfixs the four times in seconds, 0 for what the firmware was built
-// with. layout says which block the page means.
+// with. downlink is lora, or lrfhss with preset, slotboards and slotms in place of sf. layout says
+// which block the page means.
 fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request>, String> {
     const TIME_KEYS: [&str; crate::settings::TIMES] = ["airmins", "fixfirsts", "fixmores", "parkfixs"];
-    let mut keys: Vec<String> = ["layout", "csid", "sf", "dbm", "parkms", "parkgps"].iter().chain(TIME_KEYS.iter()).map(|k| k.to_string()).collect();
+    let mut keys: Vec<String> = ["layout", "csid", "sf", "dbm", "parkms", "parkgps", "downlink", "preset", "slotboards", "slotms"].iter().chain(TIME_KEYS.iter()).map(|k| k.to_string()).collect();
     for key in ["fixed", "follow", "soc", "socms"] {
         keys.extend((0..crate::settings::SLOTS).map(|p| format!("{}{}", key, p)));
     }
@@ -664,7 +665,15 @@ fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request
             other => Err(format!("the {} is 0 or 1, and {:?} is neither", words, other)),
         }
     };
-    let (csid, sf, dbm) = (number("csid", "board id")?, number("sf", "spreading factor")?, number("dbm", "transmit power")?);
+    let fhss = match asked(q, "downlink") {
+        None | Some("lora") => None,
+        Some("lrfhss") => Some([number("preset", "LR-FHSS preset")?, number("slotboards", "boards per period")?, number("slotms", "period")?]),
+        Some(other) => return Err(format!("{:?} is not a downlink; it is lora or lrfhss", other)),
+    };
+    // An LR-FHSS image never sends on the block's factor, but still refuses a block without a real
+    // one, so it gets the 7 every image is built with
+    let sf = if fhss.is_some() { 7 } else { number("sf", "spreading factor")? };
+    let (csid, dbm) = (number("csid", "board id")?, number("dbm", "transmit power")?);
     let mut rates = Vec::new();
     for (p, name) in crate::settings::SLOT_NAMES.iter().enumerate() {
         rates.push(crate::radio::RateRequest {
@@ -684,7 +693,7 @@ fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request
     for (t, key) in TIME_KEYS.iter().enumerate() {
         times[t] = number(key, crate::settings::TIME_WORDS[t])?;
     }
-    Ok(Some(crate::radio::Request { csid, sf, dbm, rates, park_ms, park_wakes, times }))
+    Ok(Some(crate::radio::Request { csid, sf, dbm, rates, park_ms, park_wakes, times, fhss }))
 }
 
 // "set for board 9, SF12 at 15 dBm; ground transmit every 60 s, log every 10 s; air transmit
@@ -710,7 +719,7 @@ fn settings_words(asked: &crate::settings::Asked) -> String {
             .collect();
         parts.push(said.join(", "));
     }
-    format!("set for board {}, SF{} at {} dBm; {}", asked.csid, asked.sf, asked.dbm, parts.join("; "))
+    format!("set for board {}, {} at {} dBm; {}", asked.csid, asked.downlink_words(), asked.dbm, parts.join("; "))
 }
 
 // A carried flight image with a board's settings written into its block, and the words
@@ -746,9 +755,10 @@ fn chip_image(
             }
             let module = ctx.chips.lock().unwrap().get(uid).and_then(|c| c.module);
             let flight = crate::flight::carried();
-            let image = flight.choose(module)?;
-            let label = format!("the {} flight image {}", image.module.to_uppercase(), image.id());
-            match settings_asked(q)? {
+            let wanted = settings_asked(q)?;
+            let image = flight.choose(module, wanted.as_ref().is_some_and(|w| w.fhss.is_some()))?;
+            let label = format!("the {} flight image {}", image.kind(), image.id());
+            match wanted {
                 None => (image.bytes.to_vec(), label, None),
                 Some(wanted) => {
                     let (bytes, set) = set_for(image.bytes, image.module, &crate::radio::carried()?, &wanted)?;
@@ -847,18 +857,22 @@ fn chip_flash(url: &str, body: Vec<u8>, ctx: &Ctx) -> Result<(), String> {
         // checked against the tree's own radio table before any build
         let wanted = settings_asked(&q)?.ok_or_else(|| String::from("no settings given to build with"))?;
         let options = crate::fswbuild::Options::asked(asked(&q, "log"), asked(&q, "mhz"))?;
+        if wanted.fhss.is_some() && !ctx.local.lrfhss() {
+            return Err(String::from("the flight software tree on this computer is from before LR-FHSS, so it can only build a LoRa image"));
+        }
         let (radio, radio_note) = ctx.local.radio(true)?;
         let asked = radio.check(&wanted, module)?;
         // the rates are not said here: the page's tables have them, and the step list cannot hold a paragraph
         let words = format!(
-            "a flight image for board {} on the {} module, SF{} at {} dBm, {}",
+            "a flight image for board {} on the {} module, {} at {} dBm, {}",
             asked.csid,
             module.to_uppercase(),
-            asked.sf,
+            asked.downlink_words(),
             asked.dbm,
             options.words()
         );
-        let part = crate::localfw::part_for("flight", module).ok_or_else(|| format!("{:?} is not a radio module", module))?;
+        let name = format!("flight-{}{}", module, if wanted.fhss.is_some() { "-fhss" } else { "" });
+        let part = crate::localfw::part(&name).ok_or_else(|| format!("{:?} is not a radio module", module))?;
         let label = words.clone();
         (Vec::new(), label, radio_note, Some(crate::chipflash::BuildPlan { make: from_tree(ctx, part.name, Some(options)), asked: Some(asked), words }))
     } else if on && embedded == Some("bench") {
@@ -2019,6 +2033,18 @@ mod tests {
         assert_eq!(got.rates[3].interval_ms, vec![50; 5]);
         let e = settings_asked(&pairs(&all[..all.len() - 7])).unwrap_err();
         assert!(e.contains("no air log battery intervals"), "{}", e);
+        // LR-FHSS has no spreading factor to give, and its own three go together. A LoRa request
+        // that carries them anyway writes none of them.
+        assert_eq!(got.fhss, None);
+        let ours = [("downlink", "lrfhss"), ("preset", "2"), ("slotboards", "40"), ("slotms", "12000")];
+        let mut fhss: Vec<(&str, &str)> = all.iter().filter(|(k, _)| *k != "sf").copied().collect();
+        fhss.extend_from_slice(&ours);
+        assert_eq!(settings_asked(&pairs(&fhss)).unwrap().unwrap().fhss, Some([2, 40, 12_000]));
+        assert!(settings_asked(&pairs(&fhss[..fhss.len() - 1])).unwrap_err().contains("no period given"));
+        let lora: Vec<(&str, &str)> = all.iter().chain(&[("downlink", "lora")]).chain(&ours[1..]).copied().collect();
+        assert_eq!(settings_asked(&pairs(&lora)).unwrap().unwrap().fhss, None);
+        let e = settings_asked(&pairs(&all.iter().chain(&[("downlink", "fsk")]).copied().collect::<Vec<_>>())).unwrap_err();
+        assert!(e.contains("lora or lrfhss"), "{}", e);
         // A page from before the parked values or the times still says layout 4: it is told to
         // reload, not given the firmware's defaults behind its back.
         for cut in [1, 4, 5, 6] {
@@ -2069,9 +2095,9 @@ mod tests {
         let known = crate::chipflash::Known::carried();
         let rr = |fixed_ms: i64| crate::radio::RateRequest { fixed_ms, follow: false, percent: vec![75, 50, 35, 20], interval_ms: vec![10_000, 30_000, 60_000, 120_000, 180_000] };
         let flat = |ms: i64| crate::radio::RateRequest { interval_ms: vec![ms; 5], ..rr(ms) };
-        for image in flight.usable() {
+        for image in flight.usable().into_iter().filter(|i| !i.lrfhss) {
             let power = if image.module == "hp" { 22 } else { 15 };
-            let wanted = crate::radio::Request { csid: 9, sf: 12, dbm: power, rates: vec![rr(60_000), rr(500), flat(1000), flat(50)], park_ms: 0, park_wakes: 0, times: [0; 4] };
+            let wanted = crate::radio::Request { csid: 9, sf: 12, dbm: power, rates: vec![rr(60_000), rr(500), flat(1000), flat(50)], park_ms: 0, park_wakes: 0, times: [0; 4], fhss: None };
             let (bytes, words) = set_for(image.bytes, image.module, &radio, &wanted).unwrap();
             assert_eq!(words, format!("set for board 9, SF12 at {} dBm; ground transmit every 60 s, log every 1 s; air transmit every 0.5 s, log every 0.05 s", power));
             assert_eq!(bytes.len(), image.bytes.len());
@@ -2116,6 +2142,11 @@ mod tests {
             assert_eq!(s.times, Some([60, 0, 420, 90]));
             let e = set_for(image.bytes, image.module, &radio, &crate::radio::Request { times: [0, 0, 0, 1801], ..wanted.clone() }).unwrap_err();
             assert!(e.contains("parked GPS search of 1801 s"), "{}", e);
+            let fhss = crate::radio::Request { fhss: Some([2, 40, 12_000]), ..wanted.clone() };
+            let words = set_for(image.bytes, image.module, &radio, &fhss).unwrap().1;
+            assert!(words.starts_with(&format!("set for board 9, LR-FHSS, Ours, 40 boards per 12 s at {} dBm; ", power)), "{}", words);
+            let e = set_for(image.bytes, image.module, &radio, &crate::radio::Request { fhss: Some([2, 0, 3000]), ..wanted.clone() }).unwrap_err();
+            assert!(e.contains("3658 ms on air"), "{}", e);
             let mut fast = wanted.clone();
             fast.rates[3].interval_ms[4] = 5;
             let e = set_for(image.bytes, image.module, &radio, &fast).unwrap_err();

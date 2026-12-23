@@ -107,16 +107,25 @@ impl Options {
     }
 }
 
+// Whether the tree can build LR-FHSS images. One from before it would take the -D without a word
+// and build a LoRa image
+pub fn has_lrfhss(at: &Path) -> bool {
+    sources(at).iter().any(|f| std::fs::read_to_string(at.join(f)).is_ok_and(|text| text.contains("CHIPSAT_DOWNLINK")))
+}
+
 // everything shares the tree's build/, so one at a time
 static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 // Same flags as tools/emit_firmware.sh, part names as in fsw/firmware. ~13 s each since a new -D
 // forces a reconfigure. Flight images only get the module and the options so config.h edits
-// stick; board settings get patched into the block afterwards like the carried image
+// stick; board settings, the LR-FHSS preset among them, get patched into the block afterwards like
+// the carried image
 pub fn build_part(at: &Path, part: &str, options: Option<Options>) -> Result<Vec<u8>, String> {
     let mut args: Vec<String> = match part {
         "flight-le" => vec!["build".into(), "-DCHIPSAT_RADIO_MODULE=1".into()],
         "flight-hp" => vec!["build".into(), "-DCHIPSAT_RADIO_MODULE=2".into()],
+        "flight-le-fhss" => vec!["build".into(), "-DCHIPSAT_RADIO_MODULE=1".into(), "-DCHIPSAT_DOWNLINK=2".into()],
+        "flight-hp-fhss" => vec!["build".into(), "-DCHIPSAT_RADIO_MODULE=2".into(), "-DCHIPSAT_DOWNLINK=2".into()],
         "flash_dump" => vec!["build".into(), "--sketch".into(), "flash_dump".into()],
         "bench-le" => vec!["build".into(), "--sketch".into(), "sensor_bench".into(), "-DCHIPSAT_RADIO_MODULE=1".into()],
         "bench-hp" => vec!["build".into(), "--sketch".into(), "sensor_bench".into(), "-DCHIPSAT_RADIO_MODULE=2".into()],
@@ -430,6 +439,16 @@ mod tests {
         assert_eq!(source_hash(&dir, &sources(&dir)), before, "output and test data are not sources");
         std::fs::write(dir.join("V2_6_X_Code/src/config.h"), "#define CHIPSAT_ID 254\n").unwrap();
         assert_ne!(source_hash(&dir, &sources(&dir)), before, "a changed constant is a new source");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tree_has_lr_fhss_only_when_its_sources_name_the_downlink() {
+        let dir = fake_tree("downlink");
+        std::fs::write(dir.join("V2_6_X_Tests/test/data/x.csv"), "CHIPSAT_DOWNLINK\n").unwrap();
+        assert!(!has_lrfhss(&dir));
+        std::fs::write(dir.join("V2_6_X_Code/src/config.h"), "#define CHIPSAT_DOWNLINK 1\n").unwrap();
+        assert!(has_lrfhss(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

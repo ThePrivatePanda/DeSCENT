@@ -344,7 +344,7 @@ mod tests {
         if let Some(dump) = crate::flash::CHIPSAT_DUMP {
             assert!(looks_like_dump(dump));
         }
-        if let Ok(flight) = crate::flight::carried().choose(Some("le")) {
+        if let Ok(flight) = crate::flight::carried().choose(Some("le"), false) {
             assert!(!looks_like_dump(flight.bytes));
         }
     }
