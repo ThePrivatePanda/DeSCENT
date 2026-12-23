@@ -417,3 +417,17 @@ test('only the newest matches are drawn, saying so, and Pause holds the lines wh
   await p.fire('screen-chipsats', 'change', { 'data-pause': '1' }, { checked: false });
   assert.match(p.html('cs-console'), /I PHASE 9000000 c9/);
 });
+
+test('a command typed for one bench board is not in another\'s box', async () => {
+  const CS12 = Object.assign({}, CS9, { uid: '0038002A5553500920393301', name: 'CS12' });
+  const p = await bench({ chips: [CS9, CS12] });
+  const pick = (uid) => p.fire('screen-chipsats', 'click', {}, { closest: () => ({ getAttribute: () => uid }) });
+  await pick(UID9);
+  await p.fire('screen-chipsats', 'input', { 'data-benchline': CONSOLE.port }, { value: 'tx on', tagName: 'INPUT' });
+  await pick(CS12.uid);
+  assert.match(p.head(), /data-benchline="[^"]*"[^>]*value=""/);
+  await p.fire('screen-chipsats', 'click', { 'data-send': CONSOLE.port });
+  assert.strictEqual(p.o.benchSent, undefined);
+  await pick(UID9);
+  assert.match(p.head(), /data-benchline="[^"]*"[^>]*value="tx on"/);
+});

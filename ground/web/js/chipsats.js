@@ -46,7 +46,7 @@
     sent: null,         // the draft the last flash was asked with, remembered for its board once it ends well
     misses: 0,          // id checks in a row that nothing answered, while a board was shown as on the probe
     homeNote: '',       // why the probe's own view is up: what the last id checks saw
-    benchLine: '',      // typed in the sensor bench's command box, not sent yet
+    benchLines: {},     // uid -> typed in the sensor bench's command box, not sent yet
     timer: null,
   };
 
@@ -569,7 +569,7 @@ async function buildAndFlash() {
       '<button data-module="' + m + '" aria-pressed="' + (r.module === m) + '"' + (r.module === m ? ' class="on"' : '') + '>' + B.MODULE[m] + '</button>').join('') + '</span>';
     const { d, how, stop, buildOff, summary } = flightWrite(r);
     const powers = powersFor(r.module || 'le');
-    const box = (field, value, hint) => '<input type="text" inputmode="numeric" data-keep="build:' + field + '"' +
+    const box = (field, value, hint) => '<input type="text" inputmode="numeric" data-keep="build:' + esc(r.uid) + ':' + field + '"' +
       ' data-build="' + field + '" value="' + esc(String(value)) + '" placeholder="' + hint + '"' +
       ' aria-label="' + hint + '" size="8">';
     const pick = (field, values, value, show) => '<select data-build="' + field + '">' +
@@ -610,7 +610,7 @@ async function buildAndFlash() {
     // Ground and air, one table each, a row per battery band. The ground has one ground rate, the
     // gap after a packet and between records; the air how often it logs to the chip and how often it
     // transmits. The switch and the thresholds are the phase's, for both columns.
-    const numBox = (field, value, label, unit, size) => '<input type="text" inputmode="numeric" data-keep="build:' + field + '" data-build="' + field + '"' +
+    const numBox = (field, value, label, unit, size) => '<input type="text" inputmode="numeric" data-keep="build:' + esc(r.uid) + ':' + field + '" data-build="' + field + '"' +
       ' value="' + esc(String(value)) + '" placeholder="' + unit + '" aria-label="' + label + '" size="' + size + '">';
     const WHAT = ['Switched on, on the bench or the drone, and again once landed.', 'From the climb through the release and the fall.'];
     const subs = B.PHASES.map((ph, n) => {
@@ -722,7 +722,7 @@ async function buildAndFlash() {
     const changed = optionChanges(r, d, how);
     const level = '<select data-build="log" aria-label="Console log level"' + off + '>' + LOG_LEVELS.map((w, n) =>
       '<option value="' + n + '"' + (n === log ? ' selected' : '') + '>' + n + ' ' + w + '</option>').join('') + '</select>';
-    const box = '<input type="text" inputmode="decimal" data-keep="build:mhz" data-build="mhz" value="' + esc(String(mhz)) + '"' +
+    const box = '<input type="text" inputmode="decimal" data-keep="build:' + esc(r.uid) + ':mhz" data-build="mhz" value="' + esc(String(mhz)) + '"' +
       ' placeholder="915.0" aria-label="Carrier frequency in MHz" size="8"' + off + '>';
     const heard = [...new Set(tbeams().map((t) => t.mhz).filter(Boolean))];
     const listen = heard.length ? ' The T-Beams listen on ' + heard.join(' and ') + ' MHz.' : ' No T-Beam has said its frequency.';
@@ -1102,12 +1102,12 @@ async function buildAndFlash() {
 
   // One line to the sensor bench's console, which echoes it. A box that has the focus is emptied
   // by hand as well, or the repaint would put the typing back
-  async function sendBench(port, text, box) {
-    const line = text.trim();
+  async function sendBench(port, uid, box) {
+    const line = (state.benchLines[uid] || '').trim();
     if (!line) return;
     try {
       await hub.benchSend(port, line);
-      state.benchLine = '';
+      state.benchLines[uid] = '';
       if (box) box.value = '';
       toast('Sent ' + line + ' to the bench');
     } catch (err) { toast(err.message || String(err)); }
@@ -1130,8 +1130,8 @@ async function buildAndFlash() {
           (port && !reading && !(b && b.error) ? '<button data-listen="' + esc(port) + '">Read this port</button>' : '') + (reading ? mark('good', 'being read') : '') + '</div>' +
         '<div><span class="l">On the console</span><button data-radio="' + esc(port) + '"' + (reading ? '' : ' disabled') + '>Radio on/off</button>' +
           '<button data-clear="1">Clear this record</button>' + (reading ? '' : '<span class="note">Radio on/off and commands need the port read.</span>') + '</div>' +
-        '<div><span class="l">Command</span><input type="text" data-keep="bench:line" data-benchline="' + esc(port) + '" maxlength="40" spellcheck="false"' +
-          ' placeholder="help" aria-label="A command for the bench console" value="' + esc(state.benchLine) + '"' + (reading ? '' : ' disabled') + '>' +
+        '<div><span class="l">Command</span><input type="text" data-keep="bench:' + esc(r.uid) + ':line" data-benchline="' + esc(port) + '" maxlength="40" spellcheck="false"' +
+          ' placeholder="help" aria-label="A command for the bench console" value="' + esc(state.benchLines[r.uid] || '') + '"' + (reading ? '' : ' disabled') + '>' +
           '<button data-send="' + esc(port) + '"' + (reading ? '' : ' disabled') + '>Send</button><span class="note">help lists them</span></div>' +
         '<div><span class="l">Flight software</span><button data-buildembed="1"' + buildOff + '>Write flight software</button>' +
           '<span class="note">' + esc(stop || summary + '. Change it in Identity and radio below.') + '</span></div>' +
@@ -1434,7 +1434,7 @@ async function pull(anyConsole, baud) {
     const r = rows().find((x) => x.id === state.sel);
 
     if (at('data-read')) { read(at('data-read')); return; }
-    if (at('data-send')) { sendBench(at('data-send'), state.benchLine, null); return; }
+    if (at('data-send')) { sendBench(at('data-send'), state.sel, null); return; }
     // benchpane.js reads the port; kept as this board's, so the card can say when it goes
     if (at('data-listen') && r && r.uid) { state.consoles[r.uid] = at('data-listen'); return; }
     // All n opens in place
@@ -1532,12 +1532,12 @@ async function pull(anyConsole, baud) {
 
   root.addEventListener('keydown', (e) => {
     const port = e.key === 'Enter' && e.target.getAttribute && e.target.getAttribute('data-benchline');
-    if (port) sendBench(port, e.target.value, e.target);
+    if (port) sendBench(port, state.sel, e.target);
   });
 
   root.addEventListener('input', (e) => {
     if (e.target.getAttribute && e.target.getAttribute('data-benchline')) {
-      state.benchLine = e.target.value;
+      state.benchLines[state.sel] = e.target.value;
       return;
     }
     const built = e.target.getAttribute && e.target.getAttribute('data-build');

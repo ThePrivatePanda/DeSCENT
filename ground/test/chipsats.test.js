@@ -1449,3 +1449,13 @@ test('a board read off the probe replaces the draft opened from memory, unless s
   assert.match(typed.sheet(), /data-build="csid" value="21"/);
   assert.ok(struck(typed.sheet()).some(([v]) => v === 'SF10'), 'the board\'s own value is struck beside the draft\'s');
 });
+
+// paint() puts the caret and the typing back into the box with the same key after a redraw
+test('no box on a sheet shares its key with another board\'s', async () => {
+  const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9, CS12] });
+  const keys = () => [...p.sheet().matchAll(/data-keep="([^"]*)"/g)].map((m) => m[1]);
+  const nine = keys();
+  assert.ok(nine.length > 8);
+  await p.fire('screen-chipsats', 'click', {}, pickRow(UID12));
+  assert.deepStrictEqual(keys().filter((k) => nine.includes(k)), []);
+});
