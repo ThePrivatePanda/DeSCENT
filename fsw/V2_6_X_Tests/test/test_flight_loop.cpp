@@ -1126,7 +1126,8 @@ static void testGroundZeroReachesTheChipAtOnce()
   ground.fromSoc = air.fromSoc = false;
   ground.fixedMs = 0;
   air.fixedMs = 200000;
-  runUntil(*board, 221100 + ChipSatConfig::kLogPageMaxWaitMs);   // boot-air over at 3 min
+  // boot-air over at 3 min. With slots no packet moves the pages along, so the last can wait its 2 s
+  runUntil(*board, ChipSatConfig::kSlottedDownlink ? 221100 + ChipSatConfig::kLogPageMaxWaitMs : 222000);
   uint32_t least, most, count;
   gapsBetween(211000, 221000, least, most, count);
   check(count >= 190 && most <= 60, "ground 0: the last 10 s are on the chip already, one record per IMU reading");
@@ -1765,7 +1766,8 @@ static void testAsleepGauge()
     while (world.events.compare(at, 5, "sgbss") == 0) {
       at += 5;
     }
-    if (world.events.compare(at, 5, "sgbsg") == 0) {   // the wake came due in the lit Stop1's place
+    // with slots the jitter falls so that one wake comes due in the lit Stop1's place
+    if (ChipSatConfig::kSlottedDownlink && world.events.compare(at, 5, "sgbsg") == 0) {
       at += 4;
     }
     paced = paced && at > t + 1 && i > at && i - at <= 3 && world.events.find_first_not_of('s', at) == i - 1 && world.events[i - 1] == 'g';
