@@ -634,10 +634,10 @@ fn meaning(e: &dump::SystemEvent) -> &'static str {
         (6, 2) => "The battery band went to low, the cell between its two lines: no packet at a start (it listens a few seconds for a take-off, else parks), parked straight away on the ground if it never flew, every other packet in the air, one short fix search after landing, and parked wakes further apart with no fix search. The reason says what decided it and the detail is the cell voltage.",
         (6, 3) => "The battery band went to critical, the cell under its lower line: no packet at a start, parked straight away on the ground, nothing sent in the air (it still logs) with the GPS in standby, no fix search after landing, and parked wakes further apart, each packet at low power. The reason says what decided it and the detail is the cell voltage.",
         (7, 1) => "An LR-FHSS board sends only at its own slot in each period, so boards take turns. This boot counts its slots from the moment it was switched on, which matches the boards switched on with it. The detail is how far into the period it was.",
-        (7, 2) => "After a reset the power stayed on through, the board went on with the slot time it had before it. The detail is how far into the period it was.",
+        (7, 2) => "The board was reset with the power on, and its slots went on from the time it had kept. That time is only as good as it was before the reset: from GPS, from the power-on, or already lost, and only rough after a reset while parked. The next GPS time puts it right. The detail is how far into the period it was.",
         (7, 3) => "The supply was cut under load and the slot time went with it, so the board started at a random place in the period, for boards cut again and again not to keep sending over the same others. The detail is how far into the period that was.",
         (7, 4) => "The board set its slots by GPS time, so it takes turns with every other board that has done the same, whenever each was switched on. The detail says how far that moved them.",
-        (7, 5) => "Normal after every parked wake, not a fault: the board no longer knows where in the period it is, and its slots line up with the other boards' again once GPS gives it the time.",
+        (7, 5) => "A parked board woke up to stay awake, which is not the parked wake that sends one packet and sleeps again. It no longer knows where in the period it is, until GPS gives it the time. This is normal, not a fault.",
         _ => "A code this build of the app does not know.",
     }
 }
@@ -3260,12 +3260,13 @@ I BOOT 0 c0: start test=flashdump\r\n";
         let printed = printed(&p);
         for said in [
             "event up=2000 to 2000 ms slots poweron, 0 ms into the period: ",
-            "slots restored, 1500 ms into the period: ",
+            "slots restored, 1500 ms into the period: The board was reset with the power on, and its slots went on from the time it had kept. That time is only as good as it was before the reset",
             "slots random, 7999 ms into the period: ",
             "slots gps on gps, firsttime (the first GPS time since the start or since it woke from parked), slots moved 1234 ms later: ",
             "slots gps on gps, drifted (its slots had GPS time and were off it by more than the board lets pass), slots moved 25 ms sooner: ",
             "slots not moved: ",
-            "slots lost, stopped (the clock the slots are counted on stands still while the board sleeps): Normal after every parked wake, not a fault",
+            "slots lost, stopped (the clock the slots are counted on stands still while the board sleeps): A parked board woke up to stay awake",
+            "This is normal, not a fault.",
         ] {
             assert!(printed.contains(said), "{}: {}", said, printed);
         }
