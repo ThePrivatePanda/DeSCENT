@@ -55,6 +55,7 @@ if(ACTION STREQUAL "help")
   message("                   e.g. ./build.sh flash --sketch flash_dump. Leave it off to go back to flight")
   message("-DNAME=VALUE       passed to the compiler, for a board's own settings:")
   message("                   ./build.sh flash -DCHIPSAT_ID=12 -DCHIPSAT_SPREADING_FACTOR=9")
+  message("                   -DCHIPSAT_DOWNLINK=2 sends LR-FHSS in time slots instead of LoRa")
   return()
 endif()
 

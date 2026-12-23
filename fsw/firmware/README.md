@@ -12,6 +12,8 @@ flight image on a board without a compiler.
   which the ground software rewrites with the board's own id, spreading factor, power and transmit
   and log rates before flashing. It only rewrites an image at the block layout it writes itself. The block names the module but a tool never changes it: the other module
   means the other image
+* flight-le-fhss.bin, flight-hp-fhss.bin, and their .elf - the same built with `-DCHIPSAT_DOWNLINK=2`:
+  LR-FHSS on the lab lead's preset, `"downlink": "lrfhss"` in flight.json
 * bench-le.bin, bench-hp.bin, and their .elf - bench/sensor_bench for each radio module: every sensor
   read and printed on the console, the flight packet back to back as CSID 254 at the module's lowest
   power. Not flight software, and no settings block to configure. Flashes at 0x08000000

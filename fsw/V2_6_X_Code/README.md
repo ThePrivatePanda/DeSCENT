@@ -25,6 +25,7 @@ except RadioLib 7.1.2: build.sh fetches that for the bench sketches that use it 
 - STM32 core 2.12.0
 - fly at log level 3 (`CHIPSAT_LOG_LEVEL`), level 4 prints enough to overflow the GPS port buffer. 4 is still what a build gets
 - 915.0 MHz unless built with `-DCHIPSAT_RADIO_FREQUENCY_MHZ=903.5` or the like. The first line at boot says both, `start log=4 mhz=915.000`. The ground app's ChipSats page builds with either and sets the T-Beams to match
+- LoRa unless built with `-DCHIPSAT_DOWNLINK=2`, which sends LR-FHSS instead: only an SDR hears it, not the T-Beams. The settings block picks one of two presets (`-DCHIPSAT_FHSS_PRESET=2` for the second when it doesn't), and awake every packet starts in the board's own time slot, 100 boards in 8 s unless the block says otherwise (src/app/TxSchedule.h). The settings line at boot says `mod=lrfhss` with the preset and slots. Not run on a board yet
 
 ## Notes
 
