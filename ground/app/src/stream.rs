@@ -288,8 +288,8 @@ impl Model {
                 out.push(format!("{{\"t\":{},{}", js_num(t), &s[1..]));
             }
         }
-        if let Some(m) = self.receiver_msg(key, t) {
-            out.push(m);
+        for k in std::iter::once(key).chain(self.fleet.last_moved.as_deref()) {
+            out.extend(self.receiver_msg(k, t));
         }
         out
     }
@@ -558,6 +558,18 @@ mod tests {
         let msgs = m.line("rx2", 1200.0, &pkt(9, 1), true, false);
         assert!(msgs[1].contains("\"dup\":true"), "{}", msgs[1]);
         assert!(msgs[3].contains("\"packets\":1,\"unique\":0,\"dups\":1"), "{}", msgs[3]);
+    }
+
+    #[test]
+    fn t_beams_that_changed_places_both_go_out_again() {
+        let mut m = Model::new(ModelSettings::default(), LIVE_MAX_POINTS);
+        m.line("rx1", 0.0, "#DG,RX,v1,id=72E53C,sf=12", true, false);
+        m.line("rx2", 0.0, "#DG,RX,v1,id=73C434,sf=12", true, false);
+        m.line("rx1", 10.0, &pkt(9, 1), true, false);
+        let msgs = m.line("rx1", 20.0, "#DG,RX,v1,id=73C434,sf=12", true, false);
+        assert_eq!(kinds(&msgs), ["line", "receiver", "receiver"]);
+        assert!(msgs[1].contains("\"id\":\"rx1\",\"boardId\":\"73C434\"") && msgs[1].contains("\"packets\":0,"), "{}", msgs[1]);
+        assert!(msgs[2].contains("\"id\":\"rx2\",\"boardId\":\"72E53C\"") && msgs[2].contains("\"packets\":1,"), "{}", msgs[2]);
     }
 
     fn port_as(key: &str, role: Role) -> PortInfo {

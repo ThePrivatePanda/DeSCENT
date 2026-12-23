@@ -269,6 +269,26 @@ pub struct SfCount {
     pub boards: Vec<u8>,       // csids, smallest first
 }
 
+fn new_receiver(key: &str) -> Receiver {
+    Receiver {
+        key: key.to_string(),
+        id: None,
+        info: Vec::new(),
+        first_t: None,
+        last_t: None,
+        last_hb_t: None,
+        packets: 0,
+        unique: 0,
+        bad_crc: 0,
+        radio_errors: 0,
+        reported_ok: f64::NAN,
+        reported_errors: f64::NAN,
+        source: None,
+        beat: None,
+        by_sf: Vec::new(),
+    }
+}
+
 impl Receiver {
     pub fn sf(&self) -> Option<f64> {
         sf_in(&self.info)
@@ -389,6 +409,8 @@ pub struct Fleet {
     // What fleet.js ingest returned for the last line: new, duplicate, badcrc,
     // badlength, or the event kind
     pub last_result: &'static str,
+    // The receiver whose counts the last line moved, besides the one it came from
+    pub last_moved: Option<String>,
 }
 
 fn same_value_zero(a: f64, b: f64) -> bool {
@@ -413,6 +435,7 @@ impl Fleet {
             hidden: Vec::new(),
             last_retired: None,
             last_result: "",
+            last_moved: None,
         }
     }
 
@@ -430,24 +453,23 @@ impl Fleet {
         if let Some(i) = self.receivers.iter().position(|r| r.key == rx) {
             return i;
         }
-        self.receivers.push(Receiver {
-            key: rx.to_string(),
-            id: None,
-            info: Vec::new(),
-            first_t: None,
-            last_t: None,
-            last_hb_t: None,
-            packets: 0,
-            unique: 0,
-            bad_crc: 0,
-            radio_errors: 0,
-            reported_ok: f64::NAN,
-            reported_errors: f64::NAN,
-            source: None,
-            beat: None,
-            by_sf: Vec::new(),
-        });
+        self.receivers.push(new_receiver(rx));
         self.receivers.len() - 1
+    }
+
+    // A header with another id than the last one on this path: the T-Beams have changed places on
+    // the USB, and the counts go with them. RSSI histories stay with the path.
+    fn moved(&mut self, ri: usize, id: &str) {
+        let key = self.receivers[ri].key.clone();
+        match self.receivers.iter().position(|r| r.id.as_deref() == Some(id)) {
+            Some(other) => {
+                self.receivers.swap(ri, other);
+                let its = std::mem::replace(&mut self.receivers[ri].key, key);
+                self.receivers[other].key = its.clone();
+                self.last_moved = Some(its);
+            }
+            None => self.receivers[ri] = new_receiver(&key),
+        }
     }
 
     pub fn drop_receiver(&mut self, key: &str) {
@@ -482,6 +504,13 @@ impl Fleet {
     // fleet.js ingest: (what it returns, the live unit touched, the label retired)
     fn feed(&mut self, ev: &Event, rx: &str, t: f64) -> (&'static str, Option<u8>, Option<String>) {
         let ri = self.receiver_index(if rx.is_empty() { "rx" } else { rx });
+        self.last_moved = None;
+        if let Kind::Device { kind: "rxinfo", info, .. } = &ev.kind {
+            let id = info.iter().find(|(k, _)| k == "id").map_or("", |(_, v)| v.as_str());
+            if !id.is_empty() && self.receivers[ri].id.as_deref().is_some_and(|had| had != id) {
+                self.moved(ri, id);
+            }
+        }
         let r = &mut self.receivers[ri];
         if r.first_t.is_none() {
             r.first_t = Some(t);
@@ -1576,6 +1605,31 @@ mod tests {
         assert_eq!(line_sf(&parse_line("ERR,-7,-94.0,2.75")), None);
         assert_eq!(line_sf(&parse_line("PKT,2,00FF,-50.0,13.75,-12")), None);
         assert_eq!(line_sf(&parse_line("HB,1,2,3,sf=7")), None);
+    }
+
+    // As in the log of 2026-10-17, where a USB hub dropped and rx1 came back as another T-Beam
+    #[test]
+    fn a_t_beam_that_comes_back_on_another_path_keeps_its_counts() {
+        let mut f = Fleet::new(Config::default());
+        let counts = |f: &Fleet| -> Vec<(String, Option<String>, u64, u64)> {
+            f.receivers(0.0).iter().map(|r| (r.key.clone(), r.id.clone(), r.packets, r.by_sf.iter().map(|c| c.packets).sum())).collect()
+        };
+        let is = |key: &str, id: &str, n: u64| (key.to_string(), Some(id.to_string()), n, n);
+        feed(&mut f, "rx1", "#DG,RX,v1,id=72E53C,sf=12", 0.0);
+        feed(&mut f, "rx2", "#DG,RX,v1,id=73C434,sf=12", 0.0);
+        for n in 1..=3 {
+            feed(&mut f, "rx1", &pkt(9, n, "-80", "9", 127, 0.0), n as f64 * 10_000.0);
+        }
+        feed(&mut f, "rx2", &pkt(9, 4, "-80", "9", 127, 0.0), 40_000.0);
+        feed(&mut f, "rx1", "#DG,RX,v1,id=73C434,sf=12", 50_000.0);
+        assert_eq!(f.last_moved.as_deref(), Some("rx2"));
+        feed(&mut f, "rx2", "#DG,RX,v1,id=72E53C,sf=12", 50_000.0);
+        assert_eq!(f.last_moved, None);
+        assert_eq!(counts(&f), [is("rx1", "73C434", 1), is("rx2", "72E53C", 3)]);
+
+        // one not heard before starts from nothing
+        feed(&mut f, "rx1", "#DG,RX,v1,id=A1B2C3,sf=12", 60_000.0);
+        assert_eq!(counts(&f), [is("rx1", "A1B2C3", 0), is("rx2", "72E53C", 3)]);
     }
 
     #[test]
