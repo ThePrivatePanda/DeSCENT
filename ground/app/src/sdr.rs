@@ -423,17 +423,22 @@ fn spawn_decoder(tools: &Path, sf: u32, heard: &mpsc::Sender<Heard>) -> Result<(
     Ok((child, queue))
 }
 
-// A panic in it ends the run like a file_lora that dies, so it is caught here and said
-fn spawn_hopper(mut rx: lrfhss::Receiver, heard: &mpsc::Sender<Heard>) -> SyncSender<Arc<Vec<u8>>> {
-    let (queue, chunks) = mpsc::sync_channel::<Arc<Vec<u8>>>(QUEUED);
+// Each chunk comes with the bytes lost before it. They go in as silence: with the time still right, a
+// packet on air loses the hops that were in them and not the rest. A panic in it ends the run like a
+// file_lora that dies, so it is caught here and said
+fn spawn_hopper(mut rx: lrfhss::Receiver, heard: &mpsc::Sender<Heard>) -> SyncSender<(usize, Arc<Vec<u8>>)> {
+    let (queue, chunks) = mpsc::sync_channel::<(usize, Arc<Vec<u8>>)>(QUEUED);
     let tx = heard.clone();
     std::thread::spawn(move || {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // the decoder looks a little past a packet, which may end with the recording
-            let quiet = Arc::new(vec![127; RATE as usize]);
-            for chunk in chunks.into_iter().chain([quiet]) {
-                for p in rx.push(&chunk) {
-                    let _ = tx.send(Heard::Hopped(p));
+            let quiet = vec![127; RATE as usize];
+            for (missed, chunk) in chunks.into_iter().chain([(0, Arc::new(quiet.clone()))]) {
+                let silence = (0..missed).step_by(quiet.len()).map(|at| &quiet[..quiet.len().min(missed - at)]);
+                for piece in silence.chain([&chunk[..]]) {
+                    for p in rx.push(piece) {
+                        let _ = tx.send(Heard::Hopped(p));
+                    }
                 }
             }
         }));
@@ -445,6 +450,15 @@ fn spawn_hopper(mut rx: lrfhss::Receiver, heard: &mpsc::Sender<Heard>) -> SyncSe
         let _ = tx.send(Heard::Ended(String::from("the LR-FHSS decoder"), why.into_iter().collect()));
     });
     queue
+}
+
+// True if it had no room. A recording waits for it instead, there is no more of it coming
+fn hand<T>(queue: &SyncSender<T>, live: bool, chunk: T) -> bool {
+    if live {
+        return matches!(queue.try_send(chunk), Err(TrySendError::Full(_)));
+    }
+    let _ = queue.send(chunk);
+    false
 }
 
 // On a thread of its own: a disk that stalls leaves a hole in the recording, not in what is decoded
@@ -565,6 +579,7 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
         let (counts, samples_ended, stalled) = (counts.clone(), samples_ended.clone(), stalled.clone());
         move || {
             let mut full_since = vec![None; queues.len() + 1];
+            let mut missed = 0;   // bytes the LR-FHSS decoder had no room for since the last it took
             loop {
                 let mut raw = vec![0u8; rate as usize / 4];
                 let n = fill(&mut reader, &mut raw) & !1;
@@ -578,18 +593,15 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
                     let _ = tx.send(Heard::Recording(format!("the disk is too slow: {} samples are missing from the recording", n / 2)));
                 }
                 let mut lost = false;
-                let takers = queues.iter().map(|q| (q, &iq)).chain([(&hopping, &raw)]);
-                for ((q, iq), since) in takers.zip(&mut full_since) {
-                    if live {
-                        let full = matches!(q.try_send(iq.clone()), Err(TrySendError::Full(_)));
-                        lost |= full;
-                        if !full {
-                            *since = None;
-                        } else if since.get_or_insert_with(Instant::now).elapsed() >= STALLED {
-                            stalled.store(true, Ordering::Relaxed);
-                        }
-                    } else {
-                        let _ = q.send(iq.clone());
+                let hopping_full = hand(&hopping, live, (missed, raw));
+                missed = if hopping_full { missed + n } else { 0 };
+                let full = queues.iter().map(|q| hand(q, live, iq.clone())).chain([hopping_full]);
+                for (full, since) in full.zip(&mut full_since) {
+                    lost |= full;
+                    if !full {
+                        *since = None;
+                    } else if since.get_or_insert_with(Instant::now).elapsed() >= STALLED {
+                        stalled.store(true, Ordering::Relaxed);
                     }
                 }
                 let received = {

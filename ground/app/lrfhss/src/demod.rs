@@ -205,7 +205,9 @@ pub fn soft_bits(tones: &[[Complex32; 2]], known: &[f32], level: f32, noise: &[f
     let spread = |v: &[f32; PHASES]| -> [f32; PHASES] {
         std::array::from_fn(|p| (1.0 - 2.0 * SLIP) * v[p] + SLIP * (v[(p + 1) % PHASES] + v[(p + PHASES - 1) % PHASES]))
     };
-    let scaled = |mut v: [f32; PHASES]| {
+    // a hop that isn't there with a burst on it can leave no phase likely at all, and 0 / 0 spoils the packet
+    let scaled = |v: [f32; PHASES]| {
+        let mut v = v.map(|x| x + 1e-20);
         let sum: f32 = v.iter().sum();
         v.iter_mut().for_each(|x| *x /= sum);
         v
