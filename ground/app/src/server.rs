@@ -242,7 +242,8 @@ pub fn quit(host: &str, port: u16) -> Result<(), String> {
     let answer = ask(host, port, "POST /api/quit HTTP/1.0\r\nContent-Length: 0\r\n\r\n")
         .ok_or_else(|| format!("port {} stopped answering before it replied", port))?;
     if !answer.contains("\"ok\":true") {
-        return Err(format!("port {} would not take the request", port));
+        let why = answer.split_once("\"error\":\"").and_then(|(_, rest)| rest.split_once('"')).map(|(why, _)| why);
+        return Err(format!("port {} would not stop: {}", port, why.unwrap_or("it did not say why")));
     }
     for _ in 0..30 {
         std::thread::sleep(Duration::from_millis(100));
@@ -1178,6 +1179,18 @@ fn handle(mut request: Request, ctx: Arc<Ctx>) {
             );
             return;
         }
+        // Leaving in the middle of a write is a board with half an image on it
+        let _held = match ctx.gate.take("while the app stops") {
+            Ok(held) => held,
+            Err(e) => {
+                let _ = request.respond(
+                    Response::from_string(format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e)))
+                        .with_status_code(409)
+                        .with_header(header("Content-Type", "application/json")),
+                );
+                return;
+            }
+        };
         let _ = request.respond(
             Response::from_string("{\"ok\":true}").with_header(header("Content-Type", "application/json")),
         );
@@ -2698,6 +2711,22 @@ mod tests {
         let (_, body) = call_text(port, "POST", "/api/pull", "{\"port\":\"/dev/ttyUSB0\",\"baud\":\"fast\"}");
         assert!(body.contains("baud has to be a number"), "{}", body);
         assert!(!ctx.pull.lock().unwrap().running);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // Only the refusal: a quit that is taken ends the process the tests run in
+    #[test]
+    fn a_quit_waits_for_the_probe() {
+        let data = scratch("quit");
+        let ctx = quiet_ctx(&data);
+        let port = serving(ctx.clone());
+        let _held = ctx.gate.take("pulling the log from /dev/ttyACM1").unwrap();
+        let (status, body) = call_text(port, "POST", "/api/quit", "");
+        assert_eq!((status, body.as_str()), (409, "{\"ok\":false,\"error\":\"the probe is busy pulling the log from /dev/ttyACM1, so wait for that to finish\"}"));
+        assert_eq!(
+            quit("127.0.0.1", port).unwrap_err(),
+            format!("port {} would not stop: the probe is busy pulling the log from /dev/ttyACM1, so wait for that to finish", port)
+        );
         let _ = std::fs::remove_dir_all(&data);
     }
 
