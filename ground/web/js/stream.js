@@ -402,7 +402,7 @@
       if (!raw) return;
       const r = Object.assign({}, raw, { info: Object.assign({}, raw.info) });
       if (raw.id && this.rxBase.has(key)) {
-        this.rxBase.set(raw.id, this.rxBase.get(key));
+        if (!this.rxBase.has(raw.id)) this.rxBase.set(raw.id, this.rxBase.get(key));
         this.rxBase.delete(key);
       }
       let base = this.rxBase.get(raw.id || key);

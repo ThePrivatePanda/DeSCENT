@@ -152,6 +152,16 @@ test('the counts from a Clear follow the T-Beam to another USB path', () => {
   assert.strictEqual(f.receivers.get('rx1').unique, 7, 'the app has started again since the Clear');
 });
 
+test('a T-Beam moved to a path cleared before it had an id keeps its own count from the Clear', () => {
+  const { net, f } = client();
+  const ws = net.last().open().send(numbered([
+    { kind: 'receiver', id: 'rx1', packets: 500, dups: 0, badCrc: 0 },
+    { kind: 'receiver', id: 'rx2', rxId: 'BBBBBB', packets: 40, dups: 0, badCrc: 0 }, { kind: 'snapshot-end' }]));
+  f.clearReceivers();
+  ws.send(numbered([{ kind: 'receiver', id: 'rx1', rxId: 'BBBBBB', packets: 45, dups: 0, badCrc: 0 }], 4));
+  assert.strictEqual(f.receivers.get('rx1').unique, 5);
+});
+
 test('a gap in seq is counted and the stream goes on', () => {
   const { net, f, c, seen } = client();
   const ws = net.last().open().send({ kind: 'snapshot-end', seq: 1 });
