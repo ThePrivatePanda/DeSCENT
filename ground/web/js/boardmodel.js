@@ -667,16 +667,26 @@
     return { by: !id ? 'port' : own ? 'board' : 'computer', id };
   }
 
-  // Dot-separated numbers compared as numbers, so 1.10.0 is newer than 1.2.1.
+  // Dot-separated numbers compared as numbers, so 1.10.0 is newer than 1.2.1. A pre-release is older
+  // than its release (2.0.0-alpha.1, then 2.0.0), and two of one release go part by part, numbers
+  // as numbers and below words.
   function isNewer(a, b) {
-    const parts = (v) => (/^\d+(\.\d+)*$/.test(String(v || '')) ? String(v).split('.').map(Number) : null);
-    const x = parts(a); const y = parts(b);
+    const read = (v) => /^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?$/.exec(String(v || ''));
+    const x = read(a); const y = read(b);
     if (!x || !y) return false;
-    for (let i = 0; i < Math.max(x.length, y.length); i++) {
-      const d = (x[i] || 0) - (y[i] || 0);
+    const [n, m] = [x[1].split('.').map(Number), y[1].split('.').map(Number)];
+    for (let i = 0; i < Math.max(n.length, m.length); i++) {
+      const d = (n[i] || 0) - (m[i] || 0);
       if (d) return d > 0;
     }
-    return false;
+    if (!x[2] || !y[2]) return !x[2] && !!y[2];
+    const [p, q] = [x[2].split('.'), y[2].split('.')];
+    for (let i = 0; i < Math.min(p.length, q.length); i++) {
+      if (p[i] === q[i]) continue;
+      const [pn, qn] = [/^\d+$/.test(p[i]), /^\d+$/.test(q[i])];
+      return pn && qn ? Number(p[i]) > Number(q[i]) : pn !== qn ? qn : p[i] > q[i];
+    }
+    return p.length > q.length;
   }
 
   // Receivers report their version from this one on. One that has announced its id and

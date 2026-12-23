@@ -534,6 +534,9 @@ test('one version is newer than another by its numbers, not its letters', () => 
   assert.equal(B.isNewer('1.2.1', null), false);
   assert.equal(B.isNewer(null, '1.2.1'), false);
   assert.equal(B.isNewer('abc', '1.2.1'), false);
+  // a pre-release is older than its release and newer than the one before
+  const inOrder = ['1.9.0', '2.0.0-alpha.1', '2.0.0-alpha.2', '2.0.0-alpha.10', '2.0.0-beta.1', '2.0.0', '2.0.1-alpha.1'];
+  inOrder.forEach((a, i) => inOrder.forEach((b, k) => assert.equal(B.isNewer(a, b), i > k, a + ' and ' + b)));
 });
 
 test('what a receiver\'s firmware row says', () => {
