@@ -31,13 +31,12 @@ pub fn remove(dir: &Path) -> Option<String> {
     }
 }
 
-// The port out of a file we wrote. A kill leaves the file where it is, so this is a
-// hint about where to look and not proof anyone is there.
-pub fn port(dir: &Path) -> Option<u16> {
+// The host, as a URL has it, and the port out of a file we wrote. A kill leaves the file
+// where it is, so this is a hint about where to look and not proof anyone is there.
+pub fn address(dir: &Path) -> Option<(String, u16)> {
     let text = std::fs::read_to_string(path(dir)).ok()?;
-    let rest = text.lines().next()?.trim().strip_prefix("http://127.0.0.1:")?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
+    let (host, port) = text.lines().next()?.trim().strip_prefix("http://")?.trim_end_matches('/').rsplit_once(':')?;
+    Some((host.to_string(), port.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -50,15 +49,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        assert!(port(&dir).is_none());
+        assert!(address(&dir).is_none());
         assert!(write(&dir, "http://127.0.0.1:8790/").is_none());
         assert_eq!(std::fs::read_to_string(path(&dir)).unwrap(), "http://127.0.0.1:8790/\n");
         assert_eq!(path(&dir).file_name().unwrap(), "descent-ground.url");
-        assert_eq!(port(&dir), Some(8790));
+        assert_eq!(address(&dir), Some((String::from("127.0.0.1"), 8790)));
+        write(&dir, "http://[fe80::1]:8790/");
+        assert_eq!(address(&dir), Some((String::from("[fe80::1]"), 8790)));
 
         assert!(remove(&dir).is_none());
         assert!(!path(&dir).exists());
-        assert!(port(&dir).is_none());
+        assert!(address(&dir).is_none());
         // Gone twice is not a complaint.
         assert!(remove(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
@@ -70,9 +71,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(path(&dir), "gone fishing\n").unwrap();
-        assert!(port(&dir).is_none());
+        assert!(address(&dir).is_none());
         std::fs::write(path(&dir), "http://127.0.0.1:/\n").unwrap();
-        assert!(port(&dir).is_none());
+        assert!(address(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -80,6 +81,6 @@ mod tests {
     fn an_unwritable_directory_warns_and_does_not_panic() {
         let warn = write(Path::new("/proc/nonexistent-dg"), "http://127.0.0.1:8765/").unwrap();
         assert!(warn.contains("url file"), "{}", warn);
-        assert!(port(Path::new("/proc/nonexistent-dg")).is_none());
+        assert!(address(Path::new("/proc/nonexistent-dg")).is_none());
     }
 }

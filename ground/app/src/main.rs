@@ -73,15 +73,15 @@ fn main() {
         print!("{}", opts::HELP);
         return;
     }
+    let on = opts.host.clone().unwrap_or_else(|| String::from("0.0.0.0"));
     if opts.stop {
-        std::process::exit(stop(&dir, opts.port));
+        std::process::exit(stop(&dir, &on, opts.port));
     }
 
-    let on = opts.host.clone().unwrap_or_else(|| String::from("0.0.0.0"));
-    let (server, port) = match server::bind(&on, opts.port) {
+    let (server, port) = match server::bind(&dir, &on, opts.port) {
         Ok(Bound::Ours(s, p)) => (s, p),
-        Ok(Bound::AlreadyRunning(p)) => {
-            let url = format!("http://{}:{}/", opts::url_host(&on), p);
+        Ok(Bound::AlreadyRunning(host, p)) => {
+            let url = format!("http://{}:{}/", host, p);
             println!("DeSCENT ChipSat is already running at {}", url);
             if opts.open_browser {
                 let _ = webbrowser::open(&url);
@@ -257,9 +257,9 @@ fn take_line(log: &Mutex<Option<logfile::Log>>, live: &stream::Stream, key: &str
 
 // --stop from the outside. Nothing running is not a fault of ours, but a script that
 // asked for a stop and got none should hear that in the exit code.
-fn stop(dir: &std::path::Path, port: Option<u16>) -> i32 {
-    match server::running_port(dir, port) {
-        Some(p) => match server::quit(p) {
+fn stop(dir: &std::path::Path, host: &str, port: Option<u16>) -> i32 {
+    match server::running_port(dir, host, port) {
+        Some((h, p)) => match server::quit(&h, p) {
             Ok(()) => {
                 println!("stopped DeSCENT ChipSat on port {}", p);
                 0
@@ -273,7 +273,7 @@ fn stop(dir: &std::path::Path, port: Option<u16>) -> i32 {
             match port {
                 Some(p) => println!("nothing of ours is answering on port {}", p),
                 None => println!(
-                    "nothing of ours is answering on ports {}-{}, or at the port {} names",
+                    "nothing of ours is answering on ports {}-{}, or at the address {} names",
                     server::FIRST_PORT,
                     server::LAST_PORT,
                     urlfile::NAME

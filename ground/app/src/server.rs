@@ -148,7 +148,7 @@ fn header(name: &str, value: &str) -> Header {
 // browser at the one already running".
 pub enum Bound {
     Ours(Server, u16),
-    AlreadyRunning(u16),
+    AlreadyRunning(String, u16),   // where it answers
 }
 
 // A port that was asked for is the only one tried: a script that said 8900 and quietly
@@ -158,13 +158,20 @@ pub enum Bound {
 // host is 0.0.0.0, every interface, unless --host says otherwise (the user's choice,
 // 2026-12-19, knowing the cost): this app flashes boards and writes files, so anything on the
 // network that can reach it can do both without asking. --host 127.0.0.1 keeps it to this machine.
-pub fn bind(host: &str, want: Option<u16>) -> Result<Bound, String> {
+pub fn bind(dir: &Path, host: &str, want: Option<u16>) -> Result<Bound, String> {
+    // A copy on one address leaves its port free on the others
+    if let Some((h, port)) = urlfile::address(dir) {
+        if want.map_or((FIRST_PORT..=LAST_PORT).contains(&port), |w| w == port) && ours_is_listening(&h, port) {
+            return Ok(Bound::AlreadyRunning(h, port));
+        }
+    }
+    let here = crate::opts::url_host(host);
     if let Some(port) = want {
         return match Server::http((host, port)) {
             Ok(s) => Ok(Bound::Ours(s, port)),
             Err(e) => {
-                if ours_is_listening(port) {
-                    Ok(Bound::AlreadyRunning(port))
+                if ours_is_listening(&here, port) {
+                    Ok(Bound::AlreadyRunning(here, port))
                 } else {
                     Err(format!("port {} is taken: {}", port, e))
                 }
@@ -177,8 +184,8 @@ pub fn bind(host: &str, want: Option<u16>) -> Result<Bound, String> {
             Ok(s) => return Ok(Bound::Ours(s, port)),
             Err(e) => {
                 last = e.to_string();
-                if ours_is_listening(port) {
-                    return Ok(Bound::AlreadyRunning(port));
+                if ours_is_listening(&here, port) {
+                    return Ok(Bound::AlreadyRunning(here, port));
                 }
             }
         }
@@ -188,9 +195,9 @@ pub fn bind(host: &str, want: Option<u16>) -> Result<Bound, String> {
 
 // One request, one answer, from outside the running app. HTTP/1.0 so the other end
 // closes and the read ends.
-fn ask(port: u16, request: &str) -> Option<String> {
+fn ask(host: &str, port: u16, request: &str) -> Option<String> {
     use std::io::{Read, Write};
-    let mut s = std::net::TcpStream::connect(format!("127.0.0.1:{}", port)).ok()?;
+    let mut s = std::net::TcpStream::connect(format!("{}:{}", host, port)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
     s.write_all(request.as_bytes()).ok()?;
     let mut buf = String::new();
@@ -198,47 +205,42 @@ fn ask(port: u16, request: &str) -> Option<String> {
     Some(buf)
 }
 
-fn ours_is_listening(port: u16) -> bool {
-    match ask(port, "GET /api/ports HTTP/1.0\r\n\r\n") {
+fn ours_is_listening(host: &str, port: u16) -> bool {
+    match ask(host, port, "GET /api/ports HTTP/1.0\r\n\r\n") {
         Some(buf) => buf.contains("\"ports\""),
         None => false,
     }
 }
 
-fn health_answers(port: u16) -> bool {
-    match ask(port, "GET /api/health HTTP/1.0\r\n\r\n") {
+fn health_answers(host: &str, port: u16) -> bool {
+    match ask(host, port, "GET /api/health HTTP/1.0\r\n\r\n") {
         Some(buf) => buf.contains("\"receivers\":"),
         None => false,
     }
 }
 
-// Where the running copy is, for --stop. The url file names the port when one was
-// written, and our ports are walked when it was not. Either way the port has to answer
+// Where the running copy is, for --stop. The url file names the address when one was
+// written, and our ports are walked on host when it was not. Either way it has to answer
 // /api/health first: a kill leaves the file behind, and an older build answers
 // /api/ports without knowing how to stop.
-pub fn running_port(dir: &Path, want: Option<u16>) -> Option<u16> {
-    if let Some(port) = want {
-        return if health_answers(port) { Some(port) } else { None };
-    }
-    if let Some(port) = urlfile::port(dir) {
-        if health_answers(port) {
-            return Some(port);
-        }
-    }
-    (FIRST_PORT..=LAST_PORT).find(|p| health_answers(*p))
+pub fn running_port(dir: &Path, host: &str, want: Option<u16>) -> Option<(String, u16)> {
+    let here = crate::opts::url_host(host);
+    let written = urlfile::address(dir).filter(|(_, p)| want.is_none_or(|w| w == *p));
+    let ports = want.map_or(FIRST_PORT..=LAST_PORT, |w| w..=w);
+    written.into_iter().chain(ports.map(|p| (here.clone(), p))).find(|(h, p)| health_answers(h, *p))
 }
 
 // Ask, then wait for the port to go quiet. "It said yes" is not "it is gone", and a
 // script that starts another copy straight after needs the port free.
-pub fn quit(port: u16) -> Result<(), String> {
-    let answer = ask(port, "POST /api/quit HTTP/1.0\r\nContent-Length: 0\r\n\r\n")
+pub fn quit(host: &str, port: u16) -> Result<(), String> {
+    let answer = ask(host, port, "POST /api/quit HTTP/1.0\r\nContent-Length: 0\r\n\r\n")
         .ok_or_else(|| format!("port {} stopped answering before it replied", port))?;
     if !answer.contains("\"ok\":true") {
         return Err(format!("port {} would not take the request", port));
     }
     for _ in 0..30 {
         std::thread::sleep(Duration::from_millis(100));
-        if std::net::TcpStream::connect(format!("127.0.0.1:{}", port)).is_err() {
+        if std::net::TcpStream::connect(format!("{}:{}", host, port)).is_err() {
             return Ok(());
         }
     }
@@ -2691,6 +2693,28 @@ mod tests {
         assert!(body.contains("baud has to be a number"), "{}", body);
         assert!(!ctx.pull.lock().unwrap().running);
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    // 127.0.0.2 stands for a LAN address: this computer's, and not the one 127.0.0.1 answers on
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_on_another_address_is_found_by_the_url_file_or_the_host() {
+        let dir = scratch("host");
+        let server = Server::http(("127.0.0.2", 0)).unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let ctx = quiet_ctx(&dir);
+        std::thread::spawn(move || serve(server, ctx));
+        let there = Some((String::from("127.0.0.2"), port));
+
+        assert_eq!(running_port(&dir, "0.0.0.0", Some(port)), None);
+        assert_eq!(running_port(&dir, "127.0.0.2", Some(port)), there);
+        assert!(matches!(bind(&dir, "127.0.0.2", Some(port)), Ok(Bound::AlreadyRunning(h, p)) if Some((h.clone(), p)) == there));
+
+        urlfile::write(&dir, &format!("http://127.0.0.2:{}/", port));
+        assert_eq!(running_port(&dir, "0.0.0.0", Some(port)), there);
+        // the port is free on this address, and a second copy would fight for the serial ports
+        assert!(matches!(bind(&dir, "127.0.0.1", Some(port)), Ok(Bound::AlreadyRunning(h, p)) if Some((h.clone(), p)) == there));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
