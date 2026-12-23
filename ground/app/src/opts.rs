@@ -9,7 +9,8 @@ DeSCENT ChipSat: flashes and reads ChipSats and T-Beam receivers, and serves the
   descent-ground [options]
   descent-ground check [--json] <pull folder, dump.txt, ground log, or a folder of those>
   descent-ground check-receiver <file, or - for stdin>
-  descent-ground sdr [--gain <dB>|auto] [--cu8 <recording>] [--tools <folder>]
+  descent-ground sdr [--gain <dB>|auto] [--record <file>] [--tools <folder>]
+  descent-ground sdr --cu8 <recording> [--rate <samples/s>] [--tuned <Hz>] [--tools <folder>]
 
   check             read a pull or a log and print what happened, worst first, then exit.
                     Opens no port and starts no server, so it runs beside a live app

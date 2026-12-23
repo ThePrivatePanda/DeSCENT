@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use crate::decode::{self, Decoded, VALIDITY_KEYS};
 use crate::dump::{self, Dump, EventKind};
-use crate::fleet::{line_sf, Config, Fleet};
+use crate::fleet::{line_hopped, line_sf, Config, Fleet};
 use crate::json::esc;
 use crate::lines::{self, Kind};
 
@@ -1939,15 +1939,18 @@ struct RxHeard {
     // spreading factor -> packets, radio errors. The line's own sf= where it has one (an
     // SDR's), else what the receiver's header said at the time.
     by_sf: BTreeMap<u8, (u64, u64)>,
+    by_fhss: Option<(u64, u64)>,   // the same for LR-FHSS
 }
 
 impl RxHeard {
     fn sf_words(&self) -> String {
         self.by_sf
             .iter()
-            .map(|(sf, (packets, errors))| {
+            .map(|(sf, n)| (format!("SF{}", sf), n))
+            .chain(self.by_fhss.iter().map(|n| (String::from("LR-FHSS"), n)))
+            .map(|(by, (packets, errors))| {
                 let errors = if *errors > 0 { format!(" {}", plural(*errors as usize, "radio error")) } else { String::new() };
-                format!("SF{} {}{}", sf, plural(*packets as usize, "packet"), errors)
+                format!("{} {}{}", by, plural(*packets as usize, "packet"), errors)
             })
             .collect::<Vec<String>>()
             .join(", ")
@@ -2069,7 +2072,7 @@ impl LogCheck {
                 seconds(r.longest_quiet_ms)
             ));
             // a receiver on one factor all along has said it already
-            if r.by_sf.len() > 1 || (r.sf.is_none() && !r.by_sf.is_empty()) {
+            if r.by_sf.len() > 1 || (r.sf.is_none() && !r.by_sf.is_empty()) || r.by_fhss.is_some() {
                 out.push_str(&format!("    by spreading factor: {}\n", r.sf_words()));
             }
         }
@@ -2123,7 +2126,9 @@ impl LogCheck {
                 let by_sf: Vec<String> = r
                     .by_sf
                     .iter()
-                    .map(|(sf, (packets, errors))| format!("{{\"sf\":{},\"packets\":{},\"radioErrors\":{}}}", sf, packets, errors))
+                    .map(|(sf, n)| (format!("\"sf\":{}", sf), n))
+                    .chain(r.by_fhss.iter().map(|n| (String::from("\"mod\":\"lrfhss\""), n)))
+                    .map(|(by, (packets, errors))| format!("{{{},\"packets\":{},\"radioErrors\":{}}}", by, packets, errors))
                     .collect();
                 format!(
                     "{{\"key\":\"{}\",\"id\":{},\"sf\":{},\"lines\":{},\"packets\":{},\"badCrc\":{},\"radioErrors\":{},\"boots\":{},\"firstT\":{},\"lastT\":{},\"longestQuietMs\":{},\"bySf\":[{}]}}",
@@ -2218,8 +2223,12 @@ fn check_log(name: &str, file: &str, text: &str, bytes: usize) -> LogCheck {
         let error = matches!(ev.kind, Kind::RxError { .. });
         if error || matches!(ev.kind, Kind::Packet { decoded: Ok(_), .. } | Kind::Ground { .. }) {
             let header = || fleet.receivers(l.t).iter().find(|r| r.key == l.rx).and_then(|r| r.sf());
-            if let Some(sf) = line_sf(&ev).or_else(header) {
-                let n = rx.by_sf.entry(sf as u8).or_default();
+            let n = if line_hopped(&ev).is_some() {
+                Some(rx.by_fhss.get_or_insert_default())
+            } else {
+                line_sf(&ev).or_else(header).map(|sf| rx.by_sf.entry(sf as u8).or_default())
+            };
+            if let Some(n) = n {
                 if error { n.1 += 1 } else { n.0 += 1 }
             }
         }
@@ -2291,6 +2300,7 @@ fn check_log(name: &str, file: &str, text: &str, bytes: usize) -> LogCheck {
                 last_t: r.last_t,
                 longest_quiet_ms: extra.longest_quiet_ms,
                 by_sf: extra.by_sf,
+                by_fhss: extra.by_fhss,
             }
         })
         .collect();

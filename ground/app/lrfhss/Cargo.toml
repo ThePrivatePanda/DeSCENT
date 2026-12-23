@@ -1,0 +1,9 @@
+[package]
+name = "lrfhss"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# The detector's FFT, 977 a second of 8192 points at 2 MS/s
+rustfft = "6.4"

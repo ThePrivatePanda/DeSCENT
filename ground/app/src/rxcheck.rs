@@ -41,6 +41,7 @@ struct Checker {
     id: Option<String>,
     fw: Option<String>,
     sfs: Vec<u8>,
+    hops: bool,                // the header's mods= has lrfhss
     headers: usize,
     header_at: Option<f64>,    // uptime of the HB before the last header
     header_late: bool,         // already said for this gap
@@ -48,6 +49,7 @@ struct Checker {
     header_since_beat: bool,   // a restart starts its uptime again, after a header
     fatal_at: Option<usize>,
     by_sf: BTreeMap<u8, u64>,
+    by_fhss: u64,
     crc_ok: u64,
     crc_bad: u64,
     other_length: u64,
@@ -83,7 +85,7 @@ fn reserved(key: &str) -> Option<String> {
     match key {
         "name" => Some(String::from("name= is left out: in a header it makes the app send #SET,name commands to the program")),
         "rx" => Some(String::from("rx= is a T-Beam key the app acts on (its radio in receive); leave it out")),
-        "t_ns" | "mod" | "ch" => Some(format!("{}= is reserved for a later version; leave it out", key)),
+        "t_ns" | "ch" => Some(format!("{}= is reserved for a later version; leave it out", key)),
         _ => None,
     }
 }
@@ -209,6 +211,11 @@ impl Checker {
                         None => Some(format!("sfs=\"{}\" must be the spreading factors it decodes, 7 to 12, smallest first, joined by +", v)),
                     }
                 }
+                "mods" => {
+                    self.hops = *v == "lora+lrfhss";
+                    (!self.hops && *v != "lora").then(|| format!("mods=\"{}\" must be lora, or lora+lrfhss when it decodes both", v))
+                }
+                "mod" => Some(String::from("mod= belongs on a PKT or an ERR; a header says mods=")),
                 "sf" => Some(String::from(
                     "sf= in a header tells the app the receiver hears one spreading factor; an SDR says sfs= and puts sf= on each PKT and ERR",
                 )),
@@ -236,8 +243,16 @@ impl Checker {
         self.header_since_beat = true;
     }
 
-    // sf=, which a PKT and an ERR must carry
-    fn sf(&self, kv: &[(&str, &str)], said: &mut Vec<String>) -> Option<u8> {
+    // What it came in on, which a PKT and an ERR must say: Some(sf), or Some(0) for LR-FHSS
+    fn came_on(&self, kv: &[(&str, &str)], said: &mut Vec<String>) -> Option<u8> {
+        match value(kv, "mod") {
+            Some("lrfhss") => {
+                self.hopped(kv, said);
+                return Some(0);
+            }
+            Some("lora") | None => {}
+            Some(m) => said.push(format!("mod=\"{}\" must be lrfhss, or left out for LoRa", m)),
+        }
         let Some(v) = value(kv, "sf") else {
             said.push(String::from("has no sf=, the spreading factor it came in on"));
             return None;
@@ -250,6 +265,29 @@ impl Checker {
             said.push(format!("sf={} is not one of the header's sfs=", sf));
         }
         Some(sf)
+    }
+
+    fn hopped(&self, kv: &[(&str, &str)], said: &mut Vec<String>) {
+        if value(kv, "sf").is_some() {
+            said.push(String::from("sf= is LoRa's; a line with mod=lrfhss leaves it out"));
+        }
+        if self.headers > 0 && !self.hops {
+            said.push(String::from("mod=lrfhss, but the header has no mods=lora+lrfhss"));
+        }
+        let whole = |v: &str, to: u64| count(v).is_some_and(|n| n <= to);
+        let rules: [(&str, &dyn Fn(&str) -> bool, &str); 4] = [
+            ("cr", &|v| ["5/6", "2/3", "1/2", "1/3"].contains(&v), "5/6, 2/3, 1/2 or 1/3"),
+            ("grid", &|v| ["3.9", "25.4"].contains(&v), "3.9 or 25.4, in kHz"),
+            ("hop", &|v| whole(v, 511), "the hop sequence's ID, 0 to 511"),
+            ("lost", &|v| whole(v, u64::MAX), "a whole number of hops"),
+        ];
+        for (key, fine, must) in rules {
+            match value(kv, key) {
+                Some(v) if fine(v) => {}
+                Some(v) => said.push(format!("{}=\"{}\" must be {}", key, v, must)),
+                None => said.push(format!("has no {}=, which a line with mod=lrfhss carries", key)),
+            }
+        }
     }
 
     fn packet(&mut self, text: &str, said: &mut Vec<String>) {
@@ -276,13 +314,15 @@ impl Checker {
             said.push(format!("frequency error \"{}\" must be a decimal number in Hz", p[5]));
         }
         let kv = pairs(&p[6..], said);
-        let sf = self.sf(&kv, said);
+        let sf = self.came_on(&kv, said);
         dbfs(&kv, said);
         if said.is_empty() && !matches!(lines::parse_line(text).kind, Kind::Packet { .. } | Kind::Ground { .. }) {
             said.push(String::from("the app does not take this as a packet"));
         }
-        if let Some(sf) = sf {
-            *self.by_sf.entry(sf).or_default() += 1;
+        match sf {
+            Some(0) => self.by_fhss += 1,
+            Some(sf) => *self.by_sf.entry(sf).or_default() += 1,
+            None => {}
         }
         let Some(bytes) = decode::hex_to_bytes(p[2]).filter(|_| hex_ok) else { return };
         if let Some(g) = decode::decode_ground(&bytes) {
@@ -311,7 +351,7 @@ impl Checker {
         }
         radio(p[2], p[3], ["-24", "-1"].contains(&p[1]), said);
         let kv = pairs(&p[4..], said);
-        self.sf(&kv, said);
+        self.came_on(&kv, said);
         if let Some(v) = value(&kv, "hex").filter(|v| !upper_hex(v)) {
             said.push(format!("hex=\"{}\" must be uppercase hex, two characters a byte", v));
         }
@@ -405,6 +445,7 @@ impl Checker {
     fn summary(&self) -> String {
         let counted = |m: &BTreeMap<String, u64>| m.iter().map(|(k, n)| format!("{} {}", k, n)).collect::<Vec<String>>().join(", ");
         let by_sf = self.by_sf.iter().map(|(sf, n)| format!("SF{} {}", sf, n)).collect::<Vec<String>>().join(", ");
+        let hopped = if self.by_fhss > 0 { format!("LR-FHSS packets: {}\n", self.by_fhss) } else { String::new() };
         let dropped = |key: &str, n: Option<u64>, what: &str| n.map_or(format!("no {}", key), |n| format!("{} {} ({})", n, what, key));
         let beat = self.beat;
         let mut out = format!(
@@ -415,6 +456,7 @@ impl Checker {
             plural(self.headers, "header")
         );
         out += &format!("packets by spreading factor: {}\n", if by_sf.is_empty() { String::from("none") } else { by_sf });
+        out += &hopped;
         out += &format!(
             "payload CRC of the 55-byte packets: {} ok, {} bad; {} of another length\n",
             self.crc_ok, self.crc_bad, self.other_length
@@ -532,6 +574,28 @@ mod tests {
         assert_eq!(problems, 0, "{}", out);
         assert!(out.contains("payload CRC of the 55-byte packets: 0 ok, 0 bad; 0 of another length\nground packets, 12 bytes with their CRC-8 right: 1\n"), "{}", out);
         assert!(out.contains("boards heard (csid, CRC good): 21\n"), "{}", out);
+    }
+
+    // The payload is one a board sent on LR-FHSS on 2026-11-27, csid 9
+    #[test]
+    fn an_lr_fhss_line_says_its_coding_grid_and_hops_in_place_of_a_factor() {
+        let both = HEADER.replace(",fw=", ",mods=lora+lrfhss,fw=");
+        let good = "PKT,55,000000000000000098BDFFFF60170000FEFF030000000000FFFFFFFFEEFF9FFDEDFDA40340011B805803770B4D2758109E0009586F5CD2,,31.50,-628,mod=lrfhss,cr=2/3,grid=3.9,hop=256,lost=1";
+        let bad = "ERR,-7,,2.10,mod=lrfhss,cr=1/3,grid=25.4,hop=137,lost=4,hex=00FF";
+        let (problems, out) = check(&format!("{}\n{}\n{}\nHB,5007,1,1\n", both, good, bad));
+        assert_eq!(problems, 0, "{}", out);
+        assert!(out.contains("packets by spreading factor: none\nLR-FHSS packets: 1\n"), "{}", out);
+        assert!(out.contains("boards heard (csid, CRC good): 9\n"), "{}", out);
+
+        let (_, out) = check(&format!("{}\n{},sf=7\n{}\nHB,5007,1,1\n", HEADER, good, bad.replace(",hop=137", "").replace("25.4", "25")));
+        for want in [
+            "line 2: sf= is LoRa's; a line with mod=lrfhss leaves it out",
+            "line 2: mod=lrfhss, but the header has no mods=lora+lrfhss",
+            "line 3: grid=\"25\" must be 3.9 or 25.4, in kHz",
+            "line 3: has no hop=, which a line with mod=lrfhss carries",
+        ] {
+            assert!(out.lines().any(|l| l == want), "{} in {}", want, out);
+        }
     }
 
     #[test]
