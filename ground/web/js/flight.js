@@ -145,10 +145,11 @@
   // Up again since that touchdown: a board lying still at the pad before its flight, or flown twice.
   // Its last minute of fixes is far from where it lay, or its altitude changed by the firmware's
   // take-off climb within a minute, which weather doesn't do. Not just moving: wind and the finder do that.
-  // The flight itself may not have been heard, so with no movement it is everything after the 20 s
+  // The flight itself may not have been heard, so with no movement it is everything after a silence as
+  // long as a flight. Without one, far fixes are its first ones after landing being poor
   function leftSince(samples, td) {
     const up = samples.find((s) => s.t > td.t && s.ok.accel && s.ok.gyro && s.accel && s.gyro && !still(s)) ||
-      samples.find((s) => s.t > td.t + STILL_FOR_S);
+      samples.find((s, i) => i > 0 && samples[i - 1].t >= td.t && s.t - samples[i - 1].t > STILL_FOR_S);
     if (!up) return false;
     const after = samples.filter((s) => s.t >= up.t);
     const lay = spot(samples, td.t, up.t);

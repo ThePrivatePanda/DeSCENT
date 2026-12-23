@@ -142,8 +142,12 @@ test('a rest at the pad is no landing once the board has flown off, by its fixes
   const pad = { samples: far.samples.slice(0, 45), firstT: 1000 };
   assert.strictEqual(M.landing({ samples: far.samples.slice(45), firstT: 1045, before: [pad] }).td, null);
   // the flight not heard at all, only the board lying still 330 m off
-  const unheard = run(1000, 245, (i) => (i < 5 ? { lat: LAT, lon: LON, ax: 1, gx: 20 } : { lat: LAT, lon: LON + (i < 45 ? 0 : 0.004) }));
-  assert.strictEqual(M.landing({ samples: unheard.samples, firstT: 1000, before: [] }).spot.lon, LON + 0.004);
+  const atPad = run(1000, 45, (i) => Object.assign({ lat: LAT, lon: LON }, i < 5 ? { ax: 1, gx: 20 } : {}));
+  const later = run(1200, 90, (i) => ({ counter: 200 + i, lat: LAT, lon: LON + 0.004 }));
+  assert.strictEqual(M.landing({ samples: atPad.samples.concat(later.samples), firstT: 1000, before: [] }).spot.lon, LON + 0.004);
+  // heard all along and never moving, its first fixes 66 m off: that is still the landing
+  const poor = run(1000, 245, (i) => (i < 5 ? { lat: LAT, lon: LON, ax: 1, gx: 20 } : { lat: LAT + (i < 30 ? 0.0006 : 0), lon: LON }));
+  assert.strictEqual(M.landing({ samples: poor.samples, firstT: 1000, before: [] }).td.t, 1005);
   // knocked about by the wind where it lies: still the landing
   const knocked = flown(() => ({ lat: LAT + 0.0001, lon: LON, envAlt: 235 }));
   assert.strictEqual(M.landing({ samples: knocked.samples, firstT: 1000, before: [] }).td.t, 1005);
