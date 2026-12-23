@@ -135,7 +135,7 @@
       const forModule = MODULE[fw.module] || '';
       return Object.assign({}, none, {
         kind: 'flight',
-        value: built ? cap(built) : 'Flight software' + (fw.id ? ' ' + String(fw.id).slice(0, 8) : '') + (forModule ? ' for the ' + forModule + ' module' : ''),
+        value: built ? cap(built) : (fw.downlink === 'lrfhss' ? 'LR-FHSS flight software' : 'Flight software') + (fw.id ? ' ' + String(fw.id).slice(0, 8) : '') + (forModule ? ' for the ' + forModule + ' module' : ''),
         mismatch: forModule && MODULE[remembered] && remembered !== fw.module
           ? 'This image is for the ' + forModule + ' module and the board is marked ' + MODULE[remembered] + '.' : '',
         built,
@@ -222,9 +222,60 @@
       says: 'No flight software tree, so this patches the image this app carries.' };
     if (!module) return carried;
     const images = Array.isArray(health.flightImages) ? health.flightImages : [];
-    if (images.some((i) => i.module === module)) return carried;
+    if (images.some((i) => i.module === module && i.downlink !== 'lrfhss')) return carried;
     const none = 'No flight software tree, and this build carries no flight image for the ' + MODULE[module] + ' module. Flash a file instead.';
     return Object.assign(carried, { says: none, stop: none });
+  }
+
+  // The LR-FHSS presets by their byte in the block: a 55-byte packet's time on air, rounded up as
+  // the app has it (settings.rs PRESETS), and how far the hops reach either side of the carrier
+  const PRESETS = {
+    1: { label: "Lead's settings", airMs: 2182, cr: '2/3', spread: '0.37' },
+    2: { label: 'Ours', airMs: 3658, cr: '1/3', spread: '0.78' },
+  };
+  // What 0 means for the other two, and in the preset: the image's compiled defaults
+  const SLOT_BOARDS = 100;
+  const SLOT_MS = 8000;
+  const isFhss = (x) => !!x && x.downlink === 'lrfhss';
+
+  // Why LR-FHSS cannot be written from here, '' when it can. fsw is /api/fsw
+  function fhssMissing(health, fsw, module) {
+    if (!health || health.fswTree !== false) {
+      return fsw && fsw.lrfhss ? '' : 'The flight software tree here is from before LR-FHSS.';
+    }
+    const images = (health.flightImages || []).filter(isFhss);
+    if (!images.length) return 'This build of the app carries no LR-FHSS image.';
+    return !module || images.some((i) => i.module === module) ? '' : 'This build of the app carries no LR-FHSS image for the ' + MODULE[module] + ' module.';
+  }
+
+  // The slots a draft asks for. Blank is 0, the firmware's own, as with the parked values
+  function draftSlots(d) {
+    const blank = (v) => v === undefined || String(v).trim() === '';
+    return { boards: blank(d.slotn) ? 0 : typed(d.slotn), ms: blank(d.slott) ? 0 : toMs(d.slott) };
+  }
+
+  function fhssStop(d) {
+    const p = PRESETS[d.preset];
+    if (!p) return 'Pick an LR-FHSS preset first.';
+    const { boards, ms } = draftSlots(d);
+    if (!Number.isInteger(boards) || boards < 0 || boards > 255) return 'The boards per period have to be 1 to 255, a whole number, or 0 for the firmware\'s ' + SLOT_BOARDS + '.';
+    if (Number.isNaN(ms) || (ms !== 0 && (ms < p.airMs || ms > 65535))) {
+      return 'The period has to be ' + p.airMs / 1000 + ' to 65.535 s, or 0 for the firmware\'s ' + SLOT_MS / 1000 + ' s: a packet is ' + p.airMs / 1000 + ' s on air.';
+    }
+    return '';
+  }
+
+  const presetWords = (n) => (PRESETS[Number(n) || 1] || { label: 'preset ' + n }).label;
+  function slotWords(boards, ms) {
+    const say = (v, def) => (Number.isNaN(v) ? '—' : v || def);
+    return say(boards, SLOT_BOARDS) + ' boards per ' + (Number.isNaN(ms) ? '—' : intervalWords(ms || SLOT_MS));
+  }
+  // What a board sends, off its block and as a draft has it
+  const boardDownlink = (s) => (isFhss(s) ? 'LR-FHSS, ' + presetWords(s.preset) + ', ' + slotWords(Number(s.slotBoards), Number(s.slotMs)) : 'SF' + s.sf);
+  function draftDownlink(d) {
+    if (!isFhss(d)) return 'SF' + (String(d.sf).trim() === '' ? '—' : d.sf);
+    const { boards, ms } = draftSlots(d);
+    return 'LR-FHSS, ' + presetWords(d.preset) + ', ' + slotWords(boards, ms);
   }
 
   function intervalWords(ms) {
@@ -251,7 +302,6 @@
 
   // 0 means every IMU reading (20 Hz), on the ground as in the air
   function logZero() { return 'every reading'; }
-  const GROUND_ZERO = 'back to back, every reading';
   function logWords(ms) {
     return Number(ms) === 0 ? logZero() : 'every ' + intervalWords(ms);
   }
@@ -279,7 +329,9 @@
   // What one cell holds: the gap the rate gives in that row.
   const gapIn = (r, k) => (k === FIXED || !r.follow ? r.fixedMs : r.intervalMs[k]);
   const secsOr = (ms, zero) => (Number(ms) === 0 ? zero : intervalWords(ms));
-  const zeroOf = (column) => (column === 'log' ? logZero() : column === 'ground' ? GROUND_ZERO : 'back to back');
+  // An LR-FHSS board sends only at its slot, so its gap of 0 is not back to back. x is a block or a draft
+  const sendZero = (x) => (isFhss(x) ? 'every slot' : 'back to back');
+  const zeroOf = (column, x) => (column === 'log' ? logZero() : column === 'ground' ? sendZero(x) + ', every reading' : sendZero(x));
   const typed = (v) => (/^\s*-?\d+(\.\d+)?\s*$/.test(String(v)) ? Number(v) : NaN);
   const toMs = (v) => Math.round(typed(v) * 1000);
 
@@ -381,7 +433,7 @@
     const bad = (v) => Number.isNaN(typed(v));
     const missing = [];
     if (bad(d.csid)) missing.push('the board id');
-    if (bad(d.sf)) missing.push('the spreading factor');
+    if (!isFhss(d) && bad(d.sf)) missing.push('the spreading factor');
     if (bad(d.dbm)) missing.push('the transmit power');
     let boxes = 0;
     PHASES.forEach((ph, n) => {
@@ -400,7 +452,7 @@
       return 'Fill in ' + list + ' first.';
     }
     if (typed(d.csid) === CSID_UNSET) return 'Set a board id first.';
-    return parkStop(d) || timeStop(d);
+    return (isFhss(d) ? fhssStop(d) : '') || parkStop(d) || timeStop(d);
   }
 
   // A board's phase whose two columns don't share a switch or thresholds. The firmware doesn't
@@ -436,7 +488,7 @@
     const s = settings;
     const rows = [
       { key: 'csid', label: 'Board id', onBoard: s ? (Number(s.csid) === CSID_UNSET ? 'unconfigured (' + s.csid + ')' : String(s.csid)) : '—' },
-      { key: 'sf', label: 'Spreading factor', onBoard: s ? 'SF' + s.sf : '—' },
+      { key: 'sf', label: isFhss(s) ? 'Downlink' : 'Spreading factor', onBoard: s ? boardDownlink(s) : '—' },
       { key: 'dbm', label: 'Transmit power', onBoard: s ? dbmWords(s.dbm) : '—' },
     ];
     // A spare slot that differs (older firmware) is shown too. Layout 1 has one gap, shown
@@ -444,12 +496,12 @@
     PHASES.forEach((ph, n) => {
       const tx = s && s.transmit ? s.transmit[n] : null;
       const log = s && s.log ? s.log[n] : null;
-      const words = (rate, logMs) => rateWords(rate) + (logMs == null ? '' : ', log ' + logMs);
+      const words = (rate, logMs) => rateWords(rate, sendZero(s)) + (logMs == null ? '' : ', log ' + logMs);
       const older = (s && s.olderSlots || []).filter((o) => o.phase === n)
         .map((o) => o.name + ' slot ' + words(o.rate, o.logMs == null ? null : logWords(o.logMs)));
       // the ground as one rate when its two slots agree, else both as they are
       const one = n === GROUND && sameRate(tx, log);
-      const both = one ? rateWords(tx, GROUND_ZERO) : words(tx, log ? rateWords(log, logZero()) : null);
+      const both = one ? rateWords(tx, zeroOf('ground', s)) : words(tx, log ? rateWords(log, logZero()) : null);
       const onBoard = !s ? '—' : tx ? [both].concat(older).join('; ')
         : ph.key === 'air' ? 'every ' + intervalWords(s.txIntervalMs) + ' (' + NO_PHASES + ')' : NO_PHASES;
       const apart = n !== GROUND ? columnsApart(tx, log) : tx && log && !one
@@ -484,7 +536,7 @@
     const ph = PHASES[n];
     const out = [];
     const want = { transmit: draftRate(draft, n, 'transmit'), log: draftRate(draft, n, 'log') };
-    const sayRate = (column) => rateWords(want[column === 'ground' ? 'transmit' : column], zeroOf(column));
+    const sayRate = (column) => rateWords(want[column === 'ground' ? 'transmit' : column], zeroOf(column, draft));
     if (!s.transmit) {
       return [[ph.label, ph.key === 'air' ? 'every ' + intervalWords(s.txIntervalMs) + ' (' + NO_PHASES + ')' : NO_PHASES,
         n === GROUND ? sayRate('ground') : sayRate('transmit') + ', log ' + sayRate('log')]];
@@ -518,8 +570,8 @@
     columns.forEach((c) => {
       const was = board[c];
       if (!was) return;
-      const zero = zeroOf(one ? 'ground' : c);
-      const row = (what, a, b) => { if (Number(a) !== b) out.push([ph.label + ', ' + what + ', ' + named(c), secsOr(a, zero), secsOr(b, zero)]); };
+      const zero = (x) => zeroOf(one ? 'ground' : c, x);
+      const row = (what, a, b) => { if (Number(a) !== b) out.push([ph.label + ', ' + what + ', ' + named(c), secsOr(a, zero(s)), secsOr(b, zero(draft))]); };
       row(want[c].follow ? 'gauge unread' : 'always', was.fixedMs, want[c].fixedMs);
       for (let k = 0; k < BANDS; k++) {
         const label = bandLabel(showing, k).toLowerCase();
@@ -546,7 +598,7 @@
         if (!was) return { was: '', changed: !!settings };
         const want = draftRate(draft, n, column);
         if (!follow && was.follow) return { was: 'by battery', changed: true };
-        return { was: secsOr(gapIn(was, k), zeroOf(one ? 'ground' : column)), changed: Number(gapIn(was, k)) !== gapIn(want, k) };
+        return { was: secsOr(gapIn(was, k), zeroOf(one ? 'ground' : column, settings)), changed: Number(gapIn(was, k)) !== gapIn(want, k) };
       };
       return { key: k, log: cell('log'), transmit: cell('transmit') };
     });
@@ -556,18 +608,24 @@
   // to be replaced, so nothing differs.
   function buildDiffers(settings, remembered, draft) {
     const s = settings;
-    const none = { module: false, csid: false, sf: false, dbm: false, ground: false, air: false, park: false, parkn: false };
+    const none = { module: false, csid: false, downlink: false, sf: false, preset: false, slotn: false, slott: false, dbm: false, ground: false, air: false, park: false, parkn: false };
     TIMES.forEach((t) => { none[t.key] = false; });
     if (!s || !draft) return none;
     const park = draftPark(draft);
     const out = {
       module: !!remembered && !!s.module && remembered !== s.module,
       csid: typed(draft.csid) !== Number(s.csid),
-      sf: typed(draft.sf) !== Number(s.sf),
+      downlink: isFhss(draft) !== isFhss(s),
+      sf: !isFhss(draft) && !isFhss(s) && typed(draft.sf) !== Number(s.sf),
       dbm: typed(draft.dbm) !== Number(s.dbm),
       park: s.parkMs == null || Number(s.parkMs) !== park.ms,
       parkn: s.parkWakes == null || Number(s.parkWakes) !== park.wakes,
     };
+    const slots = draftSlots(draft);
+    const both = isFhss(draft) && isFhss(s);
+    out.preset = both && Number(draft.preset) !== (Number(s.preset) || 1);
+    out.slotn = both && (slots.boards || SLOT_BOARDS) !== (Number(s.slotBoards) || SLOT_BOARDS);
+    out.slott = both && (slots.ms || SLOT_MS) !== (Number(s.slotMs) || SLOT_MS);
     draftTimes(draft).forEach((want, i) => { out[TIMES[i].key] = s[TIMES[i].field] == null || Number(s[TIMES[i].field]) !== want; });
     PHASES.forEach((ph, n) => { out[ph.key] = phaseChanges(s, draft, n).length > 0; });
     return out;
@@ -699,14 +757,17 @@
     return sfs ? String(sfs).split('+').map(Number).filter(Number.isFinite) : [];
   }
 
+  // lora+lrfhss from a header's mods=. A receiver from before LR-FHSS sends none
+  const hearsFhss = (p) => !!(p && p.header && String(p.header.fields.mods || '').split('+').includes('lrfhss'));
+
   // SF10–12 for a run of factors, which fits a receiver row in the rail; any other set as a list
-  function sfSpan(sfs) {
+  function sfSpan(sfs, fhss) {
     const run = sfs.length > 2 && sfs.every((n, i) => !i || n === sfs[i - 1] + 1);
-    return run ? 'SF' + sfs[0] + '–' + sfs[sfs.length - 1] : sfs.map((n) => 'SF' + n).join(' · ');
+    return (run ? ['SF' + sfs[0] + '–' + sfs[sfs.length - 1]] : sfs.map((n) => 'SF' + n)).concat(fhss ? ['LR-FHSS'] : []).join(' · ');
   }
 
-  function sfList(sfs) {
-    const s = sfs.map((n) => 'SF' + n);
+  function sfList(sfs, fhss) {
+    const s = sfs.map((n) => 'SF' + n).concat(fhss ? ['LR-FHSS'] : []);
     return s.length > 1 ? s.slice(0, -1).join(', ') + ' and ' + s[s.length - 1] : s.join('');
   }
 
@@ -736,12 +797,15 @@
     return { cls: 'bad', word: words + ' not confirmed', hint: 'No header in ' + GAIN_WAIT_MS / 1000 + ' s since it was started with --gain ' + p.gain + '.' };
   }
 
+  // What a count by spreading factor is of: LR-FHSS packets have none and come in one row of their own
+  const sfWord = (c) => (c.mod === 'lrfhss' ? 'LR-FHSS' : 'SF' + c.sf);
+
   // One line a spreading factor for an SDR's row on Live: its packets, then its errors in words
   function sfLines(stats) {
     return ((stats && stats.bySf) || []).map((c) => {
       const errs = [['-7', c.badCrc], ['-24', c.headerDamaged], ['-1', c.other]].filter(([, n]) => n)
         .map(([code, n]) => n + ' ' + ERR_WORDS[code] + (code === '-1' && n !== 1 ? 's' : '') + ' (' + code + ')');
-      return 'SF' + c.sf + ': ' + c.packets + (c.packets === 1 ? ' packet' : ' packets') + (errs.length ? ', ' + errs.join(', ') : '');
+      return sfWord(c) + ': ' + c.packets + (c.packets === 1 ? ' packet' : ' packets') + (errs.length ? ', ' + errs.join(', ') : '');
     });
   }
 
@@ -753,7 +817,7 @@
 
   return {
     MODULE, uidWords, sameBoard, chipName, firmwareWords, stillOnProbe, probesChanged, probeToRead, probeToAutoRead, swapSeen, readButton, readToast, dropChoice, chipList, stepList, powerOptions, sfOptions, dbmWords,
-    flashWay, settingsTable, buildDiffers, phaseChanges, phaseRows, draftRate, draftStop, draftPark, parkChanges, parkWakeWords, parkGpsWords, PARK_DEFAULT_MS, PARK_DEFAULT_WAKES, TIMES, draftTimes, timeWords, sameRate, INERT_PERCENT, bandLabel, rateWords, logWords, logZero, LAYOUT, PHASES, GROUND, BANDS, FIXED, listeningOn, receiverName, namedBy, isNewer, receiverFirmware, receiverWords, isOtherBoardRefusal, headerSf,
-    isSdr, programState, headerSfs, sfSpan, sfList, gainWords, gainSaid, sfLines, ERR_WORDS, FATAL,
+    flashWay, PRESETS, SLOT_BOARDS, SLOT_MS, isFhss, fhssMissing, draftSlots, boardDownlink, draftDownlink, sendZero, settingsTable, buildDiffers, phaseChanges, phaseRows, draftRate, draftStop, draftPark, parkChanges, parkWakeWords, parkGpsWords, PARK_DEFAULT_MS, PARK_DEFAULT_WAKES, TIMES, draftTimes, timeWords, sameRate, INERT_PERCENT, bandLabel, rateWords, logWords, logZero, LAYOUT, PHASES, GROUND, BANDS, FIXED, listeningOn, receiverName, namedBy, isNewer, receiverFirmware, receiverWords, isOtherBoardRefusal, headerSf,
+    isSdr, programState, headerSfs, hearsFhss, sfSpan, sfList, sfWord, gainWords, gainSaid, sfLines, ERR_WORDS, FATAL,
   };
 });

@@ -343,6 +343,13 @@ test('a session log counts ground packet copies in a column of their own, only w
   assert.doesNotMatch(html([board(21, 0, 2)]), /wrong length/);
 });
 
+test('a receiver that heard LR-FHSS lists it after its spreading factors', () => {
+  const sdr = { key: 'cmd:sdr', id: null, sf: null, lines: 9, packets: 5, badCrc: 0, radioErrors: 1, boots: 0, longestQuietMs: 0,
+    bySf: [{ sf: 10, packets: 2, radioErrors: 0 }, { mod: 'lrfhss', packets: 3, radioErrors: 1 }] };
+  const log = { firstT: 0, lastT: 1000, dated: false, lines: 9, bytes: 300, badCrc: 0, badLength: 0, unreadLines: 0, boards: [], receivers: [sdr], consoles: [] };
+  assert.match(text(AN.logHtml(log, { item: { file: '1800-ground.log' }, now: NOW })), /cmd:sdr SF10 LR-FHSS 5 0 1/);
+});
+
 // screens.js paint() holds the sheet's redraw while a select in it has the focus and draws it when the
 // focus goes, with none of render()'s own steps after it. The sheet here does the same.
 test('choosing a flight in another boot leaves the flight pane in the sheet', async () => {

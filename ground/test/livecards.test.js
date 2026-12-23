@@ -75,6 +75,9 @@ test('a unit says the spreading factor its last packet came in on', () => {
   // No header from the receiver yet, or a row from before the field
   assert.doesNotMatch(card(on(null)), /SF/);
   assert.match(detail(on(null)), /Spreading factor —/);
+  const fhss = fleetFrom([unit({ bestRssi: null, receptions: [{ rx: 'cmd:sdr', rssi: null, snr: 12.3, mod: 'lrfhss', cr: '1/3', hop: 137 }] })]).units.get(9);
+  assert.match(detail(fhss), /Downlink LR-FHSS, CR 1\/3/);
+  assert.doesNotMatch(detail(fhss), /SF|NaN|undefined/);
   assert.match(detail(fleetFrom([unit({})]).units.get(9)), /Spreading factor —/);
 });
 

@@ -1493,3 +1493,56 @@ test('a board holding a first fix time under 31 s shows it as it is, and only th
   await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
   assert.equal(p.o.flashed.fixfirsts, '31');
 });
+
+const FHSS_APP = { fswTree: false, flightImages: [{ id: 'c4fb204d8f79e725', module: 'le', bytes: 1 }, { id: 'aa', module: 'le', downlink: 'lrfhss', bytes: 1 }] };
+const pickset = (p, key, value) => p.fire('screen-chipsats', 'click', { 'data-pickset': key, 'data-value': value, 'data-for': UID9 });
+
+test('LR-FHSS takes a preset and slots in place of the spreading factor, and goes to the app with no factor', async () => {
+  const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9], health: FHSS_APP });
+  assert.match(p.sheet(), /data-value="lora"[^>]*class="on"/, 'LoRa until it is picked');
+  assert.doesNotMatch(p.sheet(), /data-build="slotn"/);
+  await pickset(p, 'downlink', 'lrfhss');
+  assert.doesNotMatch(p.sheet(), /data-build="sf"/);
+  assert.match(p.words(), /T-Beams can't receive LR-FHSS\./);
+  assert.match(p.words(), /2\.18 s on air per packet, coding rate 2\/3\. Heard by the built-in SDR and the lab lead's decoder, which needs --allowed-hop-ids 299/);
+  assert.match(p.words(), /1 change from the board Downlink SF7 → LR-FHSS, Lead's settings, 100 boards per 8 s/);
+  await pickset(p, 'preset', '2');
+  assert.match(p.words(), /3\.66 s on air per packet, coding rate 1\/3\. Heard by the built-in SDR only\. Never tried over the air\./);
+  await p.fire('screen-chipsats', 'input', { 'data-build': 'slott' }, { tagName: 'INPUT', value: '3' });
+  assert.match(p.sheet(), /data-buildembed="1"[^>]*disabled/);
+  await p.fire('screen-chipsats', 'input', { 'data-build': 'slott' }, { tagName: 'INPUT', value: '12' });
+  await p.fire('screen-chipsats', 'input', { 'data-build': 'slotn' }, { tagName: 'INPUT', value: '40' });
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  const f = p.o.flashed;
+  assert.deepStrictEqual([f.embedded, f.downlink, String(f.preset), f.slotboards, f.slotms, f.sf], ['flight', 'lrfhss', '2', 40, 12000, undefined]);
+  // back to LoRa: the factor the board had is still the draft's
+  await pickset(p, 'downlink', 'lora');
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.deepStrictEqual([p.o.flashed.sf, 'downlink' in p.o.flashed, 'preset' in p.o.flashed], [7, false, false]);
+});
+
+test('a board on LR-FHSS shows its preset and slots, no factor to go back to, and no T-Beam is told to follow it', async () => {
+  const set = block({ downlink: 'lrfhss', preset: 2, slotBoards: 0, slotMs: 12000, transmit: [RATE(60000), RATE(0)] });
+  const storage = { ['dg-written-' + UID9]: JSON.stringify({ log: 3, mhz: '903.5', at: 1 }) };
+  const p = await chipsats({ read: readOf(UID9, { kind: 'flight', module: 'le', downlink: 'lrfhss', id: 'aa' }, set), chips: [FLIGHT9], health: FHSS_APP, storage, ports: [TBEAM('rx1', 'A4C1F3')] });
+  p.live.receivers.set('rx1', { id: 'A4C1F3', info: { f: '915.0', sf: '7' } });
+  await p.every(1000);
+  assert.match(p.words(), /On the board: Ours/);
+  assert.match(p.words(), /On the board: 12 s/);
+  assert.match(p.words(), /LR-FHSS flight software/);
+  assert.match(p.words(), /every slot/);
+  assert.doesNotMatch(p.words(), /SF7|hears nothing from it|back to back/);
+  await pickset(p, 'downlink', 'lora');
+  assert.match(p.words(), /Fill in the spreading factor first\./);
+  assert.match(p.words(), /Downlink LR-FHSS, Ours, 100 boards per 12 s → SF—/);
+});
+
+test('with no LR-FHSS image the choice is off and says why, on a board already sending it too', async () => {
+  const health = { fswTree: false, flightImages: FHSS_APP.flightImages.slice(0, 1) };
+  let p = await chipsats({ read: FLIGHT, chips: [FLIGHT9], health });
+  assert.match(p.sheet(), /data-value="lrfhss"[^>]* disabled>LR-FHSS/);
+  assert.match(p.words(), /This build of the app carries no LR-FHSS image\./);
+  assert.match(p.sheet(), /data-buildembed="1"(?![^>]*disabled)/, 'a LoRa write is as it was');
+  p = await chipsats({ read: readOf(UID9, FLIGHT.firmware, block({ downlink: 'lrfhss', preset: 1, slotBoards: 0, slotMs: 0 })), chips: [FLIGHT9], health });
+  assert.match(p.sheet(), /data-buildembed="1"[^>]*disabled/);
+});

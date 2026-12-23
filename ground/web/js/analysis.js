@@ -533,7 +533,7 @@
         '</td><td>' + esc(secs(b.longestQuietMs)) + '</td><td class="wrap">' + (clear ? esc(clear) : '<span class="note">none</span>') + '</td></tr>';
     });
     const receivers = check.receivers.map((r) => '<tr><td><b>' + esc(r.key) + '</b>' + (r.id ? ' <span class="hex">' + esc(r.id) + '</span>' : '') +
-      '</td><td>' + esc(r.sf ? 'SF' + r.sf : (r.bySf || []).map((s) => 'SF' + s.sf).join(' ') || '—') + '</td><td class="r">' + fmt.format(r.packets) + '</td><td class="r">' + fmt.format(r.badCrc) +
+      '</td><td>' + esc(r.sf ? 'SF' + r.sf : (r.bySf || []).map((s) => (s.mod === 'lrfhss' ? 'LR-FHSS' : 'SF' + s.sf)).join(' ') || '—') + '</td><td class="r">' + fmt.format(r.packets) + '</td><td class="r">' + fmt.format(r.badCrc) +
       '</td><td class="r">' + fmt.format(r.radioErrors) + '</td><td class="r">' + fmt.format(r.boots) + '</td><td>' + esc(secs(r.longestQuietMs)) + '</td></tr>');
     const consoles = check.consoles.map((s) => {
       const watch = Object.keys(s.watch).map((k) => k + ' ×' + s.watch[k]).join(', ');

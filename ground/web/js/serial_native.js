@@ -267,7 +267,8 @@
       // build: the carried image is picked by the module the app has for the board.
       if (o.embedded === 'bench' && o.module) q.set('module', o.module);
       if (o.embedded === 'built' || o.embedded === 'flight') {
-        const keys = [['module', o.module], ['csid', o.csid], ['sf', o.sf], ['dbm', o.dbm], ['log', o.log], ['mhz', o.mhz]];
+        const keys = [['module', o.module], ['csid', o.csid], ['sf', o.sf], ['dbm', o.dbm], ['log', o.log], ['mhz', o.mhz],
+          ['downlink', o.downlink], ['preset', o.preset], ['slotboards', o.slotboards], ['slotms', o.slotms]];
         // One rate per slot, ground transmit, air transmit, ground log, air log: fixed0..3 in
         // ms, follow0..3 as 0 or 1, soc0..3 the thresholds and socms0..3 the intervals, comma
         // separated. parkms is the parked wake interval and parkgps the wakes per GPS search, and

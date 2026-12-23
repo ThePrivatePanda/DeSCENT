@@ -46,8 +46,13 @@
 
   // ---------- the unit list ----------
   // The spreading factor the last packet came in on. Each reception holds its own, so this
-  // stays true after a receiver is retuned; empty until a receiver has sent its header.
-  const heardSf = (u) => [...new Set(u.receptions.map((r) => r.sf).filter(Boolean))].map((n) => 'SF' + n).join(', ');
+  // stays true after a receiver is retuned; empty until a receiver has sent its header. An
+  // LR-FHSS packet has none and says that instead, with its coding rate where there is room.
+  const onFhss = (r) => r.mod === 'lrfhss';
+  const heardSf = (u, long) => [...new Set(u.receptions
+    .map((r) => (onFhss(r) ? 'LR-FHSS' + (long && r.cr ? ', CR ' + r.cr : '') : r.sf ? 'SF' + r.sf : ''))
+    .filter(Boolean))].join(', ');
+  const sfRow = (u) => row(u.receptions.some(onFhss) ? 'Downlink' : 'Spreading factor', esc(heardSf(u, true)) || '—');
 
   // ---------- a parked board's ground packet ----------
   // The app merges the copies of one parked wake (fleet.rs GroundReading); every value but the
@@ -102,7 +107,7 @@
       '<span class="when">' + when + ' · run ' + o.run + ' of ' + o.runs + '</span></div>';
     const none = g.lat === null;
     const cols = [
-      [group('Link', [row('Copies heard', gr.copies + ' of ' + gr.expected), row('Spreading factor', heardSf(u) || '—')]
+      [group('Link', [row('Copies heard', gr.copies + ' of ' + gr.expected), sfRow(u)]
         .concat(rxRows(o.rx)))],
       [group('GPS', [row('Latitude', none ? 'no position' : num(g.lat, 6), none ? '' : '°'),
         row('Longitude', none ? '—' : num(g.lon, 6), none ? '' : '°'), row('Fix age', fixAgeWords(g.fixAgeMin)),
@@ -244,7 +249,7 @@
     const expected = u.packets + u.missed;
     const link = [
       row('Counter', num(d.values.counter, 0)),
-      row('Spreading factor', heardSf(u) || '—'),
+      sfRow(u),
       row('State of charge', v.soc ? num(d.values.battery, 1) : '—', '%'),
       row('Interval', Number.isFinite(u.intervalMs) ? num(u.intervalMs / 1000, 2) : '—', 's'),
       row('CRC', crc, Number.isFinite(d.crcReceived) ? d.crcReceived.toString(16).toUpperCase().padStart(4, '0') : ''),

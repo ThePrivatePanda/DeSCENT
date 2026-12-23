@@ -243,7 +243,7 @@
         const sub = [r ? count(r.unique) + (r.unique === 1 ? ' packet' : ' packets') : 'no packets yet', st.again || ''].filter(Boolean).join(' · ');
         return '<button class="card' + (p.key === state.sel ? ' sel ring' : '') + ' tb-card" data-pick="' + esc(p.key) + '">' +
           '<span class="tb-top"><b class="tb-name">' + esc(sdrName(p)) + '</b>' + mark(st.cls, st.word) +
-          (sfs.length ? '<span class="tb-sf">' + sfs.map((n) => 'SF' + n).join(' · ') + '</span>' : '') + '</span>' +
+          (sfs.length ? '<span class="tb-sf">' + sfs.map((n) => 'SF' + n).concat(B.hearsFhss(p) ? ['LR-FHSS'] : []).join(' · ') + '</span>' : '') + '</span>' +
           '<span class="tb-sub">' + esc(sub) + '</span></button>';
       }).join('');
   }
@@ -562,7 +562,7 @@
       row('Frequency', f.f ? val(esc(f.f) + ' MHz') : unsaid) +
       row('Bandwidth · CR', f.bw || f.cr ? val(esc([f.bw ? Number(f.bw) + ' kHz' : '', f.cr ? '4/' + f.cr : ''].filter(Boolean).join(' · '))) : unsaid) +
       row('Sync · preamble', f.sync || f.pre ? val(esc([f.sync, f.pre].filter(Boolean).join(' · '))) : unsaid) +
-      row('Spreading factors', sfs.length ? val('Listens on ' + esc(B.sfList(sfs))) : unsaid) +
+      row(B.hearsFhss(p) ? 'Downlinks' : 'Spreading factors', sfs.length ? val('Listens on ' + esc(B.sfList(sfs, B.hearsFhss(p)))) : unsaid) +
       row('Gain', gain, 'tb-sfrow') + '</div>';
   }
 
@@ -582,14 +582,15 @@
   function sdrSessionCard(p) {
     const now = Date.now();
     const bySf = (p.stats && p.stats.bySf) || [];
-    const sfs = [...new Set([...B.headerSfs(p), ...bySf.map((c) => c.sf)])].sort((a, b) => a - b);
+    const zero = { packets: 0, badCrc: 0, headerDamaged: 0, other: 0, lastT: null, lastSnr: null, boards: [] };
+    const fhss = bySf.find((c) => c.mod === 'lrfhss') || (B.hearsFhss(p) ? Object.assign({ mod: 'lrfhss' }, zero) : null);
+    const counts = [...new Set([...B.headerSfs(p), ...bySf.filter((c) => c !== fhss).map((c) => c.sf)])].sort((a, b) => a - b)
+      .map((sf) => bySf.find((c) => c.sf === sf) || Object.assign({ sf }, zero)).concat(fhss || []);
     const none = '<span class="note">—</span>';
-    const rows = sfs.map((sf) => {
-      const c = bySf.find((x) => x.sf === sf) || { packets: 0, badCrc: 0, headerDamaged: 0, other: 0, lastT: null, lastSnr: null, boards: [] };
-      return '<tr><td>SF' + sf + '</td><td class="r">' + count(c.packets) + '</td><td class="r">' + count(c.badCrc) + '</td><td class="r">' +
+    const rows = counts.map((c) =>
+      '<tr><td>' + B.sfWord(c) + '</td><td class="r">' + count(c.packets) + '</td><td class="r">' + count(c.badCrc) + '</td><td class="r">' +
         count(c.headerDamaged) + '</td><td class="r">' + count(c.other) + '</td><td>' + (c.lastT ? age(now - c.lastT) + ' ago' : none) +
-        '</td><td class="r">' + (c.lastSnr === null ? none : c.lastSnr.toFixed(2) + ' dB') + '</td><td>' + (c.boards.length ? c.boards.join(', ') : none) + '</td></tr>';
-    }).join('');
+        '</td><td class="r">' + (c.lastSnr === null ? none : c.lastSnr.toFixed(2) + ' dB') + '</td><td>' + (c.boards.length ? c.boards.join(', ') : none) + '</td></tr>').join('');
     const b = p.stats && p.stats.beat;
     const up = p.state === 'running' && b ? 'Up ' + upFor(b.upMs + (now - b.t)) + ' by its heartbeat.' : '';
     const again = p.starts > 1 ? 'Started again ' + (p.starts - 1) + (p.starts === 2 ? ' time' : ' times') + ' since the app started.' : '';
@@ -597,7 +598,7 @@
     const last = !p.lastExit ? '' : p.lastExitByApp ? esc(p.lastExit) + ' at ' + clockS(p.lastExitAt) + '.'
       : 'Last stopped at ' + clockS(p.lastExitAt) + '. <small>' + esc(p.lastExit.replace(/^stopped, /, '')) + '</small>';
     return '<div class="pane tb-card2 tb-wide"><h3>This session</h3>' +
-      (sfs.length
+      (counts.length
         ? '<div class="tb-sfwrap"><table class="grid plain tb-sftable"><thead><tr><th>SF</th><th class="r">Packets</th>' +
           '<th class="r">Bad CRC <small>-7</small></th><th class="r">Header damaged <small>-24</small></th><th class="r">Other <small>-1</small></th>' +
           '<th>Last packet</th><th class="r">Last SNR</th><th>Boards heard</th></tr></thead><tbody>' + rows + '</tbody></table></div>'

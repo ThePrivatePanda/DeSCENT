@@ -148,6 +148,21 @@ function sdrRig(list, ports) {
   return Object.assign(r, { app, done });
 }
 
+test('an SDR that hears LR-FHSS says so, and counts it in a row of its own', async () => {
+  const at = SDR();
+  at.header.fields.mods = 'lora+lrfhss';
+  const { p } = sdrRig([at]);
+  p.parts.tbeams.show();
+  await pick(p, 'cmd:sdr');
+  assert.match(p.text('tb-list'), /SF10 · SF11 · SF12 · LR-FHSS/);
+  assert.match(p.text('tb-sheet'), /Listens on SF10, SF11, SF12 and LR-FHSS/);
+  assert.match(p.text('tb-sheet'), /LR-FHSS 0 0 0 0 — — —/, 'before the first one');
+  at.stats.bySf.push({ mod: 'lrfhss', packets: 3, badCrc: 1, headerDamaged: 0, other: 0, lastT: NOW - 4000, lastSnr: -2.5, boards: [9, 14] });
+  await pick(p, 'cmd:sdr');
+  assert.match(p.text('tb-sheet'), /LR-FHSS 3 1 0 0 ago -2\.50 dB 9, 14/);
+  assert.doesNotMatch(p.text('tb-sheet'), /SFundefined|SFNaN/);
+});
+
 test('an SDR gets a card of its own and a sheet; any other program stays a line under Programs', async () => {
   const line = SDR({ key: 'cmd:1', sdrLine: false, command: 'ssh roof sdr_rx', header: { t: NOW, fields: { id: '5D4E01', kind: 'sdr', sfs: '7+8', gain: '40.2', fw: '0.1.0' } } });
   const other = { key: 'cmd:2', command: 'sdr_rx --dev 1', sdrLine: false, on: true, state: 'stopped', header: null, said: [], stats: null };
