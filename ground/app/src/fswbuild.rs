@@ -122,8 +122,9 @@ static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // the carried image
 pub fn build_part(at: &Path, part: &str, options: Option<Options>) -> Result<Vec<u8>, String> {
     let mut args: Vec<String> = match part {
-        "flight-le" => vec!["build".into(), "-DCHIPSAT_RADIO_MODULE=1".into()],
-        "flight-hp" => vec!["build".into(), "-DCHIPSAT_RADIO_MODULE=2".into()],
+        // LoRa by name, in case the tree's config.h was edited to LR-FHSS. An older tree never reads it
+        "flight-le" => vec!["build".into(), "-DCHIPSAT_RADIO_MODULE=1".into(), "-DCHIPSAT_DOWNLINK=1".into()],
+        "flight-hp" => vec!["build".into(), "-DCHIPSAT_RADIO_MODULE=2".into(), "-DCHIPSAT_DOWNLINK=1".into()],
         "flight-le-fhss" => vec!["build".into(), "-DCHIPSAT_RADIO_MODULE=1".into(), "-DCHIPSAT_DOWNLINK=2".into()],
         "flight-hp-fhss" => vec!["build".into(), "-DCHIPSAT_RADIO_MODULE=2".into(), "-DCHIPSAT_DOWNLINK=2".into()],
         "flash_dump" => vec!["build".into(), "--sketch".into(), "flash_dump".into()],
@@ -449,6 +450,21 @@ mod tests {
         assert!(!has_lrfhss(&dir));
         std::fs::write(dir.join("V2_6_X_Code/src/config.h"), "#define CHIPSAT_DOWNLINK 1\n").unwrap();
         assert!(has_lrfhss(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_flight_image_is_always_built_for_a_named_downlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fake_tree("flags");
+        let script = dir.join("build.sh");
+        std::fs::write(&script, "#!/bin/sh\nmkdir -p build && echo \"$@\" > build/chipsat.bin\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (part, module, downlink) in [("flight-le", 1, 1), ("flight-hp", 2, 1), ("flight-le-fhss", 1, 2), ("flight-hp-fhss", 2, 2)] {
+            let args = String::from_utf8(build_part(&dir, part, None).unwrap()).unwrap();
+            assert_eq!(args.trim(), format!("build -DCHIPSAT_RADIO_MODULE={} -DCHIPSAT_DOWNLINK={}", module, downlink), "{}", part);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
