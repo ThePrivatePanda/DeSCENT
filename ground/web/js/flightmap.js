@@ -636,13 +636,13 @@
     airReady() { this.drawAir(); }
 
     drawAir() {
-      if (!this.air || !this.air.scene || !this.flights.length) return;
+      if (!this.air || !this.air.scene) return;
       this.air.build(this.flights, this.mode === '3d');
       this.drawGlyphs();
     }
 
     drawGlyphs() {
-      if (!this.air || !this.air.scene || !this.flights.length) return;
+      if (!this.air || !this.air.scene) return;
       this.air.glyphs(this.glyphs(), this.mode === '3d');
       this.map.triggerRepaint();
     }

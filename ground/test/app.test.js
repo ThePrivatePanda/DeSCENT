@@ -323,3 +323,13 @@ test('a replay\'s table keeps its log\'s name when another log is opened while i
   await saving;
   assert.match(p.$('toast').textContent, /^Saved 1 rows to a\.csv/);
 });
+
+test('the 3D markers go when the last flight does', async () => {
+  const p = dashboard();
+  await p.settle();
+  const did = [];
+  const view = Object.assign(Object.create(p.sandbox.DG.FlightView.prototype), { flights: [], mode: '3d',
+    air: { scene: {}, build: (flights) => did.push(['build', flights.length]), glyphs: () => {} }, map: { triggerRepaint: () => did.push('repaint') } });
+  view.drawAir();
+  assert.deepEqual(did, [['build', 0], 'repaint']);
+});
