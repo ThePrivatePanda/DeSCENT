@@ -304,23 +304,16 @@ impl Listener {
         Ok(())
     }
 
-    // Where the first line at or after `from` that begins with `text` ends. The flash driver
-    // logs "I FLASH 416 c0: erase what=chip" while a chip is erasing, which contains "erase "
-    // but is not the firmware's verdict; that is the line that begins with it, and comes later
-    fn line_starting_after(&self, text: &str, from: usize) -> Option<usize> {
+    // The dump firmware's word on how the erase went. The flash driver logs
+    // "I FLASH 416 c0: erase what=chip" meanwhile, and the question begins with "erase " too
+    fn erase_verdict_after(&self, from: usize) -> Option<String> {
         let heard = self.heard.lock().unwrap();
-        let mut at = from.min(heard.len());
-        while at < heard.len() {
-            let end = match heard[at..].iter().position(|b| *b == b'\n') {
-                Some(n) => at + n + 1,
-                None => return None,
-            };
-            if String::from_utf8_lossy(&heard[at..end]).trim_start().starts_with(text) {
-                return Some(end);
-            }
-            at = end;
-        }
-        None
+        let text = String::from_utf8_lossy(&heard[from.min(heard.len())..]);
+        text[..text.rfind('\n')?]
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("erase ") && !l.contains(ERASE_QUESTION))
+            .map(String::from)
     }
 
     // Where a whole line holding `text` ends, looking at or after `from`. Whole, as for
@@ -602,6 +595,7 @@ struct Limits {
 
 const BOOT_LIMIT_MS: u128 = 5_000;
 const BOOT_WITHIN_LINES: usize = 4;
+const ERASE_QUESTION: &str = "send Y to go ahead";
 const ASK_LIMIT_MS: u128 = 30_000;
 const ERASE_LIMIT_MS: u128 = 45_000;
 
@@ -776,16 +770,16 @@ Pick the board's console port, or Pull anyway if the software on the board print
         if wipe {
             // E until the firmware asks whether to go ahead: it reads the console every 32
             // records while printing, and a byte sent while it was still booting is lost.
-            // Then Y, once, and its own word on how the erase went.
+            // Then Y, and its own word on how the erase went.
             say(shared, broadcast, 45, "asking the dump firmware to erase the chip");
             let reset_ms = crate::logfile::now_ms();
-            let asked = loop {
+            let mut asked = loop {
                 if stop_asked(shared) {
                     return Err(String::from(STOPPED));
                 }
                 listener.send(b"E")?;
                 std::thread::sleep(std::time::Duration::from_millis(400));
-                if let Some(end) = listener.line_with_after("send Y to go ahead", at) {
+                if let Some(end) = listener.line_with_after(ERASE_QUESTION, at) {
                     break end;
                 }
                 if crate::logfile::now_ms().saturating_sub(reset_ms) > limits.ask_ms {
@@ -797,10 +791,16 @@ Pick the board's console port, or Pull anyway if the software on the board print
             listener.send(b"Y")?;
             let sent_ms = crate::logfile::now_ms();
             let said = loop {
-                if let Some(end) = listener.line_starting_after("erase ", asked) {
-                    let heard = listener.heard.lock().unwrap();
-                    let line = String::from_utf8_lossy(&heard[asked..end]);
-                    break line.lines().find(|l| l.trim_start().starts_with("erase ")).unwrap_or("").trim().to_string();
+                if let Some(line) = listener.erase_verdict_after(asked) {
+                    break line;
+                }
+                // An E it had not read yet when it asked was taken for the answer, and cancelled
+                if let Some(end) = listener.line_with_after(ERASE_QUESTION, asked) {
+                    asked = end;
+                    listener.send(b"Y")?;
+                } else if let Some(end) = listener.line_with_after("cancelled, nothing erased", asked) {
+                    asked = end;
+                    listener.send(b"E")?;
                 }
                 if crate::logfile::now_ms().saturating_sub(sent_ms) > limits.erase_ms {
                     return Err(String::from("the dump firmware did not say whether the erase finished"));
@@ -808,11 +808,11 @@ Pick the board's console port, or Pull anyway if the software on the board print
                 std::thread::sleep(std::time::Duration::from_millis(300));
             };
             if !said.starts_with("erase ok") {
-                return Err(format!("the chip was not erased: the board said {:?}", said.trim()));
+                return Err(format!("the chip was not erased: the board said {:?}", said));
             }
             shared.lock().unwrap().note = format!(
                 "{}, {}",
-                said.trim(),
+                said,
                 if saved.is_some() { "flight software going back on" } else { "the board stays on the dump firmware" }
             );
             return Ok(());
@@ -2393,6 +2393,93 @@ record 3113 boot 6 ms 23302\r\n\
         assert_eq!(p.note, "stopped by the operator, flight software back on the board");
         assert_eq!(kept_in(&dir), Vec::<String>::new(), "a stopped clear keeps nothing either");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The dump firmware's side of an erase, as flash_dump.ino has it: what is sent while it boots
+    // waits in the port, and any answer to its question but Y cancels
+    struct Eraser {
+        go: Option<std::sync::mpsc::Receiver<()>>,
+        boot_ms: u64,
+        sent: Arc<Mutex<std::collections::VecDeque<u8>>>,
+        asked: bool,
+    }
+
+    impl Read for Eraser {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(go) = self.go.take() {
+                let _ = go.recv();
+                std::thread::sleep(std::time::Duration::from_millis(self.boot_ms));
+            }
+            let Some(c) = self.sent.lock().unwrap().pop_front() else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                return Err(std::io::ErrorKind::TimedOut.into());
+            };
+            let says = match (self.asked, c) {
+                (false, b'E') => "erase the WHOLE chip? the log on it is gone for good. send Y to go ahead, anything else cancels\r\n",
+                (false, _) => return Ok(0),
+                (true, b'Y') => "erasing, 5 s typical, 25 s at most\r\nI FLASH 416 c0: erase what=chip\r\nerase ok after 5012 ms\r\n",
+                (true, _) => "cancelled, nothing erased\r\nsend D to print the log again, E to erase the whole chip\r\n",
+            };
+            self.asked = c == b'E' && !self.asked;
+            buf[..says.len()].copy_from_slice(says.as_bytes());
+            Ok(says.len())
+        }
+    }
+
+    struct Keys(Arc<Mutex<std::collections::VecDeque<u8>>>);
+
+    impl Write for Keys {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Console for Keys {
+        fn set_baud(&mut self, _: u32) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_clear_erases_a_board_that_boots_slower_than_it_is_asked() {
+        for boot_ms in [100, 600, 1000, 1400] {
+            let dir = std::env::temp_dir().join(format!("dg-pull-wipe-{}-{}", boot_ms, std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (go, wait) = std::sync::mpsc::channel();
+            let sent = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+            let listener = Listener::on(Eraser { go: Some(wait), boot_ms, sent: sent.clone(), asked: false });
+            *listener.writer.lock().unwrap() = Some(Box::new(Keys(sent)));
+            let desk = Desk { did: Mutex::new(Vec::new()), named: Mutex::new(Vec::new()), go: Mutex::new(Some(go)), fail_write: None };
+            let job = Job {
+                shared: shared(),
+                broadcast: crate::ws::Broadcast::new(),
+                dir: dir.clone(),
+                port_name: "/dev/ttyACM1".into(),
+                probe: None,
+                wipe: true,
+                keep_fsw: false,
+                dump_image: DUMP.to_vec(),
+                dump_from: String::new(),
+                prepare: None,
+                known: None,
+                uid: None,
+                name: None,
+                chips: no_chips(),
+                check_console: false,
+                baud: BAUD,
+            };
+            job.shared.lock().unwrap().running = true;
+            pull(&job, &desk, listener, &Limits { quiet_ms: 400, read_ms: 5_000, ask_ms: 3_000, erase_ms: 3_000, boot_ms: 600 });
+            let p = job.shared.lock().unwrap().clone();
+            assert_eq!(p.error, None, "booting took {} ms", boot_ms);
+            assert_eq!(p.note, "flash cleared, the board is still running the dump firmware");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]
