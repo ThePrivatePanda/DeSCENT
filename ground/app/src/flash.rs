@@ -156,7 +156,7 @@ pub fn backup(port: &str, dir: &Path, broadcast: &crate::ws::Broadcast) -> Resul
     // piece at a time and the pieces appended. Without this the operator watches one
     // unmoving line for several minutes and cannot tell it from a board that never
     // answered.
-    let part_path = dir.join("descent-ground-backup-part.tmp");
+    let part_path = path.with_extension("part.tmp");
     let saved = crate::layout::save_whole(&path, bytes as u64, |out| {
         let mut done: u32 = 0;
         while done < bytes {
