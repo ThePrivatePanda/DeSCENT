@@ -144,9 +144,11 @@
 
   // Up again since that touchdown: a board lying still at the pad before its flight, or flown twice.
   // Its last minute of fixes is far from where it lay, or its altitude changed by the firmware's
-  // take-off climb within a minute, which weather doesn't do. Not just moving: wind and the finder do that
+  // take-off climb within a minute, which weather doesn't do. Not just moving: wind and the finder do that.
+  // The flight itself may not have been heard, so with no movement it is everything after the 20 s
   function leftSince(samples, td) {
-    const up = samples.find((s) => s.t > td.t && s.ok.accel && s.ok.gyro && s.accel && s.gyro && !still(s));
+    const up = samples.find((s) => s.t > td.t && s.ok.accel && s.ok.gyro && s.accel && s.gyro && !still(s)) ||
+      samples.find((s) => s.t > td.t + STILL_FOR_S);
     if (!up) return false;
     const after = samples.filter((s) => s.t >= up.t);
     const lay = spot(samples, td.t, up.t);
@@ -202,8 +204,8 @@
   }
 
   // The fixes to find a board by: the minute after touchdown, or with no touchdown the minute
-  // up to its last fix, and which of the two it is.
-  function findSpot(samples, td) {
+  // up to its last fix, and which of the two it is. later: samples are a run after the touchdown's
+  function findSpot(samples, td, later) {
     if (td) {
       const s = spot(samples, td.t, td.t + FIX_WINDOW_S);
       if (s) return Object.assign(s, { rule: 'median of the ' + s.n + ' fixes in the first ' + FIX_WINDOW_S + ' s after touchdown' });
@@ -212,7 +214,7 @@
     if (!fixes.length) return null;
     const last = fixes[fixes.length - 1].t;
     const s = spot(samples, last - FIX_WINDOW_S, last);
-    const why = !td ? 'no touchdown found' : last < td.t ? 'none after touchdown' : 'none in the first ' + FIX_WINDOW_S + ' s after touchdown';
+    const why = !td ? 'no touchdown found' : later ? 'heard after it restarted' : last < td.t ? 'none after touchdown' : 'none in the first ' + FIX_WINDOW_S + ' s after touchdown';
     return Object.assign(s, { rule: 'median of the ' + s.n + ' fixes in the ' + FIX_WINDOW_S + ' s up to the last fix, ' + why });
   }
 

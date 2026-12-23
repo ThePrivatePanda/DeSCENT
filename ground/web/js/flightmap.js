@@ -64,8 +64,8 @@
   }
 
   // A Find card. c: {key, name, colour, why, td, spot, restart: {t, fixes} | null, station, lastT, now, parked, battery, rx: [{name, rssi, snr}],
-  // fixT, held: {lat, lon, age} | null}; fixT is the last packet with the GPS flag set, held a position sent with it clear, or a ground
-  // packet's with the age that gave it
+  // fixT, held: {lat, lon, age, takenT} | null}; fixT is the last packet with the GPS flag set, held a position sent with it clear, or
+  // a ground packet's with the age that gave it and the earliest it can have been taken
   function findCardHtml(c) {
     const head = '<div class="fv-cardhead"><span class="fv-swatch" style="background:' + esc(c.colour) + '"></span><b>' + esc(c.name) + '</b>' +
       '<span class="mark ' + (c.why === 'down' ? 'good' : 'off') + '">' + (c.why === 'down' ? 'on the ground' : 'silent ' + ago(c.now - c.lastT)) + '</span></div>';
@@ -74,8 +74,8 @@
     row('Touchdown', c.td ? '<b>' + clock(c.td.t) + '</b> <span class="note">derived: IMU still (under ' + F.STILL_ACCEL_MPS2 + ' m/s², ' +
       F.STILL_GYRO_DPS + ' deg/s) for ' + F.STILL_FOR_S + ' s</span>' : '<span class="note">none found: no 20 s still since it last moved off</span>');
     if (c.spot) {
-      row('Lying at', '<b class="fv-coords">' + coords(c.spot.lat, c.spot.lon) + '</b> <span class="note">' + esc(c.spot.rule) + '; half within ' +
-        fixed(c.spot.half, 1) + ' m, all within ' + fixed(c.spot.all, 1) + ' m</span>');
+      row('Lying at', '<b class="fv-coords">' + coords(c.spot.lat, c.spot.lon) + '</b> <span class="note">' + esc(c.spot.rule) + (c.spot.n
+        ? '; half within ' + fixed(c.spot.half, 1) + ' m, all within ' + fixed(c.spot.all, 1) + ' m' : '') + '</span>');
       if (c.station) {
         const d = F.metres(c.station.lat, c.station.lon, c.spot.lat, c.spot.lon);
         const b = F.bearing(c.station.lat, c.station.lon, c.spot.lat, c.spot.lon);
@@ -127,7 +127,8 @@
 
   // Where to look for a board: its last touchdown and its last fixes in anything heard from it,
   // its earlier runs included. A board that browned out on the ground starts a run with no fix,
-  // and the landing before it is the one to walk to; the card then says it restarted since.
+  // and the landing before it is the one to walk to; the card then says it restarted since. A parked
+  // board may hold a fix newer than any heard.
   function landing(f) {
     const runs = (f.before || []).concat([{ samples: f.samples, firstT: f.firstT }]);
     let tdRun = null;
@@ -139,7 +140,12 @@
     if (td && F.leftSince(runs.slice(tdRun).flatMap((r) => r.samples), td)) td = tdRun = null;
     let fixRun = -1;
     for (let k = runs.length - 1; k >= 0 && fixRun < 0; k--) if (runs[k].samples.some(F.isFresh)) fixRun = k;
-    const spot = fixRun >= 0 ? F.findSpot(runs[fixRun].samples, td) : null;
+    let spot = fixRun >= 0 ? F.findSpot(runs[fixRun].samples, td, td && fixRun > tdRun) : null;
+    const held = f.card && f.card.held;
+    if (spot && held && held.takenT > runs[fixRun].samples.filter(F.isFresh).pop().t) {
+      spot = { lat: held.lat, lon: held.lon, n: 0, rule: 'the fix it holds, newer than any other heard' };
+      fixRun = runs.length - 1;
+    }
     const from = fixRun >= 0 ? fixRun : tdRun;
     const now = runs.length - 1;
     const restart = from !== null && from < now ? { t: runs[now].firstT, fixes: f.samples.filter(F.isFresh).length } : null;
@@ -577,7 +583,7 @@
       const now = this.opt.now;
       for (const f of this.flights) {
         if (!f.card || f.dim || (!f.td && !f.card.silent)) continue;
-        if (f.spot) rings.push(this.circle(f.spot.lat, f.spot.lon, f.spot.half));
+        if (f.spot) rings.push(this.circle(f.spot.lat, f.spot.lon, f.spot.half || 0));
         cards.push(findCardHtml(Object.assign({ key: f.key, name: f.name, colour: f.colour, why: f.td ? 'down' : 'silent', td: f.td, spot: f.spot, restart: f.restart, station: this.station, now }, f.card)));
       }
       this.map.getSource('ring').setData({ type: 'FeatureCollection', features: rings });

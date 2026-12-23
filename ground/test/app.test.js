@@ -303,10 +303,11 @@ test('the Find card reads a parked board\'s charge and position off its ground p
   const p = await mapPage();
   const packet = { csid: 21, lat: 42.443, lon: -76.501, chargePct: 80.6, tempC: 21.5, fixAgeMin: [2, 4] };
   const ground = (g) => ({ packet: Object.assign({}, packet, g), firstT: Date.now(), lastT: Date.now(), copies: 1, expected: 8 });
-  p.net.last().open().send(numbered([unit(21, { packets: 0, latest: null, ground: ground() }), unit(9, { ground: ground({ csid: 9, lat: null, lon: null, chargePct: null }) }), unit(12), { kind: 'snapshot-end' }]));
+  const lastT = Date.now();
+  p.net.last().open().send(numbered([unit(21, { packets: 0, latest: null, lastT, ground: ground() }), unit(9, { ground: ground({ csid: 9, lat: null, lon: null, chargePct: null }) }), unit(12), { kind: 'snapshot-end' }]));
   p.app.redraw();
   const card = (key) => p.shown.at(-1).find((f) => f.key === key).card;
-  assert.deepEqual([card('21').battery, card('21').held], [80.6, { lat: 42.443, lon: -76.501, age: '2 min to 4 min' }]);
+  assert.deepEqual([card('21').battery, card('21').held], [80.6, { lat: 42.443, lon: -76.501, age: '2 min to 4 min', takenT: lastT / 1000 - 240 }]);
   assert.deepEqual([card('9').battery, card('9').held], [null, null], 'not the flight packet\'s from before it parked');
   assert.equal(card('12').battery, 78);
   assert.deepEqual(['21', '9', '12'].map((k) => card(k).parked), [true, true, false]);

@@ -108,7 +108,11 @@ test('a board that restarted with no fix is found by the landing before the rest
   const moved = run(1500, 90, () => ({ lat: LAT + 0.001, lon: LON }));
   const m = M.landing({ samples: moved.samples, firstT: moved.firstT, before: [landed] });
   assert.strictEqual(m.spot.lat, LAT + 0.001);
-  assert.match(m.spot.rule, /up to the last fix, none in the first 60 s after touchdown/);
+  assert.strictEqual(m.td, null, '111 m from where it lay: not where it is any more');
+  const near = run(1500, 90, () => ({ lat: LAT + 0.0002, lon: LON }));
+  const n = M.landing({ samples: near.samples, firstT: near.firstT, before: [landed] });
+  assert.strictEqual(n.td.t, 1030);
+  assert.match(n.spot.rule, /up to the last fix, heard after it restarted/);
   assert.strictEqual(m.restart, null, 'the fixes are from the run transmitting now');
   assert.strictEqual(M.landing({ samples: landed.samples, firstT: 1000 }).restart, null);
 });
@@ -137,6 +141,9 @@ test('a rest at the pad is no landing once the board has flown off, by its fixes
   // the take-off heard only in the run after a restart
   const pad = { samples: far.samples.slice(0, 45), firstT: 1000 };
   assert.strictEqual(M.landing({ samples: far.samples.slice(45), firstT: 1045, before: [pad] }).td, null);
+  // the flight not heard at all, only the board lying still 330 m off
+  const unheard = run(1000, 245, (i) => (i < 5 ? { lat: LAT, lon: LON, ax: 1, gx: 20 } : { lat: LAT, lon: LON + (i < 45 ? 0 : 0.004) }));
+  assert.strictEqual(M.landing({ samples: unheard.samples, firstT: 1000, before: [] }).spot.lon, LON + 0.004);
   // knocked about by the wind where it lies: still the landing
   const knocked = flown(() => ({ lat: LAT + 0.0001, lon: LON, envAlt: 235 }));
   assert.strictEqual(M.landing({ samples: knocked.samples, firstT: 1000, before: [] }).td.t, 1005);
@@ -154,6 +161,19 @@ test('the position in a parked board\'s ground packets is a held fix, not where 
   const landed = run(1000, 120, (i) => Object.assign({ lat: LAT, lon: LON }, i < 30 ? { ax: 1, gx: 20 } : {}));
   const l = M.landing({ samples: landed.samples.concat(ground.samples), firstT: 1000, before: [] });
   assert.strictEqual(l.spot.lat, LAT);
+});
+
+test('a parked board\'s held fix is the one to walk to when it is newer than any heard', () => {
+  const falling = run(1000, 40, () => ({ lat: LAT, lon: LON, ax: 1, gx: 20 }));
+  const held = { lat: LAT + 0.001, lon: LON, age: '2 min to 4 min', takenT: 1200 };
+  const l = M.landing({ samples: falling.samples, firstT: 1000, before: [], card: { held } });
+  assert.strictEqual(l.spot.lat, LAT + 0.001);
+  const html = M.findCardHtml(Object.assign({}, CARD, { spot: l.spot, held }));
+  assert.match(html, /the fix it holds, newer than any other heard<\/span>/);
+  assert.match(html, /data-copy="42\.458705, -76\.384733"/);
+  for (const takenT of [1030, null]) {   // from the fall as the others are, or no telling
+    assert.strictEqual(M.landing({ samples: falling.samples, firstT: 1000, before: [], card: { held: { ...held, takenT } } }).spot.lat, LAT);
+  }
 });
 
 test('a position from before a restart is kept when the touchdown is in the later run', () => {
