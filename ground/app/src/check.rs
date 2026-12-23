@@ -633,6 +633,11 @@ fn meaning(e: &dump::SystemEvent) -> &'static str {
         (6, 1) => "The battery band went to nominal, the cell over its upper line: every phase runs as set. The reason says what decided it and the detail is the cell voltage.",
         (6, 2) => "The battery band went to low, the cell between its two lines: no packet at a start (it listens a few seconds for a take-off, else parks), parked straight away on the ground if it never flew, every other packet in the air, one short fix search after landing, and parked wakes further apart with no fix search. The reason says what decided it and the detail is the cell voltage.",
         (6, 3) => "The battery band went to critical, the cell under its lower line: no packet at a start, parked straight away on the ground, nothing sent in the air (it still logs) with the GPS in standby, no fix search after landing, and parked wakes further apart, each packet at low power. The reason says what decided it and the detail is the cell voltage.",
+        (7, 1) => "An LR-FHSS board sends only at its own slot in each period, so boards take turns. This boot counts its slots from the moment it was switched on, which matches the boards switched on with it. The detail is how far into the period it was.",
+        (7, 2) => "After a reset the power stayed on through, the board went on with the slot time it had before it. The detail is how far into the period it was.",
+        (7, 3) => "The supply was cut under load and the slot time went with it, so the board started at a random place in the period, for boards cut again and again not to keep sending over the same others. The detail is how far into the period that was.",
+        (7, 4) => "The board set its slots by GPS time, so it takes turns with every other board that has done the same, whenever each was switched on. The detail says how far that moved them.",
+        (7, 5) => "Normal after every parked wake, not a fault: the board no longer knows where in the period it is, and its slots line up with the other boards' again once GPS gives it the time.",
         _ => "A code this build of the app does not know.",
     }
 }
@@ -689,6 +694,9 @@ fn reason_meaning(e: &dump::SystemEvent) -> Option<String> {
         (6, "nogauge") => "the gauge gave no reading at the start, which counts as low",
         (6, "diedunderload") => "the gauge's latch said the cell went under its alert voltage before this start, so one band under what it read",
         (6, "volts") => "a reading clear of any transmission crossed a line; in the air it only ever goes down",
+        (7, "firsttime") => "the first GPS time since the start or since it woke from parked",
+        (7, "drifted") => "its slots had GPS time and were off it by more than the board lets pass",
+        (7, "stopped") => "the clock the slots are counted on stands still while the board sleeps",
         _ => return None,
     };
     Some(said.to_string())
@@ -721,6 +729,11 @@ fn detail_words(e: &dump::SystemEvent) -> String {
         (5, 2) => format!("sector {}", d),
         (5, 3) => format!("{} on the chip", plural(d as usize, "record")),
         (6, _) if d != 0 => format!("{:.3} V", d as f64 / 1000.0),
+        (7, 1..=3) => format!("{} ms into the period", d),
+        (7, 4) => match e.detail_number() {
+            0 => String::from("slots not moved"),
+            ms => format!("slots moved {} ms {}", ms.abs(), if ms > 0 { "sooner" } else { "later" }),
+        },
         _ if d == 0 => String::new(),
         _ => format!("detail {}", d),
     }
@@ -759,7 +772,7 @@ fn run_json(e: &dump::SystemEvent) -> String {
         what,
         part,
         reason,
-        e.detail,
+        e.detail_number(),
         esc(&detail_words(e)),
         esc(meaning(e)),
         opt_text(&reason_meaning(e))
@@ -3221,6 +3234,44 @@ I BOOT 0 c0: start test=flashdump\r\n";
             json
         );
         assert!(json.contains("\"eventsLeftOut\":0"), "{}", json);
+    }
+
+    #[test]
+    fn what_set_the_slots_is_said_in_words_and_is_no_fault() {
+        let with = |events: &[([u8; 4], u32)]| {
+            let mut text = rec(0, 0, 1000, ALL_SET);
+            for (i, (codes, detail)) in events.iter().enumerate() {
+                let ms = 2000 + 1000 * i as u32;
+                text += &system_detail(1 + i as u64, 0, ms, *codes, 1, ms, ms, *detail);
+            }
+            let n = events.len() + 1;
+            pull(&(text + &rec(n as u64, 0, 1050, ALL_SET) + &found(n + 1)))
+        };
+        const SLOTS: u8 = 7;
+        let p = with(&[
+            ([SLOTS, 1, 0, 0], 0),
+            ([SLOTS, 2, 0, 0], 1500),
+            ([SLOTS, 3, 0, 0], 7999),
+            ([SLOTS, 4, 4, 1], (-1234i32) as u32),
+            ([SLOTS, 4, 4, 2], 25),
+            ([SLOTS, 4, 4, 1], 0),
+            ([SLOTS, 5, 0, 3], 0),
+        ]);
+        let printed = printed(&p);
+        for said in [
+            "event up=2000 to 2000 ms slots poweron, 0 ms into the period: ",
+            "slots restored, 1500 ms into the period: ",
+            "slots random, 7999 ms into the period: ",
+            "slots gps on gps, firsttime (the first GPS time since the start or since it woke from parked), slots moved 1234 ms later: ",
+            "slots gps on gps, drifted (its slots had GPS time and were off it by more than the board lets pass), slots moved 25 ms sooner: ",
+            "slots not moved: ",
+            "slots lost, stopped (the clock the slots are counted on stands still while the board sleeps): Normal after every parked wake, not a fault",
+        ] {
+            assert!(printed.contains(said), "{}: {}", said, printed);
+        }
+        assert!(p.json().contains("\"reason\":\"firsttime\",\"detail\":-1234,\"detailWords\":\"slots moved 1234 ms later\""), "{}", p.json());
+        let none = with(&[]);
+        assert_eq!((&p.boots[0].verdict, p.rank(), p.line()), (&none.boots[0].verdict, none.rank(), none.line()));
     }
 
     #[test]

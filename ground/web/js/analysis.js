@@ -220,7 +220,7 @@
       where: booted.length ? 'boot' + (booted.length === 1 ? ' ' : 's ') + numbers(booted.map((b) => b.n)) : null,
       values: booted.length ? tally(booted.map((b) => [b.reset, 1])) : 'none' });
     const sums = (phase) => on.map((b) => [b, b.systemEvents.filter((s) => (s.source === 'phase') === phase)]).filter(([, l]) => l.length);
-    for (const [phase, what] of [[true, 'Phase events'], [false, 'System events: sensor, bus, radio, flash']]) {
+    for (const [phase, what] of [[true, 'Phase events'], [false, 'System events: sensor, bus, radio, flash, slots']]) {
       const got = sums(phase);
       const list = got.flatMap(([, l]) => l);
       rows.push({

@@ -43,11 +43,11 @@
 // Since 2026-10-22 the log is a ring, so on a full chip the newest records can be at a lower
 // address than the oldest. Sectors are sorted by the boot and ms of their first good record,
 // same rule as headOlder in FlashLog.cpp, so a printing in address order reads right too.
-// Slot type 0xA7 is an event, byte 7 its kind. Lock events came from an older ring version
-// and are only counted. Kind 0x10 is a system event: one pooled run of a sensor, bus, phase,
-// radio or flash event, its codes in the flight repo's log/SystemEvent.h. A layout or a code this
-// build does not know is kept as it came, numbers and bytes, never dropped. Each one goes into
-// ground.log as a #DG,SYS line among the boot's rows, and system_from_line reads it back
+// Slot type 0xA7 is an event, byte 7 its kind. Lock events came from an older ring version and are
+// only counted. Kind 0x10 is a system event: one pooled run of a sensor, bus, phase, radio, flash,
+// battery or slots event, its codes in the flight repo's log/SystemEvent.h. A layout or a code
+// this build does not know is kept as it came, numbers and bytes, never dropped. Each one goes
+// into ground.log as a #DG,SYS line among the boot's rows, and system_from_line reads it back
 //
 // Everything else on that port is console chatter and is ignored.
 use crate::json::esc;
@@ -137,7 +137,7 @@ pub struct SystemEvent {
 // The words are the codes' names in log/SystemEvent.h, lowercase and without their prefix, which
 // the test below holds them to. None for a code this build does not know
 pub fn source_word(source: u8) -> Option<&'static str> {
-    ["sensor", "bus", "phase", "radio", "flash", "battery"].get((source as usize).checked_sub(1)?).copied()
+    ["sensor", "bus", "phase", "radio", "flash", "battery", "slots"].get((source as usize).checked_sub(1)?).copied()
 }
 
 pub fn part_word(part: u8) -> Option<&'static str> {
@@ -152,6 +152,7 @@ pub fn what_word(source: u8, what: u8) -> Option<&'static str> {
         4 => &["txfail", "txtimeout", "resetup"],
         5 => &["writefail", "erasestuck", "stopped"],
         6 => &["nominal", "low", "critical"],
+        7 => &["poweron", "restored", "random", "gps", "lost"],
         _ => &[],
     };
     words.get((what as usize).checked_sub(1)?).copied()
@@ -175,15 +176,21 @@ pub fn reason_word(source: u8, what: u8, reason: u8) -> Option<String> {
         (4, 3) => &["setupok", "setupfailed"],
         (5, 1) => &["notready", "timeout", "buserror", "noack", "baddata", "failed"],
         (6, _) => &["start", "nogauge", "diedunderload", "volts"],
+        (7, _) => &["firsttime", "drifted", "stopped"],
         _ => &[],
     };
     words.get(reason as usize - 1).map(|w| w.to_string())
 }
 
 impl SystemEvent {
-    // The radio's codes are int16 sign extended, the rest are counts, ms and addresses
-    fn signed_detail(&self) -> bool {
-        self.source == 4 && self.what != 2
+    // The radio's codes are int16 sign extended and GPS moves the slots either way, the rest are
+    // counts, ms and addresses
+    pub fn detail_number(&self) -> i64 {
+        if (self.source == 4 && self.what != 2) || (self.source, self.what) == (7, 4) {
+            self.detail as i32 as i64
+        } else {
+            self.detail as i64
+        }
     }
 
     fn line(&self, ms: u64) -> String {
@@ -198,7 +205,7 @@ impl SystemEvent {
             self.count,
             self.first_ms,
             self.last_ms,
-            if self.signed_detail() { (self.detail as i32).to_string() } else { self.detail.to_string() }
+            self.detail_number()
         )
     }
 }
@@ -2118,10 +2125,14 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
             sys(3, 1, 1, 1, 1, 60100, 60100, 0),
             sys(4, 1, 5, 1, 3, 60000, 180000, (-707i32) as u32),
             sys(5, 1, 6, 6, 1, 1000, 1000, 812),
+            sys(7, 1, 0, 0, 1, 900, 900, 1500),
+            sys(7, 4, 4, 1, 1, 42000, 42000, (-1234i32) as u32),
+            sys(7, 4, 4, 2, 1, 90000, 90000, 25),
+            sys(7, 5, 0, 3, 1, 150000, 150000, 0),
         ];
         let text: String = events.iter().enumerate().map(|(i, e)| system(i as u64, 4, 200_000 + i as u32, e)).collect::<String>()
-            + &packet(5, 4, 200_010)
-            + &found(6, 6, 0, 1);
+            + &packet(9, 4, 200_010)
+            + &found(10, 10, 0, 1);
         let d = parse(&text);
         let kinds: Vec<EventKind> = d.events.iter().map(|e| e.kind.clone()).collect();
         assert_eq!(kinds, events.iter().cloned().map(EventKind::System).collect::<Vec<_>>());
@@ -2134,8 +2145,14 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
                 "#DG,SYS,v1,up=200002,source=phase,what=toair,part=imu,reason=imumotion,count=1,first_ms=60100,last_ms=60100,detail=0",
                 "#DG,SYS,v1,up=200003,source=radio,what=txfail,part=radio,reason=startrefused,count=3,first_ms=60000,last_ms=180000,detail=-707",
                 "#DG,SYS,v1,up=200004,source=flash,what=writefail,part=flash,reason=failed,count=1,first_ms=1000,last_ms=1000,detail=812",
+                "#DG,SYS,v1,up=200005,source=slots,what=poweron,part=none,reason=none,count=1,first_ms=900,last_ms=900,detail=1500",
+                "#DG,SYS,v1,up=200006,source=slots,what=gps,part=gps,reason=firsttime,count=1,first_ms=42000,last_ms=42000,detail=-1234",
+                "#DG,SYS,v1,up=200007,source=slots,what=gps,part=gps,reason=drifted,count=1,first_ms=90000,last_ms=90000,detail=25",
+                "#DG,SYS,v1,up=200008,source=slots,what=lost,part=none,reason=stopped,count=1,first_ms=150000,last_ms=150000,detail=0",
             ]
         );
+        let back: Vec<EventKind> = sys_lines(&to_log(&d, "x")).iter().map(|l| system_from_line(l).unwrap().1).collect();
+        assert_eq!(back, kinds);
         assert_eq!(reason_word(2, 1, 3).as_deref(), Some("sdalow+scllow"));
     }
 
@@ -2467,7 +2484,7 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
             .map(|(name, rest)| (name.to_string(), rest.split(';').next().unwrap().trim().parse::<u8>().unwrap()))
             .collect();
         assert!(codes.len() > 40, "{:?}", codes);
-        let sources = ["Sensor", "Bus", "Phase", "Radio", "Flash", "Battery"];
+        let sources = ["Sensor", "Bus", "Phase", "Radio", "Flash", "Battery", "Slots"];
         let mut checked = 0;
         for (name, n) in &codes {
             let word = |prefix: &str| name.strip_prefix(prefix).map(str::to_lowercase);
@@ -2476,7 +2493,7 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
             } else if let Some(w) = word("Part") {
                 assert_eq!(part_word(*n), Some(w.as_str()), "{}", name);
             } else if let Some(w) = word("Why") {
-                let any = (1..=6).any(|s| (1..=7).any(|what| reason_word(s, what, *n).as_deref() == Some(w.as_str())));
+                let any = (1..=7).any(|s| (1..=7).any(|what| reason_word(s, what, *n).as_deref() == Some(w.as_str())));
                 assert!(any, "{} = {} is no reason this reads", name, n);
             } else {
                 let (s, w) = sources.iter().enumerate().find_map(|(i, p)| word(p).map(|w| (i as u8 + 1, w))).unwrap_or_else(|| panic!("{}", name));

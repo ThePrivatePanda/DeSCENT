@@ -164,7 +164,7 @@ test('the inventory lists every kind of data the chip keeps, over the boots tick
   assert.match(all, /over the boots ticked under Phases and sensors: boots 0–2\./);
   const kinds = ['Linear acceleration, length of x y z', 'Rotation rate, length of x y z', 'Magnetic field, length of x y z', 'Orientation quaternion, i j k real',
     'Pressure', 'Temperature', 'Humidity', 'Barometer altitude', 'GPS latitude', 'GPS longitude', 'GPS altitude', 'State of charge', 'Packet counter, the last one sent',
-    'Board id', 'All-fresh flag', 'GPS time anchors', 'Boot events, with the reset cause', 'Phase events', 'System events: sensor, bus, radio, flash', 'Dropped-record events', 'Settings'];
+    'Board id', 'All-fresh flag', 'GPS time anchors', 'Boot events, with the reset cause', 'Phase events', 'System events: sensor, bus, radio, flash, slots', 'Dropped-record events', 'Settings'];
   let at = 0;
   for (const k of kinds) {
     const i = all.indexOf(k, at);
@@ -177,7 +177,7 @@ test('the inventory lists every kind of data the chip keeps, over the boots tick
   assert.match(all, /GPS time anchors — 3 20\.0 s boot 2 up 20\.0 s to 50\.0 s 2 used for the clock, 1 rejected/);
   assert.match(all, /Boot events, with the reset cause — 2 of 3 boots — boots 0, 2 PIN\+SFT ×1, PIN ×1/);
   assert.match(all, /Phase events — 2 2 times — boot 2 up 37\.0 s to 50\.0 s bootairend ×1, asleep ×1/);
-  assert.match(all, /System events: sensor, bus, radio, flash — 1 2 times — boot 2 up 922 ms to 930 ms bus jam ×2/);
+  assert.match(all, /System events: sensor, bus, radio, flash, slots — 1 2 times — boot 2 up 922 ms to 930 ms bus jam ×2/);
   assert.match(all, /Settings — 1 line — the restart for the pull from=block csid=15 module=hp sf=7 dbm=14 fixedms=5000,0/);
   assert.match(all, /Not in the record: the satellite count, the fix type, GPS speed and heading, and the cell voltage\./);
   const one = inv(new Set([0]));
