@@ -8,7 +8,9 @@
 import http.client
 import http.server
 import os
+import socket
 import sys
+import threading
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'web')
 PAGE_PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8792
@@ -22,7 +24,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    # A websocket: the request as it came, then the bytes both ways until either end closes
+    def relay(self):
+        app = socket.create_connection(('127.0.0.1', APP_PORT))
+        head = '%s\r\n%s' % (self.requestline, self.headers.as_string().replace('\r\n', '\n').replace('\n', '\r\n'))
+        app.sendall(head.encode('latin-1'))
+
+        def copy(read, write, end):
+            try:
+                while chunk := read(65536):
+                    write(chunk)
+            except OSError:
+                pass
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        up = threading.Thread(target=copy, args=(self.rfile.read1, app.sendall, app), daemon=True)
+        up.start()
+        copy(app.recv, self.connection.sendall, self.connection)
+        app.close()
+        self.close_connection = True
+
     def proxy(self):
+        if self.headers.get('Upgrade'):
+            return self.relay()
         length = int(self.headers.get('Content-Length') or 0)
         body = self.rfile.read(length) if length else None
         c = http.client.HTTPConnection('127.0.0.1', APP_PORT, timeout=600)
@@ -38,7 +65,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.send_header(k, v)
         self.end_headers()
         while True:
-            chunk = r.read(65536)
+            chunk = r.read1(65536)
             if not chunk:
                 break
             self.wfile.write(chunk)
