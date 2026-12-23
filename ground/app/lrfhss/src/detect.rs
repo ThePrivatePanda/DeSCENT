@@ -17,6 +17,9 @@ const PER_TILE: usize = 4;     // candidates one tile gives in one look
 const ROUNDING: f32 = 1.0 / 6.0;
 const FIRST: f32 = 8.0;        // over the noise's mean, for the sum of products
 const SECOND: f32 = 17.0;      // and for the coherent sum
+// The coherent sum over the power that is there, 32 for a carrier with no noise. Where other boards lift
+// that power the two above let random bits through by the hundred; at 0 dB a header still gives 16
+const LINED_UP: f32 = 11.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Candidate {
@@ -203,11 +206,12 @@ impl Tile {
                     continue;
                 }
                 let energy: f32 = sync.iter().enumerate().map(|(i, bit)| self.power[row + 2 * i][bin + *bit as usize]).sum();
-                if square[bin] < 0.06 * energy * energy {
+                let signal = (1.0 - 32.0 * noise / energy).max(0.0);
+                if square[bin] < (0.3 * signal * signal).max(0.1) * energy * energy {
                     continue;
                 }
                 let turn = Complex32::new(im[bin], -re[bin]).arg();
-                let Some((turn, score)) = self.coherent(sync, row, bin, turn, noise, energy) else { continue };
+                let Some((turn, score)) = self.coherent(sync, row, bin, turn, noise, energy, signal) else { continue };
                 // the phase a carrier in the middle of the two bins would turn, a half turn a bin
                 let whole = PI * ((first + bin as i32) as f32 + 0.5);
                 let off = ((turn - whole + PI).rem_euclid(2.0 * PI) - PI) / PI;
@@ -224,7 +228,7 @@ impl Tile {
     }
 
     // turn is the carrier's phase over one symbol as the products have it
-    fn coherent(&self, sync: &[bool; 32], row: usize, bin: usize, turn: f32, noise: f32, energy: f32) -> Option<(f32, f32)> {
+    fn coherent(&self, sync: &[bool; 32], row: usize, bin: usize, turn: f32, noise: f32, energy: f32, signal: f32) -> Option<(f32, f32)> {
         let mut quarter = 0i32;
         let symbols: [Complex32; 32] = std::array::from_fn(|i| {
             let (r, k) = (row + 2 * i, bin + sync[i] as usize);
@@ -238,23 +242,23 @@ impl Tile {
             quarter += if sync[i] { 1 } else { -1 };
             x
         });
-        let (turn, best) = (-4..=4)
-            .map(|step| {
-                let t = turn + step as f32 * 0.07;
-                let (back, mut at, mut sum) = (Complex32::cis(-t), Complex32::new(1.0, 0.0), Complex32::default());
-                for s in &symbols {
-                    sum += s * at;
-                    at *= back;
-                }
-                (t, sum.norm_sqr())
-            })
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap();
+        let sum_at = |t: f32| {
+            let (back, mut at, mut sum) = (Complex32::cis(-t), Complex32::new(1.0, 0.0), Complex32::default());
+            for s in &symbols {
+                sum += s * at;
+                at *= back;
+            }
+            (t, sum.norm_sqr())
+        };
+        let best_of = |a: (f32, f32), b: (f32, f32)| if b.1 > a.1 { b } else { a };
         // random bits of a strong signal are far over the noise too, but don't add up
-        let signal = 1.0 - (32.0 * noise / energy).min(1.0);
-        if best < SECOND * 32.0 * noise || best < 0.5 * signal * 32.0 * energy {
+        let least = (SECOND * 32.0 * noise).max((19.0 * signal).max(LINED_UP) * energy);
+        // a coarse step misses the peak by a third of its height at most
+        let coarse = [-0.28, -0.14, 0.0, 0.14, 0.28].map(|d| sum_at(turn + d)).into_iter().reduce(best_of)?;
+        if coarse.1 < 0.5 * least {
             return None;
         }
-        Some((turn, best / (32.0 * noise)))
+        let (turn, best) = [-0.07, 0.07].map(|d| sum_at(coarse.0 + d)).into_iter().fold(coarse, best_of);
+        (best >= least).then_some((turn, best / (32.0 * noise)))
     }
 }
