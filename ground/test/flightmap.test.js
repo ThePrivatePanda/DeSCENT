@@ -145,6 +145,9 @@ test('a rest at the pad is no landing once the board has flown off, by its fixes
   const atPad = run(1000, 45, (i) => Object.assign({ lat: LAT, lon: LON }, i < 5 ? { ax: 1, gx: 20 } : {}));
   const later = run(1200, 90, (i) => ({ counter: 200 + i, lat: LAT, lon: LON + 0.004 }));
   assert.strictEqual(M.landing({ samples: atPad.samples.concat(later.samples), firstT: 1000, before: [] }).spot.lon, LON + 0.004);
+  // picked up at the end of that
+  const picked = run(1200, 95, (i) => Object.assign({ counter: 200 + i, lat: LAT, lon: LON + 0.004 }, i < 90 ? {} : { ax: 1, gx: 20 }));
+  assert.strictEqual(M.landing({ samples: atPad.samples.concat(picked.samples), firstT: 1000, before: [] }).spot.lon, LON + 0.004);
   // heard all along and never moving, its first fixes 66 m off: that is still the landing
   const poor = run(1000, 245, (i) => (i < 5 ? { lat: LAT, lon: LON, ax: 1, gx: 20 } : { lat: LAT + (i < 30 ? 0.0006 : 0), lon: LON }));
   assert.strictEqual(M.landing({ samples: poor.samples, firstT: 1000, before: [] }).td.t, 1005);
@@ -167,18 +170,17 @@ test('the position in a parked board\'s ground packets is a held fix, not where 
   assert.strictEqual(l.spot.lat, LAT);
 });
 
-test('a parked board\'s held fix is the one to walk to when it is newer than any heard', () => {
+test('a parked board\'s held fix is the one to walk to when it is far from the ones heard', () => {
   const falling = run(1000, 40, () => ({ lat: LAT, lon: LON, ax: 1, gx: 20 }));
-  const held = { lat: LAT + 0.001, lon: LON, age: '2 min to 4 min', takenT: 1200 };
+  const held = { lat: LAT + 0.001, lon: LON, age: '2 min to 4 min' };
   const l = M.landing({ samples: falling.samples, firstT: 1000, before: [], card: { held } });
   assert.strictEqual(l.spot.lat, LAT + 0.001);
   const html = M.findCardHtml(Object.assign({}, CARD, { spot: l.spot, held }));
-  assert.match(html, /the fix it holds, newer than any other heard<\/span>/);
+  assert.match(html, /the fix it holds, over 50 m from the ones heard before<\/span>/);
   assert.doesNotMatch(html, /Station here/, 'that sets the last fresh fix');
   assert.match(html, /data-copy="42\.458705, -76\.384733"/);
-  for (const takenT of [1030, null]) {   // from the fall as the others are, or no telling
-    assert.strictEqual(M.landing({ samples: falling.samples, firstT: 1000, before: [], card: { held: { ...held, takenT } } }).spot.lat, LAT);
-  }
+  const near = { lat: LAT + 0.0002, lon: LON };
+  assert.strictEqual(M.landing({ samples: falling.samples, firstT: 1000, before: [], card: { held: near } }).spot.lat, LAT, 'the median of many');
 });
 
 test('a position from before a restart is kept when the touchdown is in the later run', () => {

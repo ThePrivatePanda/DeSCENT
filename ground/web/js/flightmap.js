@@ -64,8 +64,8 @@
   }
 
   // A Find card. c: {key, name, colour, why, td, spot, restart: {t, fixes} | null, station, lastT, now, parked, battery, rx: [{name, rssi, snr}],
-  // fixT, held: {lat, lon, age, takenT} | null}; fixT is the last packet with the GPS flag set, held a position sent with it clear, or
-  // a ground packet's with the age that gave it and the earliest it can have been taken
+  // fixT, held: {lat, lon, age} | null}; fixT is the last packet with the GPS flag set, held a position sent with it clear, or a ground
+  // packet's with the age that gave it
   function findCardHtml(c) {
     const head = '<div class="fv-cardhead"><span class="fv-swatch" style="background:' + esc(c.colour) + '"></span><b>' + esc(c.name) + '</b>' +
       '<span class="mark ' + (c.why === 'down' ? 'good' : 'off') + '">' + (c.why === 'down' ? 'on the ground' : 'silent ' + ago(c.now - c.lastT)) + '</span></div>';
@@ -128,7 +128,7 @@
   // Where to look for a board: its last touchdown and its last fixes in anything heard from it,
   // its earlier runs included. A board that browned out on the ground starts a run with no fix,
   // and the landing before it is the one to walk to; the card then says it restarted since. A parked
-  // board may hold a fix newer than any heard.
+  // board holds a fix from after its landing (fsw goAsleep), so far from the ones heard it is newer.
   function landing(f) {
     const runs = (f.before || []).concat([{ samples: f.samples, firstT: f.firstT }]);
     let tdRun = null;
@@ -142,8 +142,8 @@
     for (let k = runs.length - 1; k >= 0 && fixRun < 0; k--) if (runs[k].samples.some(F.isFresh)) fixRun = k;
     let spot = fixRun >= 0 ? F.findSpot(runs[fixRun].samples, td, td && fixRun > tdRun) : null;
     const held = f.card && f.card.held;
-    if (spot && held && held.takenT > runs[fixRun].samples.filter(F.isFresh).pop().t) {
-      spot = { lat: held.lat, lon: held.lon, n: 0, rule: 'the fix it holds, newer than any other heard' };
+    if (spot && held && F.metres(spot.lat, spot.lon, held.lat, held.lon) > F.LEFT_M) {
+      spot = { lat: held.lat, lon: held.lon, n: 0, rule: 'the fix it holds, over ' + F.LEFT_M + ' m from the ones heard before' };
       fixRun = runs.length - 1;
     }
     const from = fixRun >= 0 ? fixRun : tdRun;

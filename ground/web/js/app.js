@@ -1029,8 +1029,7 @@
             parked: !!parked,
             battery: parked ? parked.chargePct : run.latest && run.latest.valid.soc ? run.latest.values.battery : null,
             fixT: run.fixT === null ? null : run.fixT / 1000,
-            held: !parked ? DG.stream.heldFix(run) : parked.lat === null ? null : { lat: parked.lat, lon: parked.lon, age: V.fixAgeWords(parked.fixAgeMin),
-              takenT: parked.fixAgeMin && parked.fixAgeMin[1] !== null ? run.lastT / 1000 - 60 * parked.fixAgeMin[1] : null },
+            held: !parked ? DG.stream.heldFix(run) : parked.lat === null ? null : { lat: parked.lat, lon: parked.lon, age: V.fixAgeWords(parked.fixAgeMin) },
             rx: run.receptions.map((r) => ({ name: rxName(r.rx), rssi: r.rssi, snr: r.snr })),
           },
         });
