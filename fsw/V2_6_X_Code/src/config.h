@@ -538,9 +538,10 @@ constexpr bool kSleepWhenIdle = true;
 
 // Parked, Stop1 instead of WFI between wakes; false keeps WFI, for an A/B
 constexpr bool kDeepSleepWhenLanded = true;
-// Parked, the IMU's stability detector wakes the board for good when it is moved, its INT on PB3 ending
-// the Stop1; a wake that doesn't reach the air parks again keeping its fix (docs/phases.md). Only our
-// IMU driver arms it, so it follows the driver; false turns it off and leaves the tilt check at each wake
+// Parked, the IMU's stability detector wakes the board for good when it is moved, its INT (PA3, PB3 on
+// 2.7.1) ending the Stop1; a wake that doesn't reach the air parks again keeping its fix
+// (docs/phases.md). Only our IMU driver arms it, so it follows the driver; false turns it off and leaves
+// the tilt check at each wake
 constexpr bool kWakeOnMotion = CHIPSAT_IMU_DRIVER == CHIPSAT_DRIVER_OWN;
 constexpr bool kBenchSleep = CHIPSAT_BENCH_SLEEP != 0;
 constexpr bool kBenchParked = CHIPSAT_BENCH_PARKED != 0 || kBenchSleep;
