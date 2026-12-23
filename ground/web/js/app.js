@@ -269,7 +269,8 @@
     }
     closeReplay();
     view.replay = { r, names, from: from || null, dirty: true, toasted: false, polls: 0, busy: false, dragging: false };
-    view.sel = null;
+    // from Live, showView keeps the unit picked there for the way back
+    if (view.mode === 'replay') view.sel = null;
     view.sels.replay = null;
     showView('replay');
     pollReplay(true);

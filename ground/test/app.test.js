@@ -333,3 +333,18 @@ test('the 3D markers go when the last flight does', async () => {
   view.drawAir();
   assert.deepEqual(did, [['build', 0], 'repaint']);
 });
+
+test('opening a replay leaves the unit picked on Live picked', async () => {
+  const p = dashboard();
+  await p.settle();
+  p.net.last().open().send(numbered([unit(9), unit(12), { kind: 'snapshot-end' }]));
+  await p.fire('sel-unit', 'change', { value: '12' });
+  await p.app.openServerLog('a.log');
+  assert.equal(p.app.view.sel, null);
+  p.net.last().open().send(numbered([unit(30), unit(31), { kind: 'snapshot-end' }]));
+  await p.fire('sel-unit', 'change', { value: '31' });
+  await p.app.openServerLog('b.log');
+  assert.equal(p.app.view.sel, null, 'nor does a second log start on the first one\'s unit');
+  await p.fire('rp-exit', 'click');
+  assert.equal(p.app.view.sel, '12');
+});
