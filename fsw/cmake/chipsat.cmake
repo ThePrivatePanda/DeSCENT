@@ -332,7 +332,7 @@ if(ACTION STREQUAL "reset")
     set(select -c "adapter serial ${PROBE}")
   endif()
   set(openocd "${OPENOCD_DIR}/bin/openocd${EXE}" -s "${OPENOCD_DIR}/openocd/scripts" -f interface/stlink.cfg ${select})
-  set(restart -f target/stm32wlx.cfg -c "init; reset run; exit")
+  set(restart -f target/stm32wlx.cfg -c init -c "reset run" -c exit)
   # under reset first, as flash does: a parked board answers no plain attach
   execute_process(COMMAND ${openocd} -c "reset_config srst_only srst_nogate connect_assert_srst" ${restart}
                   RESULT_VARIABLE rc)
