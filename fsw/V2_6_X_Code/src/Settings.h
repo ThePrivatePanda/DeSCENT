@@ -85,7 +85,8 @@ constexpr uint32_t kParkedWakeMaxMs = 3600000;
 constexpr uint16_t kParkedFixEveryMax = 1000;
 // Only nonsense is refused: an hour in the air before it may land, or an hour looking for a fix on
 // the ground, is already a board that flies or sits with its GPS on far longer than any drop needs.
-// A parked search over 30 min would hold the GPS on through three default wakes
+// A parked search over 30 min would hold the GPS on through three default wakes. A first fix time too
+// short to hold a fix is taken and lengthened (fixFirstMs), since a refusal drops the whole block
 constexpr uint16_t kAirMinMaxS   = 3600;
 constexpr uint16_t kFixWindowMaxS = 3600;
 constexpr uint16_t kParkedFixMaxS = 1800;
@@ -163,7 +164,7 @@ uint32_t parkedWakeMs(const Settings& settings);
 uint16_t parkedFixEvery(const Settings& settings);
 
 // The air minimum, the two landed fix windows and the parked search in force, in ms, 0 read as the
-// compiled default
+// compiled default. The first fix time is at least 31 s: no fix counts before kFixAfterLandingMs
 uint32_t airMinMs(const Settings& settings);
 uint32_t fixFirstMs(const Settings& settings);
 uint32_t fixMoreMs(const Settings& settings);

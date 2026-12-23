@@ -1365,6 +1365,21 @@ static void testSetTimes()
         world.standbyMs >= landed + 420000 && world.standbyMs < landed + 422000,
         "a first fix time of 2 min parks with no fix 2 min after landing, 7 min holds it to 7");
 
+  for (uint16_t s : {1, 30}) {
+    board = flyAndLand(1000, 5000);
+    times(0, s, 0, 0);
+    runUntil(*board, landed + 40000);
+    printf("     a first fix time of %u s, good fixes all along: parked %u ms after landing\n", static_cast<unsigned int>(s),
+           static_cast<unsigned int>(world.standbyMs - landed));
+    check(world.standbys == 1 && countOf(" asleep fixes=3 ") == 1 && world.standbyMs <= landed + 34000,
+          "a first fix time no fix counts within still gets the fix there is before it parks");
+  }
+  board = flyAndLand(100000, 30000);
+  times(0, 1, 0, 0);
+  runUntil(*board, landed + 40000);
+  check(world.standbys == 1 && world.standbyMs >= landed + 31000 && world.standbyMs < landed + 33000,
+        "and with none good it parks at 31 s");
+
   const uint32_t one = (landed / 1000 + 60) * 1000;
   board = flyAndLand(one, 5000);
   times(0, 0, 60, 0);

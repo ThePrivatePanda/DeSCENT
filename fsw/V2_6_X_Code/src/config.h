@@ -243,7 +243,7 @@ constexpr uint32_t kFixFirstMs = CHIPSAT_FIX_FIRST_S * 1000UL;
 #define CHIPSAT_FIX_MORE_S 300
 #endif
 constexpr uint32_t kFixMoreMs = CHIPSAT_FIX_MORE_S * 1000UL;
-constexpr uint32_t kFixAfterLandingMs = 30000;  // the first no sooner than this after landing
+constexpr uint32_t kFixAfterLandingMs = 30000;  // the first no sooner than this after landing, so kFixFirstMs has to be longer
 constexpr uint32_t kLandedJitterMs = 2000;      // each wake interval parked moves up to this either way, so boards that landed together don't keep colliding
 // Parked, a wake every parked wake interval and a GPS search every so many wakes, both in the settings
 // block, where 0 is these. The search stops at the first good fix, which replaces the held one; the

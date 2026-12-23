@@ -226,7 +226,7 @@ int main()
     return run(block, &got, &why);
   };
   check(timed(0, 60) == Parse::kGood && airMinMs(got) == 60000 && fixFirstMs(got) == ChipSatConfig::kFixFirstMs &&
-        timed(1, 1) == Parse::kGood && fixFirstMs(got) == 1000 && airMinMs(got) == ChipSatConfig::kAirMinMs &&
+        timed(1, 1) == Parse::kGood && fixFirstMs(got) == 31000 && airMinMs(got) == ChipSatConfig::kAirMinMs &&
         timed(2, 900) == Parse::kGood && fixMoreMs(got) == 900000 && timed(3, 30) == Parse::kGood && parkedFixMs(got) == 30000,
         "each time is read as written, in seconds, and leaves the others at their defaults");
   bool limits = true;

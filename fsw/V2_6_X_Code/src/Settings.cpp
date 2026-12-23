@@ -222,6 +222,7 @@ bool usable(const Settings& settings, const char** whyNot)
 
 // FlightController takes the jitter off the interval with nothing to stop it going under 0
 static_assert(kParkedWakeMinMs > kLandedJitterMs && kParkedWakeMsDefault > kLandedJitterMs, "parked wake interval under the jitter");
+static_assert(kFixFirstMs > kFixAfterLandingMs, "CHIPSAT_FIX_FIRST_S ends the search before a fix counts");
 
 uint32_t parkedWakeMs(const Settings& settings)
 {
@@ -245,7 +246,10 @@ uint32_t airMinMs(const Settings& settings)
 
 uint32_t fixFirstMs(const Settings& settings)
 {
-  return secondsOr(settings.fixFirstS, kFixFirstMs);
+  // A second past where fixes start to count, for the one NAV-PVT a second
+  constexpr uint32_t leastMs = kFixAfterLandingMs + 1000;
+  const uint32_t ms = secondsOr(settings.fixFirstS, kFixFirstMs);
+  return ms < leastMs ? leastMs : ms;
 }
 
 uint32_t fixMoreMs(const Settings& settings)
