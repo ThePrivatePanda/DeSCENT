@@ -176,13 +176,15 @@ static void testFhss()
 int main()
 {
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
-  const auto isPresetA = [](const Settings& s) {
-    return s.fhss.codingRate == CodingRate::TwoThirds && s.fhss.headers == 3 && s.fhss.narrowGrid && s.fhss.bandwidth == 6 &&
-           !s.fhss.rotatingHopId && s.fhss.hopId == 299 && !s.fhss.deviceOffset && s.slotBoards == 0 && s.slotPeriodMs == 0;
+  const auto isBuilt = [](const Settings& s) {
+    const Format want = presetFormat(CHIPSAT_FHSS_PRESET, CHIPSAT_ID);
+    return s.fhss.codingRate == want.codingRate && s.fhss.headers == want.headers && s.fhss.narrowGrid == want.narrowGrid &&
+           s.fhss.bandwidth == want.bandwidth && s.fhss.rotatingHopId == want.rotatingHopId && s.fhss.hopId == want.hopId &&
+           s.fhss.deviceOffset == want.deviceOffset && s.slotBoards == 0 && s.slotPeriodMs == 0;
   };
-  check(isPresetA(active()), "compiled: Preset A, id 255 being odd");
+  check(isBuilt(active()), "compiled: the preset it is built with");
   begin();
-  check(source() == Source::kBlock && isPresetA(active()), "and so says the block in the image");
+  check(source() == Source::kBlock && isBuilt(active()), "and so says the block in the image");
 #endif
 
   uint8_t block[kBlockBytes];
