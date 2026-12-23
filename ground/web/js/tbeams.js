@@ -599,7 +599,7 @@
       : 'Last stopped at ' + clockS(p.lastExitAt) + '. <small>' + esc(p.lastExit.replace(/^stopped, /, '')) + '</small>';
     return '<div class="pane tb-card2 tb-wide"><h3>This session</h3>' +
       (counts.length
-        ? '<div class="tb-sfwrap"><table class="grid plain tb-sftable"><thead><tr><th>SF</th><th class="r">Packets</th>' +
+        ? '<div class="tb-sfwrap"><table class="grid plain tb-sftable"><thead><tr><th>' + (fhss ? 'Downlink' : 'SF') + '</th><th class="r">Packets</th>' +
           '<th class="r">Bad CRC <small>-7</small></th><th class="r">Header damaged <small>-24</small></th><th class="r">Other <small>-1</small></th>' +
           '<th>Last packet</th><th class="r">Last SNR</th><th>Boards heard</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
         : '<p class="note">Nothing heard yet.</p>') +

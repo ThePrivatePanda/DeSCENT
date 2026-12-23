@@ -929,7 +929,7 @@
         // with LR-FHSS the list is too long to share the rail's line with the name
         const fhss = B.hearsFhss(prog);
         return V.receiverRowHtml({ key: k, name: rxName(k), id: r && r.id, index: m.index, detail, sel: view.rxSel === k,
-          extra: fhss ? '<div class="rx-more"><span class="rx-meta">' + esc(B.sfSpan(sfs, true)) + '</span></div>' : '',
+          extra: fhss ? '<span class="rx-meta rx-heard">' + esc(B.sfSpan(sfs, true)) + '</span>' : '',
           meta: [sfs.length && !fhss ? B.sfSpan(sfs) : '', V.num(r ? r.unique : 0, 0) + ' pkts'].filter(Boolean).join(' · '), word: shown.word, cls: shown.cls });
       }
       const kind = program ? 'SDR' : source === 'csv' ? 'CSV firmware' : source === 'raw' ? 'raw firmware' : '';

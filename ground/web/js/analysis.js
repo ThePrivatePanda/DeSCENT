@@ -553,7 +553,7 @@
         (boards.length ? table(['CSID', { t: 'Packets', r: true }].concat(ground ? [{ t: 'Ground copies', r: true }] : []).concat([{ t: 'Missed', r: true }, { t: 'Restarts', r: true }, 'RSSI', 'SNR', 'Longest quiet', 'Flags clear, packets']), boards)
           : '<p class="empty">No board heard in this log.</p>') + '</div>' +
       '<div class="pane"><h3>Receivers</h3>' +
-        (receivers.length ? table(['Receiver', 'SF', { t: 'Packets', r: true }, { t: 'Bad CRC', r: true }, { t: 'Radio errors', r: true }, { t: 'Restart lines', r: true }, 'Longest quiet'], receivers)
+        (receivers.length ? table(['Receiver', check.receivers.some((r) => (r.bySf || []).some((s) => s.mod === 'lrfhss')) ? 'Downlink' : 'SF', { t: 'Packets', r: true }, { t: 'Bad CRC', r: true }, { t: 'Radio errors', r: true }, { t: 'Restart lines', r: true }, 'Longest quiet'], receivers)
           : '<p class="empty">No receiver lines in this log.</p>') + '</div>' +
       '<div class="pane"><h3>Consoles caught</h3>' +
         (consoles.length ? '<ul class="consoles">' + consoles.join('') + '</ul>'

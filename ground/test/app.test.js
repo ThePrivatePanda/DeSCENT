@@ -283,6 +283,8 @@ test("an SDR's row on Live lists its factors instead of an SF select, its counts
   programs.programs = [Object.assign({}, prog, { header: Object.assign({}, prog.header, { fields }) })];
   await p.every(2000);
   assert.match(text(p.$('receivers').innerHTML), /SDR EEF522 3 pkts live SF10–12 · LR-FHSS SDR, listens on SF10, SF11, SF12 and LR-FHSS/);
+  // a click inside rx-more is its controls' own, so the list the row is opened by stays out of it
+  assert.match(p.$('receivers').innerHTML, /<\/span><span class="rx-meta rx-heard">SF10–12 · LR-FHSS<\/span><div class="rx-more">/);
 
   programs.programs = [Object.assign({}, prog, { state: 'stopped', fatal: '2', lastWords: 'No RTL-SDR plugged in', nextAt: Date.now() + 30500 })];
   await p.every(2000);
