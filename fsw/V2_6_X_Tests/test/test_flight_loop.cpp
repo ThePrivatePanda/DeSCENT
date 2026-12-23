@@ -1,7 +1,7 @@
 // FlightController's loop on the laptop: the real phase, watchdogs, flash log and settings, fake
 // drivers and a chip kept in RAM, and the landed states down to the wakes while asleep. Once per
 // module
-//   for m in 1 2; do g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -DCHIPSAT_RADIO_MODULE=$m test/test_flight_loop.cpp ../V2_6_X_Code/src/app/{FlightController,FlashLog,Phase,Health,SensorWatch,Telemetry,Battery,ImuValidity,TxSchedule}.cpp ../V2_6_X_Code/src/Settings.cpp ../V2_6_X_Code/src/log/Log.cpp -o /tmp/flightloop$m && /tmp/flightloop$m; done
+//   for m in 1 2; do g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -DCHIPSAT_RADIO_MODULE=$m test/test_flight_loop.cpp ../V2_6_X_Code/src/app/{FlightController,FlashLog,Phase,Health,SensorWatch,Telemetry,Battery,ImuValidity,TxSchedule,UtcClock}.cpp ../V2_6_X_Code/src/Settings.cpp ../V2_6_X_Code/src/log/Log.cpp -o /tmp/flightloop$m && /tmp/flightloop$m; done
 // Once more with -DCHIPSAT_IMU_DRIVER=1 for the motion wake turned off (kWakeOnMotion follows the driver),
 // with -DCHIPSAT_PARKED_BURST=1 for the parked wakes' ground packet, and with -DCHIPSAT_PARKED_ADAPTIVE=1
 // for the gauge choosing the parked wake interval, and with -DCHIPSAT_DOWNLINK=2 for the LR-FHSS image, on each board (-DCHIPSAT_BOARD=1)
@@ -44,6 +44,12 @@ struct World
   uint32_t noFixFromMs = 0xFFFFFFFF;    // NAV-PVTs keep coming from here, none with a fix
   uint32_t utcFromMs = 0xFFFFFFFF;      // the receiver has resolved time from here
   uint32_t fixAfterWakeMs = 0;          // no NAV-PVT this long after each wake of the receiver
+  uint64_t utcAtZeroMs = 1794800000000;   // UTC as this boot started
+  uint32_t utcRoughMs = 0;                // its time 150 ms behind and good to 20 ms, this long after its first NAV-PVT
+  uint32_t utcJumpAtMs = 0xFFFFFFFF;      // this second's 500 ms ahead
+  uint32_t utcLateAtMs = 0xFFFFFFFF;      // this second's frame noticed utcLateMs late
+  uint32_t utcLateMs = 0;
+  uint32_t pvtTakesMs = 0;                // from a frame's start to its last byte
   int standbys = 0;
   int standbysAgain = 0;      // of a receiver already in it: on 2.7.1 the command's own bytes wake it
   int wakes = 0;
@@ -182,6 +188,9 @@ void System::waitMs(uint32_t ms) const
 {
   fed();
   fakeNow += ms;
+  if (idle_ != nullptr) {
+    idle_();
+  }
   fed();
 }
 void System::idleUntilTick() const {}
@@ -364,6 +373,10 @@ void Gps::service()
       (pvtSeen_ && second == lastPvtMs_) || second == world.fixMissingMs) {
     return;
   }
+  const uint32_t lateMs = second == world.utcLateAtMs ? world.utcLateMs : 0;
+  if (fakeNow < second + lateMs + world.pvtTakesMs) {
+    return;
+  }
   pvtSeen_ = byteSeen_ = true;
   lastPvtMs_ = lastByteMs_ = second;
   data_.valid = fakeNow < world.noFixFromMs;
@@ -371,8 +384,13 @@ void Gps::service()
   data_.latitudeE7 = 370000000 + static_cast<int32_t>(second / 1000) * 1000;   // 0.0001 deg, a 2.7.2 packet keeps them apart
   data_.horizontalAccuracyMm = world.fixHaccMm + (second / 1000 % 5) * 100;
   utcValid_ = fakeNow >= world.utcFromMs;
-  utcUptimeMs_ = second;
-  utcEpoch_ = 1794800000 + second / 1000;
+  utcUptimeMs_ = second + lateMs;
+  // to the nearest second as the receiver does it, so the fraction can be negative
+  const bool rough = fakeNow - std::max(world.fixFromMs, world.gpsWokeMs + world.fixAfterWakeMs) < world.utcRoughMs;
+  const uint64_t utcMs = world.utcAtZeroMs + second + (second == world.utcJumpAtMs ? 500 : 0) - (rough ? 150 : 0);
+  utcEpoch_ = static_cast<uint32_t>((utcMs + 500) / 1000);
+  utcNano_ = static_cast<int32_t>(utcMs - utcEpoch_ * 1000ULL) * 1000000;
+  utcAccNs_ = rough ? 20000000 : 300;
 }
 void Gps::powerOn() { world.gpsPowered = true; }
 void Gps::restartPort() { world.gpsTouchedAsleep += standby_ ? 1 : 0; }
@@ -3056,6 +3074,192 @@ static void testSlotsAfterReset()
   board = boot(0xFFFFFFFF, afterThat(World(world)));
   check(countOf("schedule from=restored atms=4300 ") == 1, "a power-on, then a watchdog reset late in the setup: counted from the power-on");
 }
+
+// transmissions that started from ms on, and how many of them in CSID 255's slot of UTC
+static size_t inUtcSlots(uint32_t fromMs, size_t &sent)
+{
+  size_t in = 0;
+  sent = 0;
+  for (uint32_t t : world.txStart) {
+    if (t >= fromMs) {
+      ++sent;
+      in += (world.utcAtZeroMs + t - 4400) % 8000 < 60 ? 1 : 0;
+    }
+  }
+  return in;
+}
+
+// the slot events on the chip in order, by what, the last one's detail in detail
+static std::string slotEvents(int32_t &detail)
+{
+  std::string out;
+  for (const SystemRecord &r : systemOnChip()) {
+    if (r.source == ChipSatLog::kSourceSlots) {
+      out += static_cast<char>('0' + r.what);
+      detail = static_cast<int32_t>(r.detail);
+    }
+  }
+  return out;
+}
+
+// Two boards switched on 37.723 s apart a minute before midnight, their first 6 s of GPS time 150 ms out
+// at 20 ms. The second also has a frame 80 ms late, one 400 ms late and one 500 ms ahead
+static void testSlotsGps()
+{
+  using namespace ChipSatLog;
+  const uint64_t beforeMidnight = 20774ULL * 86400000 - 60000;
+  std::unique_ptr<Board> board;
+  for (uint32_t i = 0; i < 2; ++i) {
+    board = boot(0xFFFFFFFF, [i, beforeMidnight] {
+      world.utcAtZeroMs = beforeMidnight + i * 37723;
+      world.fixFromMs = world.utcFromMs = 20000;
+      world.utcRoughMs = 6000;
+      world.pvtTakesMs = 100;
+    });
+    if (i == 1) {
+      world.utcLateAtMs = 41000;
+      world.utcLateMs = 80;
+      world.utcJumpAtMs = 52000;
+    }
+    runUntil(*board, 58000);
+    world.utcLateAtMs = 63000;
+    world.utcLateMs = i * 400;
+    runUntil(*board, 120000);
+    const uint32_t lockMs = lineMs("schedule from=gps first=1", 0);
+    size_t sent;
+    const size_t in = inUtcSlots(lockMs, sent);
+    int32_t movedMs = static_cast<int32_t>(world.utcAtZeroMs % 8000);
+    movedMs -= movedMs > 4000 ? 8000 : 0;
+    int32_t detail = 0;
+    const std::string events = slotEvents(detail);
+    printf("     board %u: GPS time at %u ms, %u of %u packets in their UTC slot, the slots moved %d ms\n", i,
+           static_cast<unsigned int>(lockMs), static_cast<unsigned int>(in), static_cast<unsigned int>(sent), static_cast<int>(detail));
+    check(lockMs >= 30000 && lockMs < 30200 && countOf("schedule from=gps") == 1, "GPS time from the fifth stamp under 1 ms, once");
+    check(sent >= 10 && in == sent, "every packet after it in its slot of UTC, midnight included");
+    check(events == "14" && abs(detail - movedMs) <= 1 && onChip(kSourceSlots, kSlotsGps, kPartGps, kWhyFirstTime),
+          "on the chip: from power-on, then GPS with how far the slots moved");
+  }
+
+  world.utcAtZeroMs += 15;
+  runUntil(*board, 140000);
+  const size_t held = countOf("schedule from=gps");
+  world.utcAtZeroMs += 15;
+  runUntil(*board, 175000);
+  size_t sent;
+  check(held == 1 && countOf("schedule from=gps") == 2 && countOf("schedule from=gps first=0 movedms=30 ") == 1 &&
+        inUtcSlots(151000, sent) == sent && sent >= 2, "15 ms off is left, 30 ms moved");
+
+  const World was = world;
+  board = boot(0xFFFFFFFF, [&was] {
+    std::copy(was.kept, was.kept + 5, world.kept);
+    world.utcAtZeroMs = was.utcAtZeroMs + 180200;
+    world.rtcTicks = 180200;
+    world.resetCause.independentWatchdog = world.resetCause.pin = true;
+  });
+  runUntil(*board, 60000);
+  check(inUtcSlots(0, sent) == sent && sent >= 6 && countOf("schedule from=restored") == 1 && countOf("schedule from=gps") == 0,
+        "a watchdog reset, no GPS yet: still in its slots of UTC");
+}
+
+// GPS time coming mid-packet and between packets, moving the slots by anything: never two packets on air
+// at once or closer than the gap, and in Low no closer than its own
+static ChipSatDevices::Gps *currentGps = nullptr;
+static void testSlotsMovedUnderTx()
+{
+  uint32_t nearest = 0xFFFFFFFF, nearestLow = 0xFFFFFFFF;
+  size_t moved = 0, midPacket = 0;
+  for (uint32_t i = 0; i < 32; ++i) {
+    const bool low = i % 2 != 0;
+    std::unique_ptr<Board> board = boot(6000, [i, low] {
+      world.gaugeVolts = low ? 3.45f : 3.9f;
+      world.utcAtZeroMs += i / 2 * 511;
+      world.fixFromMs = 8000;   // the first fix is sent whatever the band's gap, so before any of this
+      world.utcFromMs = 20000 + i / 2 * 1000;
+      world.toaMs = 2200;
+    });
+    currentGps = &board->gps;
+    board->system.onWait([] { currentGps->service(); });   // as the sketch does
+    runUntil(*board, 80000);
+    const uint32_t lockMs = lineMs("schedule from=gps first=1", 0);
+    moved += lockMs != 0 ? 1 : 0;
+    for (size_t t = 1; t < world.txStart.size(); ++t) {
+      uint32_t &least = low ? nearestLow : nearest;
+      least = std::min(least, world.txStart[t] - world.txEnd[t - 1]);
+      midPacket += lockMs > world.txStart[t] && lockMs < world.txEnd[t] ? 1 : 0;
+    }
+  }
+  printf("     moved in %u of 32 runs, %u mid-packet; packets at least %u ms apart, low %u\n", static_cast<unsigned int>(moved),
+         static_cast<unsigned int>(midPacket), static_cast<unsigned int>(nearest), static_cast<unsigned int>(nearestLow));
+  check(moved == 32 && midPacket >= 3 && nearest >= 1000 && nearestLow >= 9000,
+        "the slots moved under a packet or right after one: the air's 1 s gap still kept, low's 9 s too");
+}
+
+// On GPS time from its flight, parked, and picked up and flown 903 s later. Its GPS answers 4 s after a
+// wake if at all
+static std::unique_ptr<Board> flownAgain(uint32_t &wokeMs, size_t &capturedAt)
+{
+  std::unique_ptr<Board> board = flyAndLand(100000, 5000);
+  world.utcFromMs = 100000;
+  world.utcAtZeroMs += 1234;
+  world.fixAfterWakeMs = 4000;
+  runUntil(*board, 340000);
+  check(countOf("schedule from=gps") == 1 && world.standbys == 1, "on GPS time in the air, then parked");
+  capturedAt = captured.size();
+  const uint32_t fallMs = fakeNow + 903456;
+  world.intFallsAtMs = fallMs;
+  world.climbAtMs = 0xFFFFFFFF;
+  world.moveAtMs = fallMs + 200;
+  world.landAtMs = 0xFFFFFFFF;
+  runUntil(*board, fallMs + 500);
+  wokeMs = lineMs("schedule from=", capturedAt);
+  check(wokeMs >= fallMs && captured.find("schedule from=lost", capturedAt) != std::string::npos, "nothing about the slots till the wake, then lost");
+  printf("     awake at %u ms, %u ms of them in Stop1\n", static_cast<unsigned int>(wokeMs), static_cast<unsigned int>(world.sleptMs));
+  return board;
+}
+
+static void testSlotsAfterWake()
+{
+  using namespace ChipSatLog;
+  uint32_t wokeMs;
+  size_t capturedAt, sent;
+  int32_t detail = 0;
+  std::unique_ptr<Board> board = flownAgain(wokeMs, capturedAt);
+  runUntil(*board, wokeMs + 90000);
+  uint32_t lockMs = lineMs("schedule from=gps first=1", capturedAt);
+  size_t in = inUtcSlots(lockMs, sent);
+  printf("     back on GPS time %u ms after the wake, %u of %u packets in their UTC slot\n", static_cast<unsigned int>(lockMs - wokeMs),
+         static_cast<unsigned int>(in), static_cast<unsigned int>(sent));
+  check(wokeMs != 0 && lockMs >= wokeMs + 7000 && lockMs <= wokeMs + 10000 && sent >= 9 && in == sent,
+        "woken by motion: lost, and back in its own slot of UTC on the fifth stamp since, inside 10 s");
+  check(slotEvents(detail) == "1454" && onChip(kSourceSlots, kSlotsLost, kPartNone, kWhyStopped), "and all of it on the chip");
+
+  board = flownAgain(wokeMs, capturedAt);
+  world.fixFromMs = 0xFFFFFFFF;
+  runUntil(*board, wokeMs + 90000);
+  bool everyPeriod = true;
+  size_t after = 0;
+  for (size_t i = txAfter(wokeMs) + 1; i < world.txStart.size(); ++i, ++after) {
+    const uint32_t gap = world.txStart[i] - world.txStart[i - 1];
+    everyPeriod = everyPeriod && gap >= 7950 && gap <= 8050;
+  }
+  check(everyPeriod && after >= 9 && captured.find("schedule from=gps", capturedAt) == std::string::npos && slotEvents(detail) == "145",
+        "the same with no GPS after it: a packet every period, the slots still lost on the console and the chip");
+
+  board = flownAgain(wokeMs, capturedAt);
+  world.utcRoughMs = 6000;
+  runUntil(*board, wokeMs + 90000);
+  lockMs = lineMs("schedule from=gps first=1", capturedAt);
+  in = inUtcSlots(lockMs, sent);
+  check(lockMs >= wokeMs + 13000 && lockMs <= wokeMs + 16000 && sent >= 8 && in == sent && occurrences(captured.substr(capturedAt), "from=gps") == 1,
+        "and with 6 s of 20 ms stamps first: only the good ones after them count");
+
+  board = asleep();
+  capturedAt = captured.size();
+  world.intFallsAtMs = fakeNow + 1000;
+  runUntil(*board, fakeNow + 5000);
+  check(countOf("schedule from=gps") == 0 && captured.find("schedule from=lost", capturedAt) != std::string::npos,
+        "never had GPS time: the wake says lost as well");
+}
 #endif
 
 int main()
@@ -3064,6 +3268,11 @@ int main()
   testSlots();
   testSlotHeld();
   testSlotsAfterReset();
+  testSlotsGps();
+  testSlotsMovedUnderTx();
+  if (ChipSatConfig::kWakeOnMotion) {
+    testSlotsAfterWake();
+  }
 #endif
 #if CHIPSAT_PARKED_BURST
   testBurst();

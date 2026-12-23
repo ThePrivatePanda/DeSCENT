@@ -1,12 +1,15 @@
 // When an LR-FHSS board may start a packet (app/TxSchedule): its slot, for any board, count and period,
-// and where the time picks up after each kind of reset. Runs on a laptop.
-//   g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -DCHIPSAT_DOWNLINK=2 test/test_tx_schedule.cpp ../V2_6_X_Code/src/app/TxSchedule.cpp -o /tmp/schedule && /tmp/schedule
+// where the time picks up after each kind of reset, and GPS time (app/UtcClock). Runs on a laptop.
+//   g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -DCHIPSAT_DOWNLINK=2 test/test_tx_schedule.cpp ../V2_6_X_Code/src/app/{TxSchedule,UtcClock}.cpp -o /tmp/schedule && /tmp/schedule
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 #include "app/TxSchedule.h"
+#include "app/UtcClock.h"
 
 using ChipSatApp::TxSchedule;
+using ChipSatApp::UtcClock;
 
 static int failures = 0, checks = 0;
 static void check(bool ok, const char *what)
@@ -117,7 +120,7 @@ static void testRestore()
   TxSchedule after;
   check(taken == 0 && after.start(0, 3000, kNothing, false, false, 0) == TxSchedule::Start::PowerOn,
         "one bit wrong anywhere, or registers never written, restore nothing");
-  check(after.start(0, 3000, words, true, false, 0) == TxSchedule::Start::PowerOn && after.timeMs(0) == 0,
+  check(after.start(0, 3000, words, true, false, 0) == TxSchedule::Start::PowerOn && after.intoPeriodMs(0) == 0,
         "with the power gone good words aren't used either");
 }
 
@@ -154,11 +157,79 @@ static void testRandom()
     if (schedule.start(0, 0, kNothing, true, true, (i / 80 + 1) << 24 ^ volts) != TxSchedule::Start::Random) {
       check(false, "power gone and died under load is a random start");
     }
-    ++bins[schedule.timeMs(0) / 1000];
+    ++bins[schedule.intoPeriodMs(0) / 1000];
   }
   const auto range = std::minmax_element(bins, bins + 8);
   printf("     100 boards at 80 voltages each: %u to %u starts in each eighth of the period\n", *range.first, *range.second);
   check(*range.first > 800 && *range.second < 1200, "after a cut under load the starts spread over the whole period");
+}
+
+// A stamp a second from fromS on, the UTC aheadUs more than the clock. Which one trusted it, 0 for none
+static unsigned int stamps(UtcClock &utc, uint32_t fromS, int64_t aheadUs, const std::vector<int32_t> &lateMs, uint32_t accNs = 300)
+{
+  for (size_t i = 0; i < lateMs.size(); ++i) {
+    const uint64_t clock = (fromS + i) * 1000000ULL;
+    if (utc.stamp(clock + lateMs[i] * 1000LL, static_cast<int64_t>(clock) + aheadUs, accNs)) {
+      return static_cast<unsigned int>(i + 1);
+    }
+  }
+  return 0;
+}
+
+static void testUtcClock()
+{
+  const int64_t ahead = 1794800000123456;
+  UtcClock utc;
+  check(stamps(utc, 10, ahead - 150000, {0, 0, 0, 0, 0, 0, 0, 0}, 20000000) == 0 && stamps(utc, 18, ahead, {4, 0, 9, 80, 3}) == 5 &&
+        utc.aheadUs() == static_cast<uint64_t>(ahead),
+        "stamps at 20 ms don't count, then five good ones do, and the earliest of them is the time");
+  check(stamps(utc, 23, ahead, {0, 0, 0, 0}) == 0 && stamps(utc, 27, ahead - 150000, {0}, 20000000) == 0 &&
+        stamps(utc, 28, ahead, {0, 0, 0, 0, 0}) == 5, "a bad one starts the count again, and so does a run used up");
+  check(stamps(utc, 33, ahead, {0, 0, 0, 400, 0, 0, 0, 0, 0}) == 9 && utc.aheadUs() == static_cast<uint64_t>(ahead),
+        "one over 100 ms out isn't trusted, nor what it is counted with");
+}
+
+// Two boards switched on 41.7 s apart, their GPS either side of midnight, on a period a day isn't a
+// whole number of
+static void testUtcSlots()
+{
+  const int64_t midnight = 20774LL * 86400 * 1000000;
+  const int64_t onUs[2] = {midnight - 60000000, midnight - 18300000};
+  TxSchedule board[2];
+  bool taken = true;
+  int32_t moved = 0;
+  for (size_t i = 0; i < 2; ++i) {
+    board[i].configure(static_cast<uint8_t>(9 + i), 100, 7001);
+    board[i].start(0, 0, kNothing, true, false, 0);
+    UtcClock utc;
+    taken = taken && stamps(utc, 30, onUs[i], {0, 0, 0, 0, 0}) == 5 && board[i].toUtc(utc.aheadUs(), moved) && board[i].onUtc();
+  }
+  unsigned int wrong = 0;
+  for (int64_t atUs = midnight - 7001000; atUs < midnight + 86400000000LL; atUs += 613000) {
+    const uint32_t first = board[0].sinceSlotUs(static_cast<uint64_t>(atUs - onUs[0]));
+    const uint32_t second = board[1].sinceSlotUs(static_cast<uint64_t>(atUs - onUs[1]));
+    wrong += first == (static_cast<uint64_t>(atUs) - 9 * 70010) % 7001000 && (second + 70010) % 7001000 == first ? 0 : 1;
+  }
+  check(taken && wrong == 0, "two boards on UTC keep neighbouring slots over midnight and the day after");
+
+  TxSchedule schedule;
+  schedule.configure(9, 100, 8000);
+  schedule.start(0, 0, kNothing, true, false, 0);
+  const uint64_t ahead = 1794800007000000;   // 7 s into a period, so 1 s back is the short way
+  check(schedule.toUtc(ahead, moved) && moved == -1000 && schedule.intoPeriodMs(0) == 7000,
+        "GPS time from power-on: the slots move the short way round");
+  check(!schedule.toUtc(ahead + 20000, moved) && !schedule.toUtc(ahead - 20000, moved) && schedule.intoPeriodMs(0) == 7000 &&
+        schedule.toUtc(ahead - 21000, moved) && moved == -21, "then held to 20 ms, and moved for 21");
+  schedule.woken();
+  check(!schedule.onUtc() && schedule.toUtc(ahead - 16000, moved) && moved == 5, "after a wake the first time is taken, however near");
+
+  uint32_t words[TxSchedule::kWords] = {};
+  schedule.save(5000000, 5000, words);
+  TxSchedule after;
+  after.configure(9, 100, 8000);
+  check(after.start(300000, 8000, words, false, false, 0) == TxSchedule::Start::Restored &&
+        apart(after.sinceSlotUs(300000), schedule.sinceSlotUs(8000000), 8000000) == 0 && !after.onUtc(),
+        "a reset goes on in UTC, and the next GPS time is a first one");
 }
 
 int main()
@@ -167,6 +238,8 @@ int main()
   testRestore();
   testWoken();
   testRandom();
+  testUtcClock();
+  testUtcSlots();
   printf("%s: %d checks, %d failed\n", failures ? "FAILED" : "PASSED", checks, failures);
   return failures ? 1 : 0;
 }

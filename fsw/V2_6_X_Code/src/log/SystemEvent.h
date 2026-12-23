@@ -20,6 +20,7 @@ constexpr uint8_t kSourcePhase = 3;    // Phase.cpp, and FlightController for as
 constexpr uint8_t kSourceRadio = 4;    // FlightController::transmit
 constexpr uint8_t kSourceFlash = 5;    // FlashLog.cpp
 constexpr uint8_t kSourceBattery = 6;  // FlightController, the battery band (app/Battery.h)
+constexpr uint8_t kSourceSlots = 7;    // FlightController in an LR-FHSS image, what its slots are timed from (app/TxSchedule.h)
 
 // part: what it happened to, 0 when nothing in particular
 constexpr uint8_t kPartNone = 0;
@@ -126,6 +127,18 @@ constexpr uint8_t kWhyStart = 1;        // the start's reading, every boot
 constexpr uint8_t kWhyNoGauge = 2;      // a start with no reading in kGaugeStartMaxMs, Low
 constexpr uint8_t kWhyDiedUnderLoad = 3;   // a start with STATUS.VL set, one band under its reading's
 constexpr uint8_t kWhyVolts = 4;        // a quiet reading crossed a line
+
+// what, slots: where their time comes from now. One of the first three every boot, detail the ms into
+// the slot period then. part kPartNone but for GPS
+constexpr uint8_t kSlotsPowerOn = 1;
+constexpr uint8_t kSlotsRestored = 2;   // the time from before the reset, whatever that was: GPS, or lost
+constexpr uint8_t kSlotsRandom = 3;     // cut under load, a random place in the period
+constexpr uint8_t kSlotsGps = 4;        // UTC. part kPartGps. detail: ms the slots moved, int32, positive for sooner
+constexpr uint8_t kSlotsLost = 5;       // awake after parking, the time asleep not counted. detail 0
+// reason, slots
+constexpr uint8_t kWhyFirstTime = 1;    // GPS, the first since the start or the wake
+constexpr uint8_t kWhyDrifted = 2;      // GPS, off by more than kUtcSlackMs since
+constexpr uint8_t kWhyStopped = 3;      // lost, the slot clock stands still in Stop1
 
 struct SystemEvent
 {

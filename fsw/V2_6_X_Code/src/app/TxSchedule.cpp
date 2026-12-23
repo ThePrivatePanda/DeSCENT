@@ -60,6 +60,26 @@ uint32_t TxSchedule::wholePeriodsMs(uint32_t ms) const
   return (ms + periodMs - 1) / periodMs * periodMs;
 }
 
+bool TxSchedule::toUtc(uint64_t aheadUs, int32_t &movedMs)
+{
+  const int64_t byUs = static_cast<int64_t>(aheadUs - aheadUs_);
+  const int64_t slackUs = kUtcSlackMs * 1000;
+  if (onUtc_ && byUs >= -slackUs && byUs <= slackUs) {
+    return false;
+  }
+  aheadUs_ = aheadUs;
+  onUtc_ = true;
+  const int64_t periodUs = periodUs_;
+  int64_t movedUs = byUs % periodUs;
+  if (movedUs > periodUs / 2) {
+    movedUs -= periodUs;
+  } else if (movedUs < -periodUs / 2) {
+    movedUs += periodUs;
+  }
+  movedMs = static_cast<int32_t>(movedUs / 1000);
+  return true;
+}
+
 bool TxSchedule::save(uint64_t clockUs, uint32_t rtcTicks, uint32_t words[kWords])
 {
   if (savedUs_ != 0 && clockUs - savedUs_ < kScheduleSaveMs * 1000) {

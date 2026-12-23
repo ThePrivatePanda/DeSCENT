@@ -263,10 +263,46 @@ void FlightController::startSchedule()
   // now and not at the loop's first save, for a reset in the rest of the setup
   schedule_.save(system_.clockUs(), system_.rtcTicks(), kept);
   system_.keepWords(kept, TxSchedule::kWords);
+  const uint32_t atMs = schedule_.intoPeriodMs(system_.clockUs());
+  ChipSatLog::noteSystem(ChipSatLog::kSourceSlots,
+                         from == TxSchedule::Start::Restored ? ChipSatLog::kSlotsRestored
+                         : from == TxSchedule::Start::Random ? ChipSatLog::kSlotsRandom
+                                                             : ChipSatLog::kSlotsPowerOn,
+                         ChipSatLog::kPartNone, 0, atMs, system_.nowMs());
   LOG_BOOT(Tx, "schedule") {
     line.field("from", from == TxSchedule::Start::Restored ? "restored" : from == TxSchedule::Start::Random ? "random" : "poweron");
-    line.field("atms", schedule_.timeMs(system_.clockUs()));
+    line.field("atms", atMs);
     line.field("slotms", schedule_.offsetMs());
+  }
+}
+
+// Awake only: the slot clock stops in Stop1. A packet due is still held to its gap from the last one's
+// end, so moving the slots right after a packet can't bring the next closer than the band allows
+void FlightController::followUtc()
+{
+  if (!gps_.utcValid()) {
+    utc_.restart();
+    return;
+  }
+  if (gps_.utcUptimeMs() == utcStampMs_) {
+    return;
+  }
+  utcStampMs_ = gps_.utcUptimeMs();
+  const uint64_t atUs = system_.clockUs() - static_cast<uint64_t>(system_.nowMs() - utcStampMs_) * 1000;
+  const int64_t utcUs = static_cast<int64_t>(gps_.utcEpoch()) * 1000000 + gps_.utcNano() / 1000;
+  const bool first = !schedule_.onUtc();
+  int32_t movedMs = 0;
+  if (!utc_.stamp(atUs, utcUs, gps_.utcAccNs()) || !schedule_.toUtc(utc_.aheadUs(), movedMs)) {
+    return;
+  }
+  ChipSatLog::noteSystem(ChipSatLog::kSourceSlots, ChipSatLog::kSlotsGps, ChipSatLog::kPartGps,
+                         first ? ChipSatLog::kWhyFirstTime : ChipSatLog::kWhyDrifted, static_cast<uint32_t>(movedMs),
+                         system_.nowMs());
+  LOG_I(Tx, "schedule") {
+    line.field("from", "gps");
+    line.field("first", first);
+    line.field("movedms", movedMs);
+    line.field("accns", gps_.utcAccNs());
   }
 }
 #endif
@@ -872,6 +908,7 @@ void FlightController::sampleSensors()
   if (schedule_.save(system_.clockUs(), system_.rtcTicks(), kept)) {
     system_.keepWords(kept, TxSchedule::kWords);
   }
+  followUtc();
 #endif
   if (!envMeasuring_) {
     if (now - envStartedMs_ >= kEnvIntervalMs) {
@@ -1135,6 +1172,10 @@ void FlightController::wakeUp(uint8_t part, uint8_t why, uint32_t detail)
   system_.setWatchdog(kWatchdogTimeoutMs);
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
   schedule_.woken();
+  utc_.restart();
+  ChipSatLog::noteSystem(ChipSatLog::kSourceSlots, ChipSatLog::kSlotsLost, ChipSatLog::kPartNone, ChipSatLog::kWhyStopped,
+                         0, system_.nowMs());
+  LOG_I(Tx, "schedule") { line.field("from", "lost"); }
 #endif
 #if CHIPSAT_PARKED_BURST
   copiesLeft_ = 0;

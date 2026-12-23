@@ -21,6 +21,7 @@
 #include "Phase.h"
 #include "Telemetry.h"
 #include "TxSchedule.h"
+#include "UtcClock.h"
 
 namespace ChipSatApp
 {
@@ -198,7 +199,10 @@ private:
 
 #if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
   void startSchedule();
+  void followUtc();
   TxSchedule schedule_;
+  UtcClock utc_;
+  uint32_t utcStampMs_ = 0;   // the last NAV-PVT it had
 #endif
 
 #if CHIPSAT_PARKED_BURST

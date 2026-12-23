@@ -413,6 +413,12 @@ constexpr uint32_t kSlotMarginMs = 100;
 // pass, while an I2C transfer that times out (100 ms) costs the slot. Picked, not measured
 constexpr uint32_t kSlotWindowMs = 50;
 constexpr uint32_t kScheduleSaveMs = 1000;        // how often the time is put where a reset leaves it
+// GPS time for the slots (app/UtcClock.h): this many NAV-PVTs in a row, each under the error and all
+// within the spread. Then only moved for more than the slack: the HSE32 is 2 ppm, 7 ms an hour
+constexpr uint8_t  kUtcStamps = 5;
+constexpr uint32_t kUtcMaxAccNs = 1000000;
+constexpr uint32_t kUtcAgreeMs = 100;
+constexpr uint32_t kUtcSlackMs = 20;
 #endif
 
 // Resets the board if the code hangs. Longest stretch with no wait in it is ~1.8 s (GPS setup with no
