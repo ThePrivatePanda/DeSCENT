@@ -121,3 +121,15 @@ test('a Find card shows a held fix as old, beside the place to walk to', () => {
   assert.match(M.findCardHtml(Object.assign({}, CARD, { fixT: null, held: { lat: LAT, lon: LON } })), /not heard in this run/);
   assert.doesNotMatch(M.findCardHtml(Object.assign({}, CARD, { fixT: 1794159130, held: null })), /Held fix/);
 });
+
+test('a position from before a restart is kept when the touchdown is in the later run', () => {
+  const falling = run(1000, 40, () => ({ lat: LAT, lon: LON, ax: 1, gx: 20 }));
+  const landed = run(1500, 60, (i) => (i < 20 ? { ax: 1, gx: 20 } : {}));
+  const l = M.landing({ samples: landed.samples, firstT: landed.firstT, before: [falling] });
+  assert.strictEqual(l.td.t, 1520);
+  assert.strictEqual(l.spot.lat, LAT);
+  assert.match(l.spot.rule, /up to the last fix, none after touchdown/);
+  assert.deepStrictEqual(l.restart, { t: 1500, fixes: 0 });
+  const html = M.findCardHtml(Object.assign({}, CARD, { td: l.td, spot: l.spot, restart: l.restart }));
+  assert.match(html, /with no fix since; the fixes above are from before it/);
+});

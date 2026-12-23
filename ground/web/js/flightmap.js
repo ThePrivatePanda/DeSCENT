@@ -91,7 +91,8 @@
     }
     if (c.restart) {
       row('Restarted', '<b>' + clock(c.restart.t) + '</b> <span class="note">after this, in a new run with ' +
-        (c.restart.fixes ? c.restart.fixes + ' fixes' : 'no fix') + ' since; the touchdown and fixes above are from before it</span>');
+        (c.restart.fixes ? c.restart.fixes + ' fixes' : 'no fix') + ' since; the ' +
+        (c.td && c.td.t < c.restart.t ? 'touchdown and ' : '') + 'fixes above are from before it</span>');
     }
     row('Last packet', '<b>' + clock(c.lastT) + '</b> <span class="note">' + ago(c.now - c.lastT) + ' ago</span>');
     row('Cell', c.battery === null ? '<span class="note">flag clear</span>' : '<b>' + fixed(c.battery, 1) + '</b> %');
@@ -134,11 +135,10 @@
     }
     let fixRun = -1;
     for (let k = runs.length - 1; k >= 0 && fixRun < 0; k--) if (runs[k].samples.some(F.isFix)) fixRun = k;
-    const spot = td && fixRun <= tdRun ? F.findSpot(runs[tdRun].samples, td)
-      : fixRun >= 0 ? F.findSpot(runs[fixRun].samples, td) : null;
-    const from = Math.max(tdRun === null ? -1 : tdRun, fixRun);
+    const spot = fixRun >= 0 ? F.findSpot(runs[fixRun].samples, td) : null;
+    const from = fixRun >= 0 ? fixRun : tdRun;
     const now = runs.length - 1;
-    const restart = from >= 0 && from < now ? { t: runs[now].firstT, fixes: f.samples.filter(F.isFix).length } : null;
+    const restart = from !== null && from < now ? { t: runs[now].firstT, fixes: f.samples.filter(F.isFix).length } : null;
     return { td, spot, restart };
   }
 
