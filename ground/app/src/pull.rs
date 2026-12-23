@@ -903,6 +903,7 @@ Pick the board's console port, or Pull anyway if the software on the board print
             && whole.good == Some(whole.read_slots)
             && whole.failed == 0
             && whole.missing == 0
+            && whole.read_failed.is_none()
             && stats.garbled == 0;
         if no_packets {
             // A whole log without a packet in it: a chip cleared before a flight holds
@@ -921,10 +922,12 @@ Pick the board's console port, or Pull anyway if the software on the board print
         } else if parsed.records.is_empty() {
             // The board's own word on its chip, when it gave one: "init ok=0 id=0xFFFFFF
             // reason=noack" is a chip that did not answer, and that is the whole story
-            let said = text
-                .lines()
-                .find(|l| l.contains("FLASH") && l.contains("init"))
-                .map(|l| format!(" The board said: {}.", l.trim()))
+            let init = || text.lines().find(|l| l.contains("FLASH") && l.contains("init")).map(str::trim);
+            let said = whole
+                .read_failed
+                .as_deref()
+                .or_else(init)
+                .map(|l| format!(" The board said: {}.", l))
                 .unwrap_or_default();
             error = Some(format!(
                 "nothing that reads as a log came off the board; the {} bytes it did send are in {}.{}",
@@ -951,6 +954,9 @@ Pick the board's console port, or Pull anyway if the software on the board print
             }
             shared.lock().unwrap().report = Some(json);
             read_as = Some(format!("{}{}", tally(&report), board_ids(&report.csids)));
+            if let Some(line) = &report.read_failed {
+                also(&mut error, format!("the board could not read all of its log, so only part of it is here. The board said: {}", line));
+            }
         }
     }
 
@@ -1860,6 +1866,25 @@ found 1 records, 1 good (0 time anchors), 0 bad, from 1 boots, log ends at addre
         let report = p.report.unwrap();
         assert!(report.contains("\"found\":0,") && report.contains("\"complete\":true"), "{}", report);
         assert!(PathBuf::from(p.dir.unwrap()).join("report.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_chip_the_board_could_not_read_is_not_called_empty_or_done() {
+        let none = b"I BOOT 0 c0: start test=flashdump\r\nI FLASH 2 c0: init ok=1 id=0xEF4015\r\nread failed in sector 3 (timeout), stopping here\r\nfound 0 records, 0 good (0 time anchors), 0 bad, from 0 boots, log ends at address 0x000000\r\n";
+        let (p, _, dir) = pulled("unread", none, true, None);
+        let e = p.error.unwrap();
+        assert!(e.contains("The board said: read failed in sector 3 (timeout), stopping here."), "{}", e);
+        assert!(!p.note.contains("empty"), "{}", p.note);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let part = format!("{}read failed at record 2 (timeout), stopping here\r\n{}", TWO, FOUND_TWO);
+        let (p, _, dir) = pulled("part-read", part.as_bytes(), true, None);
+        let e = p.error.unwrap();
+        assert!(e.contains("read failed at record 2 (timeout), stopping here"), "{}", e);
+        assert!(p.restored);
+        assert!(p.log.is_some(), "what was read is kept");
+        assert!(p.report.unwrap().contains("\"complete\":false"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

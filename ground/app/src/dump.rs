@@ -277,6 +277,9 @@ pub struct Dump {
     pub failed: usize,          // raw lines that never gave a slot that passed
     pub missing: usize,         // indices nothing at all was seen of
     pub ignored_old: usize,     // record and time lines left out of a printing of whole slots
+    // the board's own words when it could not read its chip. It still prints a found line after
+    // them, which counts only what it had printed
+    pub read_failed: Option<String>,
 }
 
 impl Dump {
@@ -735,6 +738,9 @@ fn printings(text: &str) -> Vec<Dump> {
                     run.old_anchors.push(Anchor { boot, ms, unix_ms: unix_ms(epoch, nano) });
                 }
             }
+            _ if line.contains("read failed in sector") || line.contains("read failed at record") => {
+                runs.last_mut().unwrap().dump.read_failed = Some(line.to_string());
+            }
             Some("found") => {
                 let run = runs.last_mut().unwrap();
                 run.dump.found = parts.get(1).and_then(|v| v.parse().ok());
@@ -1034,6 +1040,7 @@ pub struct Report {
     pub csids: Vec<u8>,
     pub boots: Vec<BootReport>,
     pub wrapped: bool,
+    pub read_failed: Option<String>,
 }
 
 // The distinct board ids a set of records carries. A raw record is only here because its
@@ -1096,12 +1103,13 @@ pub fn report(dump: &Dump, bytes: usize, longest_reader_gap_ms: u64) -> Report {
         ignored_old_format: dump.ignored_old,
         // A slot the board itself called bad fails here as well and is not a loss on the
         // way, which is why this is measured against its good count and not against found.
-        complete: dump.found.is_some() && Some(read) == dump.good.or(dump.found) && dump.missing == 0,
+        complete: dump.found.is_some() && Some(read) == dump.good.or(dump.found) && dump.missing == 0 && dump.read_failed.is_none(),
         longest_reader_gap_ms,
         bytes,
         csids: csids(dump.records.iter()),
         boots,
         wrapped: dump.wrapped,
+        read_failed: dump.read_failed.clone(),
     }
 }
 
@@ -1151,7 +1159,9 @@ impl Report {
             self.bytes,
             numbers(&self.csids),
             boots.join(",")
-        ) + if self.wrapped { ",\"wrapped\":true}" } else { "}" }
+        ) + if self.wrapped { ",\"wrapped\":true" } else { "" }
+            + &self.read_failed.as_ref().map_or(String::new(), |line| format!(",\"readFailed\":\"{}\"", esc(line)))
+            + "}"
     }
 }
 
@@ -2008,6 +2018,25 @@ anchor_utc=2026-09-26T16:45:50.000Z,anchors=1,anchors_rejected=0"
         assert!(!report(&d, 0, 0).complete);
         let text = [packet(2 * s, 1, 100), packet(0, 2, 100), found(4, 4, 0, 2)].concat();
         assert_eq!(parse(&text).missing, 2);
+    }
+
+    #[test]
+    fn a_read_the_board_could_not_do_leaves_the_dump_incomplete() {
+        let line = "read failed at record 4 (timeout), stopping here";
+        let d = parse(&format!("{}{}{}\r\n{}", packet(0, 1, 100), packet(1, 1, 150), line, found(2, 2, 0, 1)));
+        assert_eq!((d.records.len(), d.missing), (2, 0));
+        let r = report(&d, 0, 0);
+        assert!(!r.complete);
+        assert!(r.json().contains("\"complete\":false,"), "{}", r.json());
+        assert!(r.json().ends_with(&format!(",\"readFailed\":\"{}\"}}", line)), "{}", r.json());
+
+        let d = last_whole(&format!("read failed in sector 0 (timeout), stopping here\r\n{}", found(0, 0, 0, 0)));
+        assert_eq!(d.found, Some(0));
+        assert!(!report(&d, 0, 0).complete);
+
+        // a printing after it that went well has no failure in it
+        let again = format!("{}\r\n{}{}{}", line, found(0, 0, 0, 0), packet(0, 1, 100), found(1, 1, 0, 1));
+        assert!(report(&parse(&again), 0, 0).complete);
     }
 
     #[test]
