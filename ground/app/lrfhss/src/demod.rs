@@ -62,9 +62,12 @@ impl Cutter {
     }
 
     // `symbols` symbols from sample `from`, brought to 0 Hz from hz at sample `from`, which moves by
-    // drift Hz a second. Samples the history does not hold are zeros
+    // drift Hz a second. What the history or the sampled band does not hold comes back as zeros
     pub fn cut(&self, history: &History, from: i64, symbols: usize, hz: f64, drift: f64) -> Vec<Complex32> {
         let rate = self.symbol as f64 * SYMBOL_HZ;
+        if hz.abs() > rate / 2.0 - 1000.0 {
+            return vec![Complex32::default(); symbols * PER_SYMBOL];
+        }
         let block = self.symbol / FIRST_CUT;
         let lead = (TAPS - FIRST_CUT / PER_SYMBOL) / 2;
         let blocks = symbols * FIRST_CUT + 2 * lead;

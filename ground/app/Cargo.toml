@@ -26,6 +26,9 @@ sha2 = { version = "0.11", default-features = false }
 # tree under probe-rs.
 nusb = "0.2.7"
 
+# Our LR-FHSS receiver. rustfft and the five small crates under it are the only new downloads.
+lrfhss = { path = "lrfhss" }
+
 # The build hashes the ChipSat images it embeds with the same crate.
 [build-dependencies]
 sha2 = { version = "0.11", default-features = false }
@@ -34,3 +37,16 @@ sha2 = { version = "0.11", default-features = false }
 opt-level = "z"
 lto = true
 strip = true
+
+# The LR-FHSS receiver works through 2 million samples a second, in the tests as well
+[profile.release.package.lrfhss]
+opt-level = 3
+[profile.release.package.rustfft]
+opt-level = 3
+[profile.dev.package.lrfhss]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[workspace]
+members = ["lrfhss"]

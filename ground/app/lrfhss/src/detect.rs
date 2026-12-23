@@ -12,6 +12,9 @@ const SPAN: usize = 62;        // half symbols from the sync word's first bit to
 const ROWS: usize = STEPS + SPAN;
 const PER_TILE: usize = 4;     // candidates one tile gives in one look
 
+// Rounding to whole steps leaves a twelfth of one squared in I and in Q. A dongle that sends one value
+// over and over has less, and every bin of it would pass for a sync word
+const ROUNDING: f32 = 1.0 / 6.0;
 const FIRST: f32 = 8.0;        // over the noise's mean, for the sum of products
 const SECOND: f32 = 17.0;      // and for the coherent sum
 
@@ -170,7 +173,8 @@ impl Tile {
     fn look(&self, sync: &[bool; 32], first: i32) -> (f32, Vec<(usize, usize, f32, f32)>) {
         let mut quiet: Vec<f32> = self.power[SPAN..].iter().step_by(4).flat_map(|r| &r[..TILE]).copied().collect();
         let mid = quiet.len() / 2;
-        let noise = *quiet.select_nth_unstable_by(mid, f32::total_cmp).1 / std::f32::consts::LN_2;
+        let median = *quiet.select_nth_unstable_by(mid, f32::total_cmp).1;
+        let noise = (median / std::f32::consts::LN_2).max(ROUNDING);
         let mut kept: Vec<(usize, usize, f32, f32)> = Vec::new();
         let floor = FIRST * 31.0 * noise * noise;
         for row in 0..STEPS {

@@ -1,5 +1,5 @@
 // An LR-FHSS receiver for what a ChipSat sends: both of its presets, any number of boards at once, from the
-// u8 IQ of an RTL-SDR at any rate that puts a whole power of two of samples in a symbol of 2.048 ms.
+// u8 IQ of an RTL-SDR at any multiple of 250 kS/s.
 //
 // detect.rs finds sync words, demod.rs cuts a hop out of the band and turns it into soft bits, code.rs is
 // the bit layer. Here a sync word becomes a header, a header a packet to follow from hop to hop, and a
@@ -10,6 +10,8 @@
 mod code;
 mod demod;
 mod detect;
+#[cfg(test)]
+mod tests;
 
 pub use code::{Coding, Header};
 use code::{BLOCK_BITS, HEADER_BITS, SYMBOL_HZ, SYNC_AT};
@@ -56,7 +58,7 @@ struct Track {
     around: f32,             // the noise in the band about it, where `noise` holds the filter's own error too
     fitted: bool,
     llr: Vec<f32>,
-    unsure: usize,           // hops whose carrier could not be made out
+    unsure: Vec<bool>,       // for each hop, whether its carrier could not be made out
     done: Option<bool>,      // whether its CRC passed
 }
 
@@ -77,7 +79,7 @@ impl Receiver {
     pub fn new(c: Config) -> Result<Receiver, String> {
         let symbol = c.rate as f64 / SYMBOL_HZ;
         if symbol.fract() != 0.0 || symbol as usize % 512 != 0 {
-            return Err(format!("LR-FHSS needs 250 kS/s or an even multiple of it, not {} samples a second", c.rate));
+            return Err(format!("LR-FHSS needs a multiple of 250000 samples a second, not {}", c.rate));
         }
         let symbol = symbol as usize;
         let half = 793_000.0;    // the wider preset's outermost hop, its device offset and the carrier error
@@ -177,7 +179,7 @@ impl Receiver {
             around: c.noise / self.symbol as f32,
             fitted: false,
             llr: Vec::new(),
-            unsure: 0,
+            unsure: Vec::new(),
             done: None,
         })
     }
@@ -218,7 +220,7 @@ impl Receiver {
             out.push(Packet {
                 at: t.payload_at,
                 header: t.header,
-                lost: if crc_ok { t.wrong_hops(&payload) } else { t.unsure },
+                lost: t.lost(crc_ok.then_some(&payload)),
                 payload,
                 crc_ok,
                 snr_db: 10.0 * (t.level * t.level / t.around).log10(),
@@ -315,9 +317,17 @@ impl Track {
             })
             .collect();
         let known: Vec<f32> = (first..first + bits).map(|i| if i % BLOCK_BITS < 2 { -CERTAIN } else { 0.0 }).collect();
-        let soft = demod::soft_bits(&tones, &known, self.level, &noise);
+        let mut soft = demod::soft_bits(&tones, &known, self.level, &noise);
+        // noise alone reads as bits as sure as the headers were strong, so a hop that was never sent is
+        // told by how little of it lines up, and says nothing. One in a fade is still above the noise
+        let read: Vec<u8> = soft.llr.iter().map(|l| (*l > 0.0) as u8).collect();
+        let there = demod::line_up(&demod::strip(&tones, &read), 1.0, soft.off_hz, 0.0) / (bits * bits) as f32;
+        let silent = there < 0.25 * self.level * self.level && there < 1.5 * self.around;
+        if silent {
+            soft.llr.fill(0.0);
+        }
+        self.unsure.push(silent || soft.sure < 0.35);
         self.llr.extend(soft.llr);
-        self.unsure += (soft.sure < 0.35) as usize;
         // the frequency and drift follow each hop as far as it can be trusted
         let middle = from + bits as i64 / 2 * symbol;
         let step = seconds(middle - self.when);
@@ -325,7 +335,7 @@ impl Track {
         self.off += self.drift * step;
         self.when = middle;
         self.spread = [a + 2.0 * step * b + step * step * c + 0.02, b + step * c, c + 0.5];
-        if soft.sure > 0.5 && bits > BLOCK_BITS / 2 {
+        if !silent && soft.sure > 0.5 && bits > BLOCK_BITS / 2 {
             let [a, b, c] = self.spread;
             let gain = 1.0 / (a + 1.0);
             self.off += a * gain * soft.off_hz;
@@ -334,9 +344,13 @@ impl Track {
         }
     }
 
-    fn wrong_hops(&self, payload: &[u8]) -> usize {
-        let sent = self.header.encode_payload(payload);
-        let wrong = |(hop, bits): (&[f32], &[u8])| hop.iter().zip(bits).filter(|(l, b)| (**l > 0.0) != (**b == 1)).count();
-        self.llr.chunks(BLOCK_BITS).zip(sent.chunks(BLOCK_BITS)).filter(|h| 3 * wrong(*h) > h.0.len()).count()
+    // Hops with no carrier to be made out and, once the payload is known, those with too many bits wrong
+    fn lost(&self, payload: Option<&Vec<u8>>) -> usize {
+        let sent = payload.map(|p| self.header.encode_payload(p));
+        let wrong = |hop: usize, sent: &[u8]| {
+            let at = hop * BLOCK_BITS..((hop + 1) * BLOCK_BITS).min(sent.len());
+            3 * self.llr[at.clone()].iter().zip(&sent[at.clone()]).filter(|(l, b)| (**l > 0.0) != (**b == 1)).count() > at.len()
+        };
+        (0..self.unsure.len()).filter(|hop| self.unsure[*hop] || sent.as_ref().is_some_and(|s| wrong(*hop, s))).count()
     }
 }
