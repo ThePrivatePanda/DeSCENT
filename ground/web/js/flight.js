@@ -14,6 +14,8 @@
   const STILL_GYRO_DPS = 2;
   const STILL_FOR_S = 20;
   const RELEASE_LOOKBACK_S = 30;
+  const LEFT_M = 50;
+  const LEFT_CLIMB_M = 15;
   const FIX_WINDOW_S = 60;
   const VSPEED_WINDOW_S = 1;
   const COPY_WITHIN_S = 60;
@@ -131,6 +133,27 @@
       if (start !== null && moved && s.t - start.t >= STILL_FOR_S) found = start;
     }
     return found;
+  }
+
+  // Up again since that touchdown: a board lying still at the pad before its flight, or flown twice.
+  // Its last minute of fixes is far from where it lay, or its altitude changed by the firmware's
+  // take-off climb within a minute, which weather doesn't do. Not just moving: wind and the finder do that
+  function leftSince(samples, td) {
+    const up = samples.find((s) => s.t > td.t && s.ok.accel && s.ok.gyro && s.accel && s.gyro && !still(s));
+    if (!up) return false;
+    const after = samples.filter((s) => s.t >= up.t);
+    const lay = spot(samples, td.t, up.t);
+    const last = after.filter(isFresh).pop();
+    if (lay && last) {
+      const now = spot(after, last.t - FIX_WINDOW_S, last.t);
+      if (metres(lay.lat, lay.lon, now.lat, now.lon) > LEFT_M) return true;
+    }
+    const baro = after.filter((s) => s.ok.env && s.baroAlt !== null);
+    let from = 0;
+    return baro.some((s) => {
+      while (s.t - baro[from].t > 60) from++;
+      return Math.abs(s.baroAlt - baro[from].baroAlt) > LEFT_CLIMB_M;
+    });
   }
 
   // The first reading in the 30 s before touchdown turning at half the biggest rotation or more
@@ -327,7 +350,7 @@
 
   return {
     STILL_ACCEL_MPS2, STILL_GYRO_DPS, STILL_FOR_S, FIX_WINDOW_S, VSPEED_WINDOW_S,
-    fromHistory, fromTrack, counterGaps, trackGaps, isFix, isFresh, zeroFixes, heights, touchdown, release,
+    fromHistory, fromTrack, counterGaps, trackGaps, isFix, isFresh, zeroFixes, heights, touchdown, leftSince, release,
     metres, bearing, compass, spot, findSpot, orientation, at, vspeed, hspeed, readingsAt, trail, flightsOf,
   };
 });

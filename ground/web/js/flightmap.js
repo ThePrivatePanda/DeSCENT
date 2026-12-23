@@ -72,7 +72,7 @@
     const rows = [];
     const row = (label, value) => rows.push('<dt>' + esc(label) + '</dt><dd>' + value + '</dd>');
     row('Touchdown', c.td ? '<b>' + clock(c.td.t) + '</b> <span class="note">derived: IMU still (under ' + F.STILL_ACCEL_MPS2 + ' m/s², ' +
-      F.STILL_GYRO_DPS + ' deg/s) for ' + F.STILL_FOR_S + ' s</span>' : '<span class="note">none found: no 20 s still after moving</span>');
+      F.STILL_GYRO_DPS + ' deg/s) for ' + F.STILL_FOR_S + ' s</span>' : '<span class="note">none found: no 20 s still since it last moved off</span>');
     if (c.spot) {
       row('Lying at', '<b class="fv-coords">' + coords(c.spot.lat, c.spot.lon) + '</b> <span class="note">' + esc(c.spot.rule) + '; half within ' +
         fixed(c.spot.half, 1) + ' m, all within ' + fixed(c.spot.all, 1) + ' m</span>');
@@ -136,6 +136,7 @@
       td = F.touchdown(runs[k].samples);
       if (td) tdRun = k;
     }
+    if (td && F.leftSince(runs.slice(tdRun).flatMap((r) => r.samples), td)) td = tdRun = null;
     let fixRun = -1;
     for (let k = runs.length - 1; k >= 0 && fixRun < 0; k--) if (runs[k].samples.some(F.isFresh)) fixRun = k;
     const spot = fixRun >= 0 ? F.findSpot(runs[fixRun].samples, td) : null;
@@ -708,7 +709,8 @@
       this.saving = true;
       let done = 0;
       let failed = 0;
-      const say = () => { this.ask.innerHTML = '<span>Saving ' + done + ' of ' + list.length + (failed ? ', ' + failed + ' not available' : '') + '</span><button data-cancel>Stop</button>'; };
+      const total = list.length;
+      const say = () => { this.ask.innerHTML = '<span>Saving ' + done + ' of ' + total + (failed ? ', ' + failed + ' not available' : '') + '</span><button data-cancel>Stop</button>'; };
       say();
       const next = async () => {
         while (this.saving && list.length) {
@@ -722,7 +724,6 @@
           say();
         }
       };
-      const total = list.length;
       await Promise.all([next(), next(), next(), next()]);
       const stopped = !this.saving;
       this.saving = false;

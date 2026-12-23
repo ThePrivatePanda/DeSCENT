@@ -57,7 +57,7 @@ test('a Find card says where to walk, from where, and that touchdown is derived'
 test('a silent board with no fix and no station says so rather than guessing', () => {
   const html = M.findCardHtml(Object.assign({}, CARD, { why: 'silent', td: null, spot: null, station: null, battery: null, rx: [] }));
   assert.match(html, /silent 30 s/);
-  assert.match(html, /none found: no 20 s still after moving/);
+  assert.match(html, /none found: no 20 s still since it last moved off/);
   assert.match(html, /no GPS fix with its flag set/);
   assert.match(html, /flag clear/);
   assert.doesNotMatch(html, /geo:/);
@@ -121,6 +121,25 @@ test('a Find card shows a held fix as old, beside the place to walk to', () => {
   assert.match(html, /href="geo:42\.457705,-76\.384733"/, 'the place to walk to is still the fresh fixes');
   assert.match(M.findCardHtml(Object.assign({}, CARD, { fixT: null, held: { lat: LAT, lon: LON } })), /not heard in this run/);
   assert.doesNotMatch(M.findCardHtml(Object.assign({}, CARD, { fixT: 1794159130, held: null })), /Held fix/);
+});
+
+test('a rest at the pad is no landing once the board has flown off, by its fixes or its altitude', () => {
+  // carried 5 s, still 40 s at the pad, then up at 5 m/s going east and heard no more
+  const flown = (o) => run(1000, 245, (i) => (i < 5 ? { lat: LAT, lon: LON, envAlt: 233, ax: 1, gx: 20 }
+    : i < 45 ? { lat: LAT, lon: LON, envAlt: 233 }
+      : Object.assign({ ax: 3, gx: 90 }, o(i - 45))));
+  const far = flown((s) => ({ lat: LAT, lon: LON + s * 0.00003, envAlt: 233 }));
+  const l = M.landing({ samples: far.samples, firstT: 1000, before: [] });
+  assert.strictEqual(l.td, null);
+  assert.ok(l.spot.lon > LON + 0.004, 'its last minute of fixes, not the pad');
+  const noFix = flown((s) => ({ envAlt: 233 + 5 * s }));
+  assert.strictEqual(M.landing({ samples: noFix.samples, firstT: 1000, before: [] }).td, null);
+  // the take-off heard only in the run after a restart
+  const pad = { samples: far.samples.slice(0, 45), firstT: 1000 };
+  assert.strictEqual(M.landing({ samples: far.samples.slice(45), firstT: 1045, before: [pad] }).td, null);
+  // knocked about by the wind where it lies: still the landing
+  const knocked = flown(() => ({ lat: LAT + 0.0001, lon: LON, envAlt: 235 }));
+  assert.strictEqual(M.landing({ samples: knocked.samples, firstT: 1000, before: [] }).td.t, 1005);
 });
 
 test('the position in a parked board\'s ground packets is a held fix, not where it lies now', () => {
