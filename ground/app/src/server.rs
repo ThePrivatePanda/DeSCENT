@@ -1581,6 +1581,7 @@ fn handle(mut request: Request, ctx: Arc<Ctx>) {
                     // The board is taken off discovery the same way a flash takes it, so
                     // nothing else opens the port while the probe is resetting it.
                     let released = ctx.hub.lock().unwrap().release_for_flash(&board);
+                    let claimed = released.is_ok();
                     match released.and_then(|()| {
                         crate::pull::start(
                             crate::pull::Job {
@@ -1631,7 +1632,9 @@ fn handle(mut request: Request, ctx: Arc<Ctx>) {
                             String::from("{\"ok\":true}")
                         }
                         Err(e) => {
-                            ctx.hub.lock().unwrap().take_back(&board);
+                            if claimed {
+                                ctx.hub.lock().unwrap().take_back(&board);
+                            }
                             format!("{{\"ok\":false,\"error\":\"{}\"}}", esc(&e))
                         }
                     }
@@ -2688,6 +2691,18 @@ mod tests {
         assert!(body.contains("baud has to be a number"), "{}", body);
         assert!(!ctx.pull.lock().unwrap().running);
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_pull_refused_because_the_port_is_being_flashed_leaves_it_to_the_flash() {
+        let dir = scratch("pull-claimed");
+        let ctx = quiet_ctx(&dir);
+        let port = serving(ctx.clone());
+        ctx.hub.lock().unwrap().release_for_flash("/dev/ttyDG-none").unwrap();
+        let (_, body) = call_text(port, "POST", "/api/pull", "{\"port\":\"/dev/ttyDG-none\"}");
+        assert!(body.contains("already being flashed"), "{}", body);
+        assert!(ctx.hub.lock().unwrap().is_flashing("/dev/ttyDG-none"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
