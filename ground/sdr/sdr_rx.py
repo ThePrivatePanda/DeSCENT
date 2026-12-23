@@ -179,7 +179,10 @@ def feed_decoder(sf, proc, chunks, counts):
 
 def read_decoder(sf, proc, events):
     for line in proc.stdout:
-        events.put((sf, json.loads(line)))
+        try:
+            events.put((sf, json.loads(line)))
+        except json.JSONDecodeError:   # one killed or hung can leave half a line
+            print(f'file_lora at SF{sf} printed what is not a frame: {line!r}', file=sys.stderr, flush=True)
     events.put((sf, None))
 
 
