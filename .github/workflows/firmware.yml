@@ -7,6 +7,7 @@ name: Firmware images match the source
 on:
   push:
     branches: [main]
+    tags: ['ground-v*']
     paths: ['fsw/**', '.github/workflows/firmware.yml']
   pull_request:
     paths: ['fsw/**', '.github/workflows/firmware.yml']
