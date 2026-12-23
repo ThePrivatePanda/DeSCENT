@@ -144,8 +144,9 @@ fn remember(shared: &Shared, registry: &chips::Shared, uid: &str, firmware: &'st
 pub trait Bench {
     fn look(&self) -> Result<Seen, String>;
     fn save(&self, dir: &Path, file: &str, said: Said) -> Result<PathBuf, String>;
-    // Writes and reads back.
-    fn write(&self, image: &[u8], said: Said) -> Result<(), String>;
+    // Writes and reads back. in_use is how much of the flash held something before, so that
+    // nothing of it is left above a shorter image.
+    fn write(&self, image: &[u8], in_use: usize, said: Said) -> Result<(), String>;
     fn reset(&self) -> Result<(), String>;
 }
 
@@ -160,8 +161,8 @@ impl Bench for StLink<'_> {
     fn save(&self, dir: &Path, file: &str, said: Said) -> Result<PathBuf, String> {
         stm32::save_firmware(self.probe, dir, file, said)
     }
-    fn write(&self, image: &[u8], said: Said) -> Result<(), String> {
-        stm32::write_firmware(self.probe, image, said)
+    fn write(&self, image: &[u8], in_use: usize, said: Said) -> Result<(), String> {
+        stm32::write_firmware(self.probe, image, in_use, said)
     }
     fn reset(&self) -> Result<(), String> {
         stm32::reset_and_run(self.probe)
@@ -426,9 +427,9 @@ pub fn read(shared: &Shared, registry: &chips::Shared, bench: &dyn Bench, known:
 // What was found on a board, as /api/chip/read answers, and what is wrong with its
 // settings block when something is.
 fn read_json(seen: &Seen, firmware: &Firmware) -> (String, Option<String>) {
-    // The dump image is smaller than a flight image, and writing it leaves the end of the
-    // flight image where it was. A block found under it is not one the board is using.
-    let settings = if firmware.kind == "dump" { Ok((Found::Nothing, None)) } else { settings::find_at(&seen.image) };
+    // The dump and bench images have no block and are smaller than a flight image, whose end can
+    // still be there above them. A block found there is not one the board is using.
+    let settings = if matches!(firmware.kind, "dump" | "bench") { Ok((Found::Nothing, None)) } else { settings::find_at(&seen.image) };
     let trouble = match &settings {
         Ok((Found::Layout(v), _)) => Some(format!(
             "the settings block on the board is layout {}, which this build does not know, so it was not read",
@@ -534,7 +535,7 @@ enum Board {
 
 fn put_back(bench: &dyn Bench, image: &Path, said: Said) -> Result<(), String> {
     let bytes = std::fs::read(image).map_err(|e| format!("cannot read back {}: {}", image.display(), e))?;
-    bench.write(&bytes, said)?;
+    bench.write(&bytes, 0, said)?;
     bench.reset()
 }
 
@@ -553,17 +554,19 @@ impl Job {
 
 // Writes an image and reads it back. When that fails, what was saved off the board
 // first goes back on, and the error says whether it did and where the saved file is.
+#[allow(clippy::too_many_arguments)]
 fn write_or_put_back(
     told: Told,
     bench: &dyn Bench,
     uid: &str,
     image: &[u8],
+    in_use: usize,
     label: &str,
     saved: Option<&Path>,
     board: &mut Board,
 ) -> Result<(), String> {
     let Told { shared, registry } = told;
-    let Err(e) = bench.write(image, &listener(shared, format!("writing {}", label))) else { return Ok(()) };
+    let Err(e) = bench.write(image, in_use, &listener(shared, format!("writing {}", label))) else { return Ok(()) };
     // A board with half an image on it is worse than one on its old image, so
     // what was saved goes back, the way a pull always puts it back. Written back,
     // not read back and accepted: a write cut short can leave a word that reads
@@ -675,7 +678,8 @@ fn flash(job: &Job, bench: &dyn Bench) {
             saved = Some(path);
         }
 
-        write_or_put_back(job.shared(), bench, uid, image, label, saved.as_deref(), &mut board)?;
+        let in_use = seen.image.iter().rposition(|b| *b != 0xFF).map_or(0, |last| last + 1);
+        write_or_put_back(job.shared(), bench, uid, image, in_use, label, saved.as_deref(), &mut board)?;
         board = Board::New;
         // From here the image is on the board and has been read back, whatever else
         // goes wrong, so that is what the list says even if the board cannot be asked.
@@ -802,7 +806,7 @@ mod tests {
             std::fs::write(&path, &*self.on_board.lock().unwrap()).unwrap();
             Ok(path)
         }
-        fn write(&self, image: &[u8], said: Said) -> Result<(), String> {
+        fn write(&self, image: &[u8], in_use: usize, said: Said) -> Result<(), String> {
             let nth = self.nth("write");
             self.did.lock().unwrap().push(format!("write {}", String::from_utf8_lossy(image)));
             said(Doing::Erasing, 0, 0);
@@ -812,10 +816,17 @@ mod tests {
                 return Err(String::from("the probe fell off"));
             }
             said(Doing::Writing, 16_384, 16_384);
-            *self.on_board.lock().unwrap() = match self.lands_as {
+            let mut on_board = self.on_board.lock().unwrap();
+            let mut now = match self.lands_as {
                 Some(spoil) => spoil(image),
                 None => image.to_vec(),
             };
+            // only what is written over is erased
+            now.resize(now.len().max(in_use), 0xFF);
+            if on_board.len() > now.len() {
+                now.extend_from_slice(&on_board[now.len()..]);
+            }
+            *on_board = now;
             said(Doing::Checking, 16_384, 16_384);
             Ok(())
         }
@@ -1096,6 +1107,22 @@ mod tests {
     }
 
     #[test]
+    fn a_shorter_image_leaves_no_settings_block_of_the_longer_one_above_it() {
+        let with_block_at = |at: usize| {
+            let mut image = vec![0x42u8; at];
+            image.extend_from_slice(&block(7, 2));
+            image
+        };
+        let mut before = with_block_at(5000);
+        before.resize(8192, 0xFF);
+        let desk = Desk { on_board: Mutex::new(before), ..desk() };
+        let (s, _, _, dir) = flashed("shorter", &desk, false, &with_block_at(500), None);
+        assert_eq!(s.error, None);
+        assert!(s.read.unwrap().contains("\"settingsBlockAt\":500,"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_note_about_the_image_is_a_step_before_anything_is_written() {
         let desk = desk();
         let note = "old.bin does not say which board it came off, so that was not checked";
@@ -1233,6 +1260,10 @@ mod tests {
         flash.extend_from_slice(&[0xFF; 64]);
         let f = recognise(&flash, &known);
         assert_eq!((f.kind, f.module, f.word()), ("bench", Some("hp"), "bench-hp"));
+        // the end of the flight image that was there before
+        flash.extend_from_slice(&block(7, 2));
+        let seen = desk().look().map(|s| Seen { image: flash, ..s }).unwrap();
+        assert!(read_json(&seen, &f).0.contains("\"settings\":null,\"settingsError\":null,"));
         assert_eq!(f.json(), format!("{{\"kind\":\"bench\",\"module\":\"hp\",\"id\":\"{}\"}}", &sha256(BENCH_HP)[..16]));
         assert_eq!(recognise(BENCH_LE, &known).word(), "bench-le");
         assert_eq!(crate::chips::firmware_words("bench-le"), Some(("bench", Some("le"))));

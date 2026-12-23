@@ -584,7 +584,7 @@ impl Bench for StLink<'_> {
         crate::stm32::save_firmware(self.probe, dir, file, &crate::stm32::to_page(self.broadcast))
     }
     fn write(&self, image: &[u8]) -> Result<(), String> {
-        crate::stm32::write_firmware(self.probe, image, &crate::stm32::to_page(self.broadcast))
+        crate::stm32::write_firmware(self.probe, image, 0, &crate::stm32::to_page(self.broadcast))
     }
     fn reset(&self) -> Result<(), String> {
         crate::stm32::reset_and_run(self.probe)

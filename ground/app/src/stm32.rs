@@ -386,14 +386,17 @@ pub fn fits(len: usize, region: u64) -> Result<(), String> {
     Ok(())
 }
 
-pub fn write_firmware(probe: Option<&str>, image: &[u8], said: Said) -> Result<(), String> {
+pub fn write_firmware(probe: Option<&str>, image: &[u8], in_use: usize, said: Said) -> Result<(), String> {
     let mut session = open(probe)?;
     let flash = main_flash(&session.target().memory_map)?;
     fits(image.len(), flash.end - flash.start)?;
+    // only the sectors data is staged for are erased
+    let mut image = image.to_vec();
+    image.resize(image.len().max(in_use), 0xFF);
 
     let mut loader = session.target().flash_loader();
     loader
-        .add_data(flash.start, image)
+        .add_data(flash.start, &image)
         .map_err(|e| format!("cannot stage the image for {:#x}: {}", flash.start, e))?;
 
     let mut options = DownloadOptions::default();
@@ -404,7 +407,7 @@ pub fn write_firmware(probe: Option<&str>, image: &[u8], said: Said) -> Result<(
         .commit(&mut session, options)
         .map_err(|e| format!("writing the flight software failed: {}", e))?;
 
-    verify(&mut session, flash.start, image, said)
+    verify(&mut session, flash.start, &image, said)
 }
 
 fn writing_progress(said: Said<'_>) -> FlashProgress<'_> {
