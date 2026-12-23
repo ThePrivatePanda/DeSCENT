@@ -19,8 +19,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: test "$GITHUB_REF_NAME" = "ground-v$(sed -n 's/^version = "\(.*\)"/\1/p' ground/app/Cargo.toml | head -1)"
 
+  images:
+    uses: ./.github/workflows/firmware.yml
+
   windows:
-    needs: version
+    needs: [version, images]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,7 +55,7 @@ jobs:
           files: descent-ground-windows-x64.exe
 
   linux:
-    needs: version
+    needs: [version, images]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -88,7 +91,7 @@ jobs:
             descent-sdr-sources.tar.gz
 
   macos:
-    needs: version
+    needs: [version, images]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
