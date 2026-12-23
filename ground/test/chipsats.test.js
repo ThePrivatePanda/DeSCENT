@@ -102,7 +102,7 @@ test('a board with no settings block and nothing remembered starts with every bo
   for (const k of ['p0s', 'p1s', 'p1l']) assert.match(h, new RegExp('data-build="' + k + '" value=""'), k);
   assert.doesNotMatch(h, /data-build="p0l/, 'the ground has one rate, no log box');
   assert.doesNotMatch(h, /value="7" selected|value="14" selected/, 'nothing picked');
-  assert.match(h, /<select data-build="sf"><option value="" selected disabled hidden>—<\/option>/);
+  assert.match(h, /<select data-build="sf"[^>]*><option value="" selected disabled hidden>—<\/option>/);
   assert.match(h, /data-buildembed="1"[^>]*disabled/);
   assert.match(p.words(), /Fill in the board id, the spreading factor, the transmit power and 3 boxes in Phases first\./);
   assert.match(p.words(), /Build with board —, LE, SF—, — dBm/);
@@ -1287,7 +1287,7 @@ test('the log level and the carrier frequency start at what a build gets and go 
 
 test('without a tree the carried image is written, so its level and frequency cannot be changed', async () => {
   const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9], health: { fswTree: false, flightImages: [{ module: 'le' }] } });
-  assert.match(p.sheet(), /<select data-build="log" aria-label="Console log level" disabled>/);
+  assert.match(p.sheet(), /<select data-build="log"[^>]* aria-label="Console log level" disabled>/);
   assert.match(p.sheet(), /data-build="mhz" value="915.0"[^>]* disabled>/);
   assert.match(p.words(), /the carried image is written, at level 4 on 915\.0 MHz\./);
   await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
@@ -1458,4 +1458,24 @@ test('no box on a sheet shares its key with another board\'s', async () => {
   assert.ok(nine.length > 8);
   await p.fire('screen-chipsats', 'click', {}, pickRow(UID12));
   assert.deepStrictEqual(keys().filter((k) => nine.includes(k)), []);
+});
+
+test('a control still on the page from the board before changes nothing in this board\'s draft', async () => {
+  const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9, CS12] });
+  await p.fire('screen-chipsats', 'change', { 'data-build': 'sf' }, { tagName: 'SELECT', value: '8' });
+  assert.match(p.sheet(), /<option value="8" selected>SF8/, 'its own board\'s control works');
+  p.o.read = FLIGHT12; p.o.under = UID12;
+  await p.fire('screen-chipsats', 'click', { 'data-read': PROBE.serial });
+  let blurred = 0;
+  const old = (field, more) => [{ 'data-build': field, 'data-for': UID9 }, Object.assign({ blur() { blurred++; } }, more)];
+  await p.fire('screen-chipsats', 'change', ...old('sf', { tagName: 'SELECT', value: '12' }));
+  assert.equal(blurred, 1, 'paint() holds the redraw while a select has the focus');
+  await p.fire('screen-chipsats', 'change', ...old('p1f', { tagName: 'INPUT', type: 'checkbox', checked: true }));
+  await p.fire('screen-chipsats', 'input', ...old('csid', { tagName: 'INPUT', value: '77' }));
+  const h = p.sheet();
+  assert.match(h, new RegExp('data-name="' + UID12 + '"'));
+  assert.deepStrictEqual(struck(h), [], 'the draft is CS12\'s block');
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  const f = p.o.flashed;
+  assert.deepStrictEqual([f.uid, f.csid, f.sf, f.follow1], [UID12, '12', 7, '0']);
 });

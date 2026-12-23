@@ -421,6 +421,8 @@ test('only the newest matches are drawn, saying so, and Pause holds the lines wh
 test('a command typed for one bench board is not in another\'s box', async () => {
   const CS12 = Object.assign({}, CS9, { uid: '0038002A5553500920393301', name: 'CS12' });
   const p = await bench({ chips: [CS9, CS12] });
+  p.say(CONSOLE.key, START());
+  await p.tick();
   const pick = (uid) => p.fire('screen-chipsats', 'click', {}, { closest: () => ({ getAttribute: () => uid }) });
   await pick(UID9);
   await p.fire('screen-chipsats', 'input', { 'data-benchline': CONSOLE.port }, { value: 'tx on', tagName: 'INPUT' });
@@ -430,4 +432,23 @@ test('a command typed for one bench board is not in another\'s box', async () =>
   assert.strictEqual(p.o.benchSent, undefined);
   await pick(UID9);
   assert.match(p.head(), /data-benchline="[^"]*"[^>]*value="tx on"/);
+});
+
+test('a command box still on the page from the board before neither fills nor sends this board\'s line', async () => {
+  const CS12 = Object.assign({}, CS9, { uid: '0038002A5553500920393301', name: 'CS12' });
+  const p = await bench({ chips: [CS9, CS12] });
+  p.say(CONSOLE.key, START());
+  await p.tick();
+  await p.fire('screen-chipsats', 'click', {}, { closest: () => ({ getAttribute: () => CS12.uid }) });
+  await p.fire('screen-chipsats', 'input', { 'data-benchline': CONSOLE.port }, { value: 'help', tagName: 'INPUT' });
+  const old = { 'data-benchline': CONSOLE.port, 'data-for': UID9 };
+  const box = { value: 'tx on', tagName: 'INPUT' };
+  await p.fire('screen-chipsats', 'input', old, box);
+  await p.tick();
+  assert.match(p.head(), /data-benchline="[^"]*"[^>]*value="help"/);
+  await p.fire('screen-chipsats', 'keydown', old, box, { key: 'Enter' });
+  await p.fire('screen-chipsats', 'click', { 'data-send': CONSOLE.port, 'data-for': UID9 });
+  assert.strictEqual(p.o.benchSent, undefined);
+  await p.fire('screen-chipsats', 'click', { 'data-send': CONSOLE.port });
+  assert.deepStrictEqual(p.o.benchSent, [CONSOLE.port, 'help']);
 });

@@ -570,9 +570,9 @@ async function buildAndFlash() {
     const { d, how, stop, buildOff, summary } = flightWrite(r);
     const powers = powersFor(r.module || 'le');
     const box = (field, value, hint) => '<input type="text" inputmode="numeric" data-keep="build:' + esc(r.uid) + ':' + field + '"' +
-      ' data-build="' + field + '" value="' + esc(String(value)) + '" placeholder="' + hint + '"' +
+      ' data-for="' + esc(r.uid) + '" data-build="' + field + '" value="' + esc(String(value)) + '" placeholder="' + hint + '"' +
       ' aria-label="' + hint + '" size="8">';
-    const pick = (field, values, value, show) => '<select data-build="' + field + '">' +
+    const pick = (field, values, value, show) => '<select data-build="' + field + '" data-for="' + esc(r.uid) + '">' +
       (String(value).trim() === '' ? '<option value="" selected disabled hidden>—</option>' : '') +
       values.map((v) => '<option value="' + v + '"' + (Number(v) === Number(value) ? ' selected' : '') + '>' +
         show(v) + '</option>').join('') + '</select>';
@@ -610,7 +610,7 @@ async function buildAndFlash() {
     // Ground and air, one table each, a row per battery band. The ground has one ground rate, the
     // gap after a packet and between records; the air how often it logs to the chip and how often it
     // transmits. The switch and the thresholds are the phase's, for both columns.
-    const numBox = (field, value, label, unit, size) => '<input type="text" inputmode="numeric" data-keep="build:' + esc(r.uid) + ':' + field + '" data-build="' + field + '"' +
+    const numBox = (field, value, label, unit, size) => '<input type="text" inputmode="numeric" data-keep="build:' + esc(r.uid) + ':' + field + '" data-for="' + esc(r.uid) + '" data-build="' + field + '"' +
       ' value="' + esc(String(value)) + '" placeholder="' + unit + '" aria-label="' + label + '" size="' + size + '">';
     const WHAT = ['Switched on, on the bench or the drone, and again once landed.', 'From the climb through the release and the fall.'];
     const subs = B.PHASES.map((ph, n) => {
@@ -648,7 +648,7 @@ async function buildAndFlash() {
         '<div class="phase-what">' + WHAT[n] + '</div>' +
         // The firmware's battery bands replaced this switch from 1.7 (2026-12-05): it still writes the
         // block's bytes, which the board ignores
-        '<label class="check"><input type="checkbox" data-build="p' + n + 'f"' + (follow ? ' checked' : '') + ' disabled> Set by battery level' + (ground ? '' : ' (changes both columns)') + '</label>' +
+        '<label class="check"><input type="checkbox" data-for="' + esc(r.uid) + '" data-build="p' + n + 'f"' + (follow ? ' checked' : '') + ' disabled> Set by battery level' + (ground ? '' : ' (changes both columns)') + '</label>' +
         '<p class="hint">Replaced by the firmware\'s battery bands: from 1.7 the board goes by its cell voltage and ignores this switch and its thresholds.</p>' +
         '<div class="ratewrap"><table class="rates"><thead><tr><th scope="col">Battery</th>' + columns +
           (settings ? '<th scope="col">On the board</th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
@@ -720,9 +720,9 @@ async function buildAndFlash() {
     const now = runs(r);
     const from = now && now.t !== undefined ? 'at its last start' : 'last written';
     const changed = optionChanges(r, d, how);
-    const level = '<select data-build="log" aria-label="Console log level"' + off + '>' + LOG_LEVELS.map((w, n) =>
+    const level = '<select data-build="log" data-for="' + esc(r.uid) + '" aria-label="Console log level"' + off + '>' + LOG_LEVELS.map((w, n) =>
       '<option value="' + n + '"' + (n === log ? ' selected' : '') + '>' + n + ' ' + w + '</option>').join('') + '</select>';
-    const box = '<input type="text" inputmode="decimal" data-keep="build:' + esc(r.uid) + ':mhz" data-build="mhz" value="' + esc(String(mhz)) + '"' +
+    const box = '<input type="text" inputmode="decimal" data-keep="build:' + esc(r.uid) + ':mhz" data-for="' + esc(r.uid) + '" data-build="mhz" value="' + esc(String(mhz)) + '"' +
       ' placeholder="915.0" aria-label="Carrier frequency in MHz" size="8"' + off + '>';
     const heard = [...new Set(tbeams().map((t) => t.mhz).filter(Boolean))];
     const listen = heard.length ? ' The T-Beams listen on ' + heard.join(' and ') + ' MHz.' : ' No T-Beam has said its frequency.';
@@ -1103,6 +1103,7 @@ async function buildAndFlash() {
   // One line to the sensor bench's console, which echoes it. A box that has the focus is emptied
   // by hand as well, or the repaint would put the typing back
   async function sendBench(port, uid, box) {
+    if (uid !== state.sel) { render(); return; }
     const line = (state.benchLines[uid] || '').trim();
     if (!line) return;
     try {
@@ -1130,9 +1131,9 @@ async function buildAndFlash() {
           (port && !reading && !(b && b.error) ? '<button data-listen="' + esc(port) + '">Read this port</button>' : '') + (reading ? mark('good', 'being read') : '') + '</div>' +
         '<div><span class="l">On the console</span><button data-radio="' + esc(port) + '"' + (reading ? '' : ' disabled') + '>Radio on/off</button>' +
           '<button data-clear="1">Clear this record</button>' + (reading ? '' : '<span class="note">Radio on/off and commands need the port read.</span>') + '</div>' +
-        '<div><span class="l">Command</span><input type="text" data-keep="bench:' + esc(r.uid) + ':line" data-benchline="' + esc(port) + '" maxlength="40" spellcheck="false"' +
+        '<div><span class="l">Command</span><input type="text" data-keep="bench:' + esc(r.uid) + ':line" data-for="' + esc(r.uid) + '" data-benchline="' + esc(port) + '" maxlength="40" spellcheck="false"' +
           ' placeholder="help" aria-label="A command for the bench console" value="' + esc(state.benchLines[r.uid] || '') + '"' + (reading ? '' : ' disabled') + '>' +
-          '<button data-send="' + esc(port) + '"' + (reading ? '' : ' disabled') + '>Send</button><span class="note">help lists them</span></div>' +
+          '<button data-for="' + esc(r.uid) + '" data-send="' + esc(port) + '"' + (reading ? '' : ' disabled') + '>Send</button><span class="note">help lists them</span></div>' +
         '<div><span class="l">Flight software</span><button data-buildembed="1"' + buildOff + '>Write flight software</button>' +
           '<span class="note">' + esc(stop || summary + '. Change it in Identity and radio below.') + '</span></div>' +
       '</div>' + heldNote(b) +
@@ -1434,7 +1435,7 @@ async function pull(anyConsole, baud) {
     const r = rows().find((x) => x.id === state.sel);
 
     if (at('data-read')) { read(at('data-read')); return; }
-    if (at('data-send')) { sendBench(at('data-send'), state.sel, null); return; }
+    if (at('data-send')) { sendBench(at('data-send'), at('data-for'), null); return; }
     // benchpane.js reads the port; kept as this board's, so the card can say when it goes
     if (at('data-listen') && r && r.uid) { state.consoles[r.uid] = at('data-listen'); return; }
     // All n opens in place
@@ -1532,16 +1533,20 @@ async function pull(anyConsole, baud) {
 
   root.addEventListener('keydown', (e) => {
     const port = e.key === 'Enter' && e.target.getAttribute && e.target.getAttribute('data-benchline');
-    if (port) sendBench(port, state.sel, e.target);
+    if (port) sendBench(port, e.target.getAttribute('data-for'), e.target);
   });
+
+  // The board can change under a control that is still on the page: a redraw waits for an open list
+  const forAnother = (t) => t.getAttribute('data-for') !== state.build.uid;
 
   root.addEventListener('input', (e) => {
     if (e.target.getAttribute && e.target.getAttribute('data-benchline')) {
-      state.benchLines[state.sel] = e.target.value;
+      state.benchLines[e.target.getAttribute('data-for')] = e.target.value;
       return;
     }
     const built = e.target.getAttribute && e.target.getAttribute('data-build');
     if (built && e.target.tagName === 'INPUT' && state.build) {
+      if (forAnother(e.target)) { render(); return; }
       state.build[built] = e.target.value;
       state.typed = true;
       state.buildError = '';
@@ -1552,6 +1557,7 @@ async function pull(anyConsole, baud) {
 
   root.addEventListener('change', async (e) => {
     const t = e.target;
+    if (t.getAttribute('data-build') && state.build && forAnother(t)) { t.blur(); render(); return; }
     if (t.getAttribute('data-build') && t.tagName === 'SELECT' && state.build) {
       state.build[t.getAttribute('data-build')] = t.value === '' ? '' : Number(t.value);
       state.typed = true;

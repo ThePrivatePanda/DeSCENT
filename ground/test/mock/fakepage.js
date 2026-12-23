@@ -61,6 +61,14 @@ function page(scripts, hub, o) {
   const target = (attrs, more) => Object.assign(
     { getAttribute: (n) => (n in attrs ? attrs[n] : null), closest: () => null, blur() {}, tagName: 'BUTTON' }, more || {});
   const settle = () => new Promise((r) => setTimeout(r, 5));
+  // A control named by its attribute carries the board it is drawn for, unless a test gives another
+  const drawnFor = (attrs) => {
+    const [name] = ['data-build', 'data-benchline', 'data-send'].filter((n) => n in attrs);
+    if (!name || 'data-for' in attrs) return attrs;
+    const tag = Object.values(els).flatMap((e) => String(e.html).match(/<[^>]*>/g) || []).find((t) => t.includes(' ' + name + '="' + attrs[name] + '"'));
+    const uid = tag && tag.match(/ data-for="([^"]*)"/);
+    return uid ? Object.assign({ 'data-for': uid[1] }, attrs) : attrs;
+  };
   return {
     sandbox, parts, jobs, toasts, asks, opened, sfAsks: sandbox.DGApp.sfAsks, live: sandbox.DGApp.live, settle, target, storage, taps: sandbox.DGApp.taps, packetTaps: sandbox.DGApp.packetTaps, shell: sandbox.DGApp.shell,
     el, html: (id) => el(id).html,
@@ -70,7 +78,7 @@ function page(scripts, hub, o) {
       .replace(/\s+/g, ' ').trim(),
     // ev: what else the event carries, like the key of a keydown
     async fire(id, type, attrs, more, ev) {
-      for (const fn of handlers[id + ':' + type] || []) await fn(Object.assign({ target: target(attrs || {}, more), preventDefault() {} }, ev));
+      for (const fn of handlers[id + ':' + type] || []) await fn(Object.assign({ target: target(drawnFor(attrs || {}), more), preventDefault() {} }, ev));
       await settle();
     },
     // The screen's timer, run by hand as many times as asked.

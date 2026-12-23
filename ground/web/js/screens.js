@@ -45,6 +45,8 @@
   document.addEventListener('pointerdown', (e) => { pressed = e.target; }, true);
   document.addEventListener('pointerup', () => { pressed = null; setTimeout(flush, 0); }, true);
   document.addEventListener('pointercancel', () => { pressed = null; setTimeout(flush, 0); }, true);
+  // the open list of a select can take the pointerup: a choice made in it ends its press
+  document.addEventListener('change', (e) => { if (e.target === pressed) pressed = null; }, true);
   document.addEventListener('focusout', () => setTimeout(flush, 0), true);
 
   // ---------- pieces more than one screen draws ----------
