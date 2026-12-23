@@ -334,6 +334,25 @@ test('the 3D markers go when the last flight does', async () => {
   assert.deepEqual(did, [['build', 0], 'repaint']);
 });
 
+test('Station here takes the last fix, from an earlier run when this one has none', async () => {
+  const p = dashboard();
+  await p.settle();
+  const at = (t, lat, gps) => ({ t, lat, lon: -76.5, ok: { gps } });
+  const station = (before, samples) => {
+    let set = null;
+    const view = Object.assign(Object.create(p.sandbox.DG.FlightView.prototype), {
+      flights: [{ key: '9', name: 'CSID 9', before, samples, trail: p.sandbox.DG.flight.trail(samples, [], null) }],
+      setStation: (lat, lon, from) => { set = [lat, lon, from]; } });
+    view.onSide({ target: { closest: () => ({ dataset: { stationFrom: '9' } }) } });
+    return set && set.slice(0, 2);
+  };
+  const old = { samples: [at(100, 42.1, true)] };
+  const landed = { samples: [at(200, 42.2, true), at(201, 42.3, true), at(202, 42.9, false)] };
+  assert.deepEqual(station([old, landed], [at(300, 42.9, false)]), [42.3, -76.5]);
+  assert.deepEqual(station([old, landed], [at(300, 42.4, true)]), [42.4, -76.5], 'this run\'s own fix comes first');
+  assert.equal(station([], [at(300, 42.9, false)]), null);
+});
+
 test('opening a replay leaves the unit picked on Live picked', async () => {
   const p = dashboard();
   await p.settle();

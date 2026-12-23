@@ -487,7 +487,7 @@
         navigator.clipboard.writeText(b.dataset.copy).then(() => this.o.toast('Copied ' + b.dataset.copy), (err) => this.o.toast('Could not copy: ' + (err.message || err)));
       } else if (b.dataset.stationFrom) {
         const f = this.flights.find((x) => x.key === b.dataset.stationFrom);
-        const fix = f && f.trail.dots[f.trail.dots.length - 1];
+        const fix = f && f.before.concat(f).flatMap((r) => r.samples).filter(F.isFix).pop();
         if (fix) this.setStation(fix.lat, fix.lon, 'from ' + f.name + '\'s fix at ' + clock(fix.t));
       }
     }
