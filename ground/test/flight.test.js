@@ -47,6 +47,9 @@ test('a counter jump is a break with the count missed, and the trail does not cr
   assert.deepStrictEqual(tr.lines.map((l) => l.length), [4, 4], 'dashed up to the gap and after it, not across');
   assert.strictEqual(tr.marks[0].words, '2 missed');
   assert.deepStrictEqual(F.counterGaps(F.fromHistory(history([{ t: 0, counter: 65535 }, { t: 1, counter: 0 }]))), [], 'the counter wraps');
+  const missed = (...counters) => F.counterGaps(F.fromHistory(history(counters.map((counter, i) => ({ t: 100 * i, counter }))))).map((g) => g.missed);
+  assert.deepStrictEqual(missed(65530, 3), [8], 'packets lost across the wrap');
+  assert.deepStrictEqual(missed(502, 0, 1, 1, 4), [2], 'a restart inside joined runs is no gap');
 });
 
 test('only fixes with the GPS flag are drawn, and 0, 0 is counted rather than drawn', () => {

@@ -66,13 +66,15 @@
   }
 
   // Packets the counter says never arrived, as {i, missed}: a break before sample i. The counter
-  // is 16 bits and wraps.
+  // is 16 bits and wraps; any other step back is a restart, in runs joined on the page (fleet.rs
+  // is_reset_from has the same limits).
   function counterGaps(samples) {
     const out = [];
     for (let i = 1; i < samples.length; i++) {
       const a = samples[i - 1].counter;
       const b = samples[i].counter;
       if (a === null || b === null) continue;
+      if (b <= a && !(a > 64535 && b < 1000)) continue;
       const missed = (b - a - 1 + 65536) % 65536;
       if (missed > 0) out.push({ i, missed, words: missed + ' missed' });
     }
