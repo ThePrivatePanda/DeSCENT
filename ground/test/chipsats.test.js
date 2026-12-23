@@ -645,7 +645,7 @@ test('with no tree the same button patches the carried image, says so, and sends
   await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
   // No module in the request: the app picks the image by the module it has for the board.
   assert.deepStrictEqual(Object.assign({}, p.o.flashed),
-    Object.assign({ uid: UID9, backup: false, csid: '9', sf: 12, dbm: 14 }, BLOCK_RATES, { embedded: 'flight' }), 'what the browser remembers, with the two edits');
+    Object.assign({ uid: UID9, backup: false, csid: '9', downlink: 'lora', sf: 12, dbm: 14 }, BLOCK_RATES, { embedded: 'flight' }), 'what the browser remembers, with the two edits');
 });
 
 test('with no tree and no carried image for the module, the button is off and says why', async () => {
@@ -1518,7 +1518,7 @@ test('LR-FHSS takes a preset and slots in place of the spreading factor, and goe
   // back to LoRa: the factor the board had is still the draft's
   await pickset(p, 'downlink', 'lora');
   await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
-  assert.deepStrictEqual([p.o.flashed.sf, 'downlink' in p.o.flashed, 'preset' in p.o.flashed], [7, false, false]);
+  assert.deepStrictEqual([p.o.flashed.sf, p.o.flashed.downlink, 'preset' in p.o.flashed], [7, 'lora', false]);
 });
 
 test('a board on LR-FHSS shows its preset and slots, no factor to go back to, and no T-Beam is told to follow it', async () => {

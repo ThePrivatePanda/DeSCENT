@@ -540,7 +540,7 @@ async function buildAndFlash() {
     if (state.peek) await state.peek;
     try {
       const slots = B.draftSlots(d);
-      const downlink = B.isFhss(d) ? { downlink: 'lrfhss', preset: d.preset, slotboards: slots.boards, slotms: slots.ms } : { sf: d.sf };
+      const downlink = B.isFhss(d) ? { downlink: 'lrfhss', preset: d.preset, slotboards: slots.boards, slotms: slots.ms } : { downlink: 'lora', sf: d.sf };
       const settings = Object.assign({ csid: d.csid, dbm: d.dbm }, downlink, ratesAsked(d));
       const options = how.way === 'build' ? { log: Number(d.log), mhz: mhzWords(d.mhz) } : { log: BUILT_LOG, mhz: BUILT_MHZ };
       await hub.chipFlash(Object.assign({ uid: r.uid, backup: state.backup }, settings,

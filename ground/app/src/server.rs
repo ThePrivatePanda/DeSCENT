@@ -683,9 +683,10 @@ fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request
             interval_ms: list(&format!("socms{}", p), &format!("{} battery intervals", name))?,
         });
     }
-    // Layout 4 got the parked values and the times without a new number, so a page from before
-    // them says 4 and leaves them out. Written as zeros they would quietly be the firmware's defaults.
-    if ["parkms", "parkgps"].iter().chain(TIME_KEYS.iter()).any(|key| asked(q, key).is_none()) {
+    // Layout 4 got the parked values, the times and the downlink without a new number, so a page from
+    // before them says 4 and leaves them out. Written as zeros they would quietly be the firmware's
+    // defaults, and an LR-FHSS board would quietly get LoRa.
+    if ["parkms", "parkgps", "downlink"].iter().chain(TIME_KEYS.iter()).any(|key| asked(q, key).is_none()) {
         return Err(stale);
     }
     let (park_ms, park_wakes) = (number("parkms", "parked wake interval")?, number("parkgps", "parked wakes per GPS search")?);
@@ -2039,7 +2040,7 @@ mod tests {
     #[test]
     fn the_settings_for_a_carried_image_come_all_or_not_at_all() {
         assert_eq!(settings_asked(&pairs(&[("uid", "x"), ("embedded", "flight")])).unwrap(), None);
-        let mut all: Vec<(&str, &str)> = vec![("layout", "4"), ("csid", "9"), ("sf", "12"), ("dbm", "15")];
+        let mut all: Vec<(&str, &str)> = vec![("layout", "4"), ("csid", "9"), ("sf", "12"), ("dbm", "15"), ("downlink", "lora")];
         let per = [("fixed0", "60000"), ("follow0", "0"), ("soc0", "75,50,35,20"), ("socms0", "10000,30000,60000,120000,180000"),
             ("fixed1", "0"), ("follow1", "1"), ("soc1", "90, 60,30,5"), ("socms1", "1,2,3,4,5"),
             ("fixed2", "10000"), ("follow2", "0"), ("soc2", "75,50,35,20"), ("socms2", "10000,10000,10000,10000,10000"),
@@ -2058,13 +2059,15 @@ mod tests {
         // that carries them anyway writes none of them.
         assert_eq!(got.fhss, None);
         let ours = [("downlink", "lrfhss"), ("preset", "2"), ("slotboards", "40"), ("slotms", "12000")];
-        let mut fhss: Vec<(&str, &str)> = all.iter().filter(|(k, _)| *k != "sf").copied().collect();
+        let mut fhss: Vec<(&str, &str)> = all.iter().filter(|(k, _)| !["sf", "downlink"].contains(k)).copied().collect();
         fhss.extend_from_slice(&ours);
         assert_eq!(settings_asked(&pairs(&fhss)).unwrap().unwrap().fhss, Some([2, 40, 12_000]));
         assert!(settings_asked(&pairs(&fhss[..fhss.len() - 1])).unwrap_err().contains("no period given"));
-        let lora: Vec<(&str, &str)> = all.iter().chain(&[("downlink", "lora")]).chain(&ours[1..]).copied().collect();
+        let lora: Vec<(&str, &str)> = all.iter().chain(&ours[1..]).copied().collect();
         assert_eq!(settings_asked(&pairs(&lora)).unwrap().unwrap().fhss, None);
-        let e = settings_asked(&pairs(&all.iter().chain(&[("downlink", "fsk")]).copied().collect::<Vec<_>>())).unwrap_err();
+        let mut bad = all.clone();
+        bad[4] = ("downlink", "fsk");
+        let e = settings_asked(&pairs(&bad)).unwrap_err();
         assert!(e.contains("lora or lrfhss"), "{}", e);
 
         // LR-FHSS keeps its hops in the band, LoRa keeps the whole of it
@@ -2087,6 +2090,11 @@ mod tests {
             let e = settings_asked(&pairs(&all[..all.len() - cut])).unwrap_err();
             assert!(e.contains("older than the app") && e.contains("reload"), "{}", e);
         }
+        // nor one from before the downlink, whose board may be on LR-FHSS
+        let mut before = all.clone();
+        before.remove(4);
+        let e = settings_asked(&pairs(&before)).unwrap_err();
+        assert!(e.contains("older than the app") && e.contains("reload"), "{}", e);
         let mut bad = all.clone();
         let last = bad.len() - 1;
         bad[last - 4] = ("parkgps", "1.5");
@@ -2104,22 +2112,22 @@ mod tests {
         old[0] = ("layout", "3");
         assert!(settings_asked(&pairs(&old)).unwrap_err().contains("reload"));
         // Half a form is a missing field, named.
-        let e = settings_asked(&pairs(&all[..8])).unwrap_err();
+        let e = settings_asked(&pairs(&all[..9])).unwrap_err();
         assert!(e.contains("no air transmit gap"), "{}", e);
         let mut bad = all.clone();
         bad[1] = ("csid", "");
         let e = settings_asked(&pairs(&bad)).unwrap_err();
         assert!(e.contains("board id") && e.contains("whole number"), "{}", e);
         let mut bad = all.clone();
-        bad[9] = ("follow1", "yes");
+        bad[10] = ("follow1", "yes");
         assert!(settings_asked(&pairs(&bad)).unwrap_err().contains("air transmit battery flag is 0 or 1"));
         // the page's own words, not the slots' old ones
         let mut bad = all.clone();
-        bad[5] = ("follow0", "2");
+        bad[6] = ("follow0", "2");
         let e = settings_asked(&pairs(&bad)).unwrap_err();
         assert!(e.contains("ground transmit battery flag") && !e.contains("waiting"), "{}", e);
         let mut bad = all.clone();
-        bad[10] = ("soc1", "90,6x,30,5");
+        bad[11] = ("soc1", "90,6x,30,5");
         assert!(settings_asked(&pairs(&bad)).unwrap_err().contains("whole numbers"));
     }
 
