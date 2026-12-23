@@ -38,7 +38,8 @@
       const s = {
         t: h.t[i], counter: c === undefined ? null : c, lat: v('lat'), lon: v('lon'), gpsAlt: v('gpsAlt'), baroAlt: v('envAlt'),
         q: v('qr') === null ? null : [v('qr'), v('qi'), v('qj'), v('qk')], gyro: axes('gx', 'gy', 'gz'), accel: axes('ax', 'ay', 'az'),
-        held: false,
+        // a ground packet's position has no altitude: the fix the parked board holds, as old as that is
+        held: v('lat') !== null && v('gpsAlt') === null,
       };
       s.ok = { gps: s.lat !== null && s.lon !== null, env: s.baroAlt !== null, quat: s.q !== null, gyro: s.gyro !== null, accel: s.accel !== null };
       out.push(s);
@@ -92,6 +93,7 @@
   // A fix to draw: the GPS flag set. Exactly 0, 0 with the flag set is left out and counted by the
   // caller, as find_landing.py does, so one zeroed fix does not stretch the map across an ocean.
   const isFix = (s) => s.ok.gps && s.lat !== null && s.lon !== null && !(s.lat === 0 && s.lon === 0);
+  const isFresh = (s) => isFix(s) && !s.held;
   const zeroFixes = (samples) => samples.filter((s) => s.ok.gps && s.lat === 0 && s.lon === 0).length;
 
   // Height above the boot's first reading of that source with its flag set, never above the
@@ -161,7 +163,7 @@
   // Where to walk to: the median of the fixes in [from, to] and how far they spread, the middle
   // one (half within) and the farthest, find_landing.py's numbers.
   function spot(samples, from, to) {
-    const fixes = samples.filter((s) => isFix(s) && s.t >= from && s.t <= to);
+    const fixes = samples.filter((s) => isFresh(s) && s.t >= from && s.t <= to);
     if (!fixes.length) return null;
     const lat = median(fixes.map((s) => s.lat));
     const lon = median(fixes.map((s) => s.lon));
@@ -176,11 +178,12 @@
       const s = spot(samples, td.t, td.t + FIX_WINDOW_S);
       if (s) return Object.assign(s, { rule: 'median of the ' + s.n + ' fixes in the first ' + FIX_WINDOW_S + ' s after touchdown' });
     }
-    const fixes = samples.filter(isFix);
+    const fixes = samples.filter(isFresh);
     if (!fixes.length) return null;
     const last = fixes[fixes.length - 1].t;
     const s = spot(samples, last - FIX_WINDOW_S, last);
-    return Object.assign(s, { rule: 'median of the ' + s.n + ' fixes in the ' + FIX_WINDOW_S + ' s up to the last fix' + (td ? ', none after touchdown' : ', no touchdown found') });
+    const why = !td ? 'no touchdown found' : last < td.t ? 'none after touchdown' : 'none in the first ' + FIX_WINDOW_S + ' s after touchdown';
+    return Object.assign(s, { rule: 'median of the ' + s.n + ' fixes in the ' + FIX_WINDOW_S + ' s up to the last fix, ' + why });
   }
 
   // The packet quaternion is Q15 (raw / 32767), so its length is only near 1: it is normalised
@@ -324,7 +327,7 @@
 
   return {
     STILL_ACCEL_MPS2, STILL_GYRO_DPS, STILL_FOR_S, FIX_WINDOW_S, VSPEED_WINDOW_S,
-    fromHistory, fromTrack, counterGaps, trackGaps, isFix, zeroFixes, heights, touchdown, release,
+    fromHistory, fromTrack, counterGaps, trackGaps, isFix, isFresh, zeroFixes, heights, touchdown, release,
     metres, bearing, compass, spot, findSpot, orientation, at, vspeed, hspeed, readingsAt, trail, flightsOf,
   };
 });

@@ -88,6 +88,7 @@ function run(t0, n, o) {
   const h = Object.fromEntries(keys.map((k) => [k, []]));
   for (let i = 0; i < n; i++) {
     const p = Object.assign({ t: t0 + i, counter: i, ax: 0, ay: 0, az: 0.05, gx: 0.5, gy: 0, gz: 0 }, o(i));
+    if (p.lat !== undefined && p.gpsAlt === undefined) p.gpsAlt = 250;   // one flag covers all three
     for (const k of keys) h[k].push(p[k] === undefined ? null : p[k]);
   }
   return { samples: F.fromHistory(h), firstT: t0 };
@@ -107,7 +108,7 @@ test('a board that restarted with no fix is found by the landing before the rest
   const moved = run(1500, 90, () => ({ lat: LAT + 0.001, lon: LON }));
   const m = M.landing({ samples: moved.samples, firstT: moved.firstT, before: [landed] });
   assert.strictEqual(m.spot.lat, LAT + 0.001);
-  assert.match(m.spot.rule, /up to the last fix, none after touchdown/);
+  assert.match(m.spot.rule, /up to the last fix, none in the first 60 s after touchdown/);
   assert.strictEqual(m.restart, null, 'the fixes are from the run transmitting now');
   assert.strictEqual(M.landing({ samples: landed.samples, firstT: 1000 }).restart, null);
 });
@@ -120,6 +121,20 @@ test('a Find card shows a held fix as old, beside the place to walk to', () => {
   assert.match(html, /href="geo:42\.457705,-76\.384733"/, 'the place to walk to is still the fresh fixes');
   assert.match(M.findCardHtml(Object.assign({}, CARD, { fixT: null, held: { lat: LAT, lon: LON } })), /not heard in this run/);
   assert.doesNotMatch(M.findCardHtml(Object.assign({}, CARD, { fixT: 1794159130, held: null })), /Held fix/);
+});
+
+test('the position in a parked board\'s ground packets is a held fix, not where it lies now', () => {
+  // no altitude: only a ground packet's point has a position without one
+  const ground = run(5000, 3, () => ({ counter: null, lat: LAT + 0.001, lon: LON, gpsAlt: null }));
+  assert.strictEqual(ground.samples[0].held, true);
+  const alone = M.landing({ samples: ground.samples, firstT: ground.firstT, before: [] });
+  assert.strictEqual(alone.spot, null);
+  const html = M.findCardHtml(Object.assign({}, CARD, { spot: null, held: { lat: LAT + 0.001, lon: LON, age: '10 h' } }));
+  assert.match(html, /data-copy="42\.458705, -76\.384733"/, 'the held fix is what there is to walk to');
+  assert.doesNotMatch(html, /Station here/);
+  const landed = run(1000, 120, (i) => Object.assign({ lat: LAT, lon: LON }, i < 30 ? { ax: 1, gx: 20 } : {}));
+  const l = M.landing({ samples: landed.samples.concat(ground.samples), firstT: 1000, before: [] });
+  assert.strictEqual(l.spot.lat, LAT);
 });
 
 test('a position from before a restart is kept when the touchdown is in the later run', () => {

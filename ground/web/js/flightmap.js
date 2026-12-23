@@ -99,9 +99,10 @@
     row('Last packet', '<b>' + clock(c.lastT) + '</b> <span class="note">' + ago(c.now - c.lastT) + ' ago</span>');
     row('Cell', c.battery === null ? '<span class="note">' + (c.parked ? 'no reading from the gauge' : 'flag clear') + '</span>' : '<b>' + fixed(c.battery, 1) + '</b> %');
     row('Last heard by', c.rx.length ? c.rx.map((r) => esc(r.name) + ' <b>' + fixed(r.rssi, 0) + '</b> dBm, ' + fixed(r.snr, 1) + ' dB').join('<br>') : '—');
-    const acts = c.spot ? '<div class="fv-acts"><button data-copy="' + esc(coords(c.spot.lat, c.spot.lon)) + '">Copy coordinates</button>' +
-      '<a class="button ghost" href="geo:' + c.spot.lat.toFixed(6) + ',' + c.spot.lon.toFixed(6) + '">Open in a maps app</a>' +
-      '<button class="ghost" data-station-from="' + esc(c.key) + '" title="Use this board\'s last fix as the station">Station here</button></div>' : '';
+    const at = c.spot || c.held;
+    const acts = at ? '<div class="fv-acts"><button data-copy="' + esc(coords(at.lat, at.lon)) + '">Copy coordinates</button>' +
+      '<a class="button ghost" href="geo:' + at.lat.toFixed(6) + ',' + at.lon.toFixed(6) + '">Open in a maps app</a>' +
+      (c.spot ? '<button class="ghost" data-station-from="' + esc(c.key) + '" title="Use this board\'s last fix as the station">Station here</button>' : '') + '</div>' : '';
     return '<div class="fv-card">' + head + '<dl class="fv-kv">' + rows.join('') + '</dl>' + acts + '</div>';
   }
 
@@ -136,11 +137,11 @@
       if (td) tdRun = k;
     }
     let fixRun = -1;
-    for (let k = runs.length - 1; k >= 0 && fixRun < 0; k--) if (runs[k].samples.some(F.isFix)) fixRun = k;
+    for (let k = runs.length - 1; k >= 0 && fixRun < 0; k--) if (runs[k].samples.some(F.isFresh)) fixRun = k;
     const spot = fixRun >= 0 ? F.findSpot(runs[fixRun].samples, td) : null;
     const from = fixRun >= 0 ? fixRun : tdRun;
     const now = runs.length - 1;
-    const restart = from !== null && from < now ? { t: runs[now].firstT, fixes: f.samples.filter(F.isFix).length } : null;
+    const restart = from !== null && from < now ? { t: runs[now].firstT, fixes: f.samples.filter(F.isFresh).length } : null;
     return { td, spot, restart };
   }
 
@@ -487,7 +488,7 @@
         navigator.clipboard.writeText(b.dataset.copy).then(() => this.o.toast('Copied ' + b.dataset.copy), (err) => this.o.toast('Could not copy: ' + (err.message || err)));
       } else if (b.dataset.stationFrom) {
         const f = this.flights.find((x) => x.key === b.dataset.stationFrom);
-        const fix = f && f.before.concat(f).flatMap((r) => r.samples).filter(F.isFix).pop();
+        const fix = f && f.before.concat(f).flatMap((r) => r.samples).filter(F.isFresh).pop();
         if (fix) this.setStation(fix.lat, fix.lon, 'from ' + f.name + '\'s fix at ' + clock(fix.t));
       }
     }
