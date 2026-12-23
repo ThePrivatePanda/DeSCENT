@@ -335,7 +335,7 @@
       const r = row(at('data-open'));
       const kept = D.keptIn(hub.log);
       const sep = kept.includes('\\') ? '\\' : '/';
-      A.openServerLog(r.name, { raw: r.raw, dir: kept && r.folder ? kept + sep + r.folder : null });
+      A.openServerLog(r.name, { raw: r.raw, dir: kept && r.folder ? kept + sep + r.folder.replaceAll('/', sep) : null });
       return;
     }
     if (at('data-csv')) { A.shell.saveCsv(at('data-csv')); return; }

@@ -366,7 +366,8 @@
     const kept = DG.datamodel.keptIn(hub.log);
     const slash = from.log.lastIndexOf('/');
     if (!kept || slash <= 0) return kept;
-    return kept + (kept.includes('\\') ? '\\' : '/') + from.log.slice(0, slash);
+    const sep = kept.includes('\\') ? '\\' : '/';
+    return kept + sep + from.log.slice(0, slash).replaceAll('/', sep);
   }
 
   function renderReplayFile() {

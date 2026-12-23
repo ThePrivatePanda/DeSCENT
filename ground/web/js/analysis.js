@@ -15,7 +15,7 @@
 
   // As check.rs prints a length of time, so the page and the command line read the same
   function secs(ms) {
-    if (ms < 1000) return ms + ' ms';
+    if (ms < 1000) return Math.round(ms) + ' ms';
     if (ms < 120000) return (ms / 1000).toFixed(1) + ' s';
     if (ms < 7200000) return (ms / 60000).toFixed(1) + ' min';
     return (ms / 3600000).toFixed(1) + ' h';
@@ -906,7 +906,7 @@
       const it = state.items.find((i) => i.name === at('data-open'));
       const kept = D.keptIn(hub.log);
       const sep = kept.includes('\\') ? '\\' : '/';
-      A.openServerLog(it.log, it.kind === 'pull' ? { raw: it.name + '/dump.txt', dir: kept ? kept + sep + it.name : null } : {});
+      A.openServerLog(it.log, it.kind === 'pull' ? { raw: it.name + '/dump.txt', dir: kept ? kept + sep + it.name.replaceAll('/', sep) : null } : {});
       return;
     }
     const ticked = at('data-pickboot');
