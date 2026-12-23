@@ -2404,6 +2404,28 @@ static void testAirBands()
   air = airWas;
 }
 
+// Low on the ground in boot-air, waiting for the chip to take the ring before it parks, and flown just
+// then: the parking is off, and landed it has Low's fix search as any flight
+static void testTakeoffBeforePark()
+{
+  ChipSatSettings::Rate &air = transmitRate(ChipSatApp::Phase::Air);
+  const ChipSatSettings::Rate airWas = air;
+  std::unique_ptr<Board> board = boot(0xFFFFFFFF);
+  air.fixedMs = 3000;
+  world.fixFromMs = 1000;
+  world.voltsFrom = {{8000, 3.47f}};
+  runUntil(*board, 7900);
+  eraseDoneMs = 15000;   // the chip busy, so the ring waits
+  world.moveAtMs = 9000;
+  world.landAtMs = 210000;
+  runUntil(*board, world.landAtMs);
+  const uint32_t lowMs = lineMs("band band=low", 0);
+  check(lowMs >= 8000 && lineMs(": now phase=1", 0) > lowMs && world.standbys == 0, "low, flown before it had parked: the air");
+  runUntil(*board, world.landAtMs + 100000);
+  check(world.standbys == 1 && countOf(" asleep fixes=3 ") == 1, "and landed it looks for its fixes before it parks");
+  air = airWas;
+}
+
 // Landed in Low: one 2 min window for the fixes, none to be had, so parked 2 min after landing
 static void testLandedLow()
 {
@@ -2885,6 +2907,7 @@ int main()
   testGroundBandParks(3.45f, ChipSatLog::kBatteryLow);
   testGroundBandParks(3.30f, ChipSatLog::kBatteryCritical);
   testAirBands();
+  testTakeoffBeforePark();
   testLandedBandLifts(3.47f, "low");
   testLandedBandLifts(3.60f, "nominal");
   testLandedLow();

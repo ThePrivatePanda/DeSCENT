@@ -324,6 +324,7 @@ void FlightController::actOnBand()
 {
   if (phase_.phase() == Phase::Air) {
     listening_ = false;
+    parkNow_ = false;   // flown before the ring was on the chip: landed, it looks for its fixes
     if (band_ == Band::Critical && !gps_.inStandby()) {
       gps_.standby();
     }
