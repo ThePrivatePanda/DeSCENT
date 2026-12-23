@@ -21,6 +21,8 @@
     missing: false,     // the app has no /api/chips: it can pull, and nothing else here
     chips: [], probes: [], logs: [], health: null, radio: null,
     fsw: null,          // /api/fsw, for the write confirm. null on older apps
+    presets: [], presetsError: '',   // /api/presets, the two and why their file did not read
+    renaming: null,     // the name being typed for the preset picked
     read: null,         // what the last Read the board said, while its probe stays plugged in
     readAt: 0,          // when, by this computer's clock
     seenAt: 0,          // when that board was first read on this probe
@@ -77,6 +79,23 @@
   }
 
   // ---------- asking the app ----------
+  function tookPresets(j) {
+    state.presets = (j && j.presets) || [];
+    state.presetsError = (j && j.error) || '';
+  }
+
+  // The app keeps the two together, so both go back whichever one changed
+  async function savePreset(n, preset) {
+    try {
+      tookPresets(await hub.savePresets(state.presets.map((p, i) => B.presetLine(i === n ? preset : p)).join('\n')));
+      state.renaming = null;
+      toast('Saved ' + preset.name);
+    } catch (e) {
+      toast('Could not save ' + preset.name + ': ' + (e.message || e));
+    }
+    render();
+  }
+
   async function load() {
     const got = await Promise.all([
       hub.chips().catch((e) => e),
@@ -85,6 +104,7 @@
       hub.radio().catch(() => null),
       hub.health().catch(() => null),
       hub.fsw ? hub.fsw().catch(() => null) : null,
+      hub.presets ? hub.presets().catch(() => null) : null,
     ]);
     state.missing = got[0] instanceof Error && !!got[0].missing;
     state.chips = Array.isArray(got[0]) ? got[0] : [];
@@ -93,6 +113,7 @@
     state.radio = got[3] && got[3].layoutVersion ? got[3] : null;
     state.health = got[4];
     state.fsw = got[5] && got[5].ok ? got[5] : null;
+    tookPresets(got[6]);
     state.loaded = true;
     render();
     readNewProbe();
@@ -389,8 +410,8 @@
     if (f < 902 || f > 928) return 'The carrier frequency has to be 902.0 to 928.0 MHz, the US band.';
     if (Math.abs(f * 10 - Math.round(f * 10)) > 1e-6) return 'The carrier frequency goes in 0.1 MHz steps.';
     if (B.isFhss(d)) {
-      const [low, high] = B.PRESETS[d.preset].mhz;
-      if (f < low || f > high) return 'The carrier frequency has to be ' + low + ' to ' + high + ' MHz on this preset, to keep every hop in the US band.';
+      const [low, high] = B.fhssFacts(d).mhz;
+      if (f < low || f > high) return 'The carrier frequency has to be ' + low + ' to ' + high + ' MHz with these LR-FHSS values, to keep every hop in the US band.';
     }
     return '';
   }
@@ -441,11 +462,9 @@
       // an LR-FHSS board's block holds a factor nobody picked
       sf: was && was.sf != null && !B.isFhss(was) ? Number(was.sf) : '',
       downlink: B.isFhss(was) ? 'lrfhss' : 'lora',
-      preset: B.isFhss(was) ? (B.PRESETS[was.preset] ? Number(was.preset) : 1) : '',
-      slotn: B.isFhss(was) && was.slotBoards ? String(was.slotBoards) : '',
-      slott: B.isFhss(was) && was.slotMs ? seconds(was.slotMs) : '',
       dbm: was && was.dbm != null ? Number(was.dbm) : '',
     };
+    if (B.isFhss(was)) Object.assign(d, B.blockBoxes(state.presets, was));
     B.PHASES.forEach((ph, n) => {
       const tx = was && was.transmit ? was.transmit[n] : null;
       const log = was && was.log ? was.log[n] : null;
@@ -490,6 +509,9 @@
     const was = r.onProbe && !state.stale && state.read ? state.read.settings : null;
     if (!state.build || state.build.uid !== r.uid) {
       state.build = was ? draftFrom(r.uid, was) : Object.assign(draftFrom(r.uid, null), remembered(r.uid), { uid: r.uid });
+      state.renaming = null;
+      // kept from before a draft held the values, when a preset was a number from 1
+      if (B.isFhss(state.build) && !state.build.cr) pickPreset(state.build.preset === 2 ? 1 : 0);
       state.typed = false;
       if (was) remember(r.uid, state.build);
     }
@@ -501,6 +523,10 @@
     return state.build;
   }
 
+  function pickPreset(n) {
+    if (state.presets[n]) Object.assign(state.build, B.presetBoxes(state.presets, n));
+  }
+
   // Slots in the block's order: ground transmit, air transmit, ground log, air log. The switch
   // and the thresholds go to both of a phase's slots, and the ground rate to both ground slots; the
   // firmware treats them independently.
@@ -509,7 +535,7 @@
   // operator typed, and thresholds nobody typed are the firmware's own table. Nothing the
   // sheet shows is ever filled in from a default (draftStop refuses while a shown box is blank).
   function ratesAsked(d) {
-    const out = { layout: B.LAYOUT };
+    const out = { layout: B.isFhss(d) ? B.FHSS_LAYOUT : B.LAYOUT };
     for (let i = 0; i < 4; i++) {
       const r = B.draftRate(d, i % 2, i < 2 ? 'transmit' : 'log');
       out['fixed' + i] = String(r.fixedMs);
@@ -539,8 +565,9 @@ async function buildAndFlash() {
     state.buildError = '';
     if (state.peek) await state.peek;
     try {
-      const slots = B.draftSlots(d);
-      const downlink = B.isFhss(d) ? { downlink: 'lrfhss', preset: d.preset, slotboards: slots.boards, slotms: slots.ms } : { downlink: 'lora', sf: d.sf };
+      const v = B.isFhss(d) ? B.fhssValues(d, d.csid) : null;
+      const downlink = v ? { downlink: 'lrfhss', cr: v.cr, headers: v.headers, grid: v.grid, bw: v.bw, hop: v.hop, devoff: v.devoff, slotboards: v.slotn, slotms: v.slott }
+        : { downlink: 'lora', sf: d.sf };
       const settings = Object.assign({ csid: d.csid, dbm: d.dbm }, downlink, ratesAsked(d));
       const options = how.way === 'build' ? { log: Number(d.log), mhz: mhzWords(d.mhz) } : { log: BUILT_LOG, mhz: BUILT_MHZ };
       await hub.chipFlash(Object.assign({ uid: r.uid, backup: state.backup }, settings,
@@ -556,6 +583,11 @@ async function buildAndFlash() {
     render();
   }
 
+  // Why LR-FHSS cannot be picked, '' when it can
+  function noFhss(r) {
+    return B.fhssMissing(state.health, state.fsw, r.module) || (state.presets.length ? '' : 'The app gave no LR-FHSS presets.');
+  }
+
   // The flight write with the draft's settings: why it cannot go yet, and one line naming what
   // is not in the Phases tables. Asked from the Write step, or from the Sensor bench card.
   function flightWrite(r) {
@@ -565,7 +597,7 @@ async function buildAndFlash() {
       : how.stop ? how.stop
         : !r.onProbe ? 'Put the board on the ST-Link and press Read the board.'
           : busy() ? 'Something else is running on this board.'
-            : (B.isFhss(d) && B.fhssMissing(state.health, state.fsw, r.module)) || B.draftStop(d) || (how.way === 'build' ? mhzStop(d.mhz, d) : '');
+            : (B.isFhss(d) && noFhss(r)) || B.draftStop(d) || (how.way === 'build' ? mhzStop(d.mhz, d) : '');
     const buildOff = stop ? ' disabled' : '';
     const say = (v) => (String(v).trim() === '' ? '—' : String(v));
     const options = how.way === 'build' ? ', log level ' + say(d.log) + ', ' + say(d.mhz) + ' MHz' : ', log level ' + BUILT_LOG + ', ' + BUILT_MHZ + ' MHz';
@@ -588,7 +620,7 @@ async function buildAndFlash() {
       ' aria-label="' + hint + '" size="8">';
     const pick = (field, values, value, show) => '<select data-build="' + field + '" data-for="' + esc(r.uid) + '">' +
       (String(value).trim() === '' ? '<option value="" selected disabled hidden>—</option>' : '') +
-      values.map((v) => '<option value="' + v + '"' + (Number(v) === Number(value) ? ' selected' : '') + '>' +
+      values.map((v) => '<option value="' + v + '"' + (String(v) === String(value) ? ' selected' : '') + '>' +
         show(v) + '</option>').join('') + '</select>';
     const differs = B.buildDiffers(settings, r.module, d);
     const wrapChanged = (html, replaces) => replaces ? '<span class="changed">' + html + '</span>' : html;
@@ -614,7 +646,7 @@ async function buildAndFlash() {
         // The firmware takes 5 to 12. The T-Beam's SX1276 has no SF5, and its SF6 is the first
         // generation format, which the ChipSat's SX1262 cannot make: tested 2026-10-17, headerless
         // on both sides, every packet heard and every CRC failed. So neither is offered
-        downlinkFields(r, d, how, settings, differs, field, onBoard, box, wrapChanged, () =>
+        downlinkFields(r, d, how, settings, differs, { field, onBoard, box, pick, wrapChanged }, () =>
           field('Spreading factor', wrapChanged(pick('sf', [7, 8, 9, 10, 11, 12], d.sf, (v) => 'SF' + v), differs.sf),
             (AIR_MS[Number(d.sf)] ? AIR_MS[Number(d.sf)] + ' ' : '') + 'ms on air per packet', B.isFhss(settings) ? '' : onBoard(t.rows[1].onBoard, differs.sf))) +
         field('Transmit power', wrapChanged(pick('dbm', powers, d.dbm, (v) => v + ' dBm'), differs.dbm),
@@ -684,7 +716,8 @@ async function buildAndFlash() {
       ['Radio module', t.module, B.MODULE[r.module || 'le'], differs.module],
       ['Board id', t.rows[0].onBoard, String(d.csid), differs.csid],
       ['Spreading factor', t.rows[1].onBoard, 'SF' + d.sf, differs.sf],
-      ['Downlink', t.rows[1].onBoard, B.draftDownlink(d), differs.downlink || differs.preset || differs.slotn || differs.slott],
+      ['Downlink', t.rows[1].onBoard, B.draftDownlink(d), differs.downlink],
+      ...(B.isFhss(settings) && B.isFhss(d) ? B.fhssRows(settings, d).map((x) => ['LR-FHSS ' + x.label.toLowerCase().replace('id', 'ID'), x.was, x.now, x.changed]) : []),
       ['Transmit power', t.rows[2].onBoard, B.dbmWords(Number(d.dbm)), differs.dbm],
     ].concat(optionChanges(r, d, how)).filter((c) => c[3]).concat(...B.PHASES.map((ph, n) => B.phaseChanges(settings, d, n)), B.parkChanges(settings, d));
     const n = changes.length;
@@ -702,31 +735,60 @@ async function buildAndFlash() {
     return '<div class="cs-steps">' + idCard + phaseCard + writeCard + '</div>';
   }
 
-  // LoRa or LR-FHSS, then what the picked one takes: a spreading factor, or a preset and the slots
-  function downlinkFields(r, d, how, settings, differs, field, onBoard, box, wrapChanged, sfField) {
+  // LoRa or LR-FHSS, then what the picked one takes: a spreading factor, or a preset and its values
+  function downlinkFields(r, d, how, settings, differs, { field, onBoard, box, pick, wrapChanged }, sfField) {
     const fhss = B.isFhss(d);
-    const missing = B.fhssMissing(state.health, state.fsw, r.module);
+    const missing = noFhss(r);
     const sdrHears = how.way !== 'build' || mhzWords(d.mhz) === SDR_MHZ;
     const sdrDeaf = ' The built-in SDR listens on ' + SDR_MHZ + ' MHz, so it hears nothing from it.';
-    const seg = (key, label, choices, now) => '<span class="seg" role="group" aria-label="' + label + '">' + choices.map(([v, words, off]) =>
+    const seg = (key, label, choices, now) => '<span class="seg" role="group" aria-label="' + esc(label) + '">' + choices.map(([v, words, off]) =>
       '<button data-pickset="' + key + '" data-value="' + v + '" data-for="' + esc(r.uid) + '" aria-pressed="' + (String(now) === String(v)) + '"' +
         (String(now) === String(v) ? ' class="on"' : '') + (off ? ' disabled' : '') + '>' + esc(words) + '</button>').join('') + '</span>';
     const head = field('Downlink', wrapChanged(seg('downlink', 'Downlink', [['lora', 'LoRa'], ['lrfhss', 'LR-FHSS', !!missing]], fhss ? 'lrfhss' : 'lora'), differs.downlink),
       fhss ? 'T-Beams can\'t receive LR-FHSS.' + (missing ? ' ' + missing : '') : missing || (sdrHears ? 'T-Beams and the built-in SDR hear LoRa.' : 'T-Beams hear LoRa.' + sdrDeaf),
       differs.downlink ? onBoard(B.boardDownlink(settings), true) : '');
     if (!fhss) return head + sfField();
-    const p = B.PRESETS[d.preset];
-    const both = B.isFhss(settings) ? settings : null;
-    // his decoder takes only hop ID 256 unless told, and an odd board id sends on 299
-    const heard = Number(d.preset) === 2 ? (sdrHears ? 'Heard by the built-in SDR only.' : 'Only the built-in SDR can decode it.' + sdrDeaf) + ' Never tried over the air.'
-      : 'Heard by ' + (sdrHears ? 'the built-in SDR and ' : '') + 'the lab lead\'s decoder' + (Number(d.csid) % 2 ? ', told to allow hop ID 299 for an odd board id.' : '.') + (sdrHears ? '' : sdrDeaf);
-    return head +
-      field('Preset', wrapChanged(seg('preset', 'LR-FHSS preset', Object.entries(B.PRESETS).map(([v, x]) => [v, x.label]), d.preset), differs.preset),
-        p.sends + ' ' + (p.airMs / 1000).toFixed(2) + ' s on air per packet. ' + heard, both ? onBoard(B.presetWords(both.preset), differs.preset) : '') +
-      field('Boards per period', wrapChanged(box('slotn', d.slotn, String(B.SLOT_BOARDS)), differs.slotn),
-        'Slots in a period, 1 to 255. A board\'s slot is its id modulo this.', both ? onBoard(String(both.slotBoards || B.SLOT_BOARDS), differs.slotn) : '') +
-      field('Period, s', wrapChanged(box('slott', d.slott, String(B.SLOT_MS / 1000)), differs.slott),
-        'One packet a period at most. ' + B.leastPeriod(p) + ' s or longer, to fit it.', both ? onBoard(seconds(both.slotMs || B.SLOT_MS) + ' s', differs.slott) : '');
+    const facts = B.fhssFacts(d);
+    const v = B.fhssValues(d, d.csid);
+    const on = {};
+    if (B.isFhss(settings)) B.fhssRows(settings, d).forEach((x) => { on[x.key] = onBoard(x.was, x.changed); });
+    const value = (key, label, control, hint) => field(label, wrapChanged(control, differs[key]), hint, on[key] || '');
+    // his decoder takes only hop ID 256 unless told, and Preset A has odd board ids on 299
+    const leads = v.cr === '2/3' && v.headers === 3 && v.grid === '3.9' && v.bw === 6 && !v.devoff && (v.hop === 256 || v.hop === 299);
+    const heard = leads ? 'Heard by ' + (sdrHears ? 'the built-in SDR and ' : '') + 'the lab lead\'s decoder' + (v.hop === 299 ? ', told to allow hop ID 299.' : '.') + (sdrHears ? '' : sdrDeaf)
+      : (sdrHears ? 'Heard by the built-in SDR only.' : 'Only the built-in SDR can decode it.' + sdrDeaf) + ' Never tried over the air.';
+    const fixed = d.hop !== 'rotate';
+    return head + presetField(r, d, settings, field, onBoard, seg) +
+      value('cr', 'Coding rate', pick('cr', Object.keys(B.CODED_BITS), d.cr, (x) => x), 'The part of the bits sent that is data. A lower one survives more lost hops and takes longer.') +
+      value('headers', 'Headers', pick('headers', [1, 2, 3, 4], d.headers, String), 'Copies of the header, 0.23 s each. One has to be heard.') +
+      value('grid', 'Grid', pick('grid', ['3.9', '25.4'], d.grid, (x) => x + ' kHz'), 'The step between hop positions.') +
+      value('bw', 'Bandwidth', pick('bw', B.KHZ.map((_, n) => n), d.bw, (n) => B.KHZ[n] + ' kHz'), facts.positions + ' positions. The 25.4 kHz grid takes ' + B.KHZ[6] + ' kHz or more.') +
+      value('hop', 'Hop ID', seg('hop', 'Hop ID', [['fixed', 'Fixed'], ['rotate', 'New every packet']], d.hop) +
+          (fixed ? '<span class="hops"><span>Even board ids</span>' + box('hopeven', d.hopeven, '0 to ' + facts.hopMax) + '<span>Odd board ids</span>' + box('hopodd', d.hopodd, '0 to ' + facts.hopMax) + '</span>' : ''),
+        fixed ? '0 to ' + facts.hopMax + '. Boards on one ID hop together.' : '0 to ' + facts.hopMax + ', from the board id and the packet counter.') +
+      value('devoff', 'Device offset', seg('devoff', 'Device offset', [['1', 'On'], ['0', 'Off']], d.devoff), 'Moves all of a board\'s hops by its id, up to ' + facts.offsetKhz.toFixed(1) + ' kHz either way.') +
+      value('slotn', 'Boards per period', box('slotn', d.slotn, String(B.SLOT_BOARDS)), 'Slots in a period, 1 to 255. A board\'s slot is its id modulo this.') +
+      value('slott', 'Period, s', box('slott', d.slott, String(B.SLOT_MS / 1000)), 'One packet a period at most. ' + facts.leastMs / 1000 + ' s or longer, to fit it.') +
+      field('On air', '<span class="val">' + (facts.airMs / 1000).toFixed(2) + ' s per packet</span>', heard, '');
+  }
+
+  // The two presets, which only fill in the values under them
+  function presetField(r, d, settings, field, onBoard, seg) {
+    const p = state.presets[d.preset];
+    if (!p) return '';
+    const off = B.offPreset(d, p);
+    const stop = B.fhssStop(d);
+    const naming = state.renaming;
+    const nameStop = naming !== null ? B.presetNameStop(state.presets, d.preset, naming) : '';
+    const n = B.isFhss(settings) ? B.presetOn(state.presets, settings) : -1;
+    return field('Preset', '<div class="presets">' + seg('preset', 'LR-FHSS preset', state.presets.map((x, i) => [i, x.name]), d.preset) + '</div><div class="presets acts">' +
+      (naming !== null
+        ? '<input type="text" class="preset-name" data-keep="preset-name" data-presetname="1" aria-label="Preset name" value="' + esc(naming) + '">' +
+          '<button data-presetrename="1"' + (nameStop ? ' disabled' : '') + '>Save name</button><button data-presetcancel="1">Cancel</button>'
+        : '<button data-presetsave="1"' + (!off || stop ? ' disabled' : '') + '>Save to ' + esc(p.name) + '</button><button data-presetedit="1">Rename</button>') + '</div>',
+      nameStop || (off ? 'The values below differ from ' + esc(p.name) + '. ' + esc(stop) : 'Fills in the values below. The board gets the values, not the name.'),
+      (state.presetsError ? '<p class="outcome bad">' + esc(state.presetsError) + '. These are the two the app starts with.</p>' : '') +
+        (B.isFhss(settings) ? onBoard(n >= 0 ? state.presets[n].name : 'neither preset\'s values', false) : ''));
   }
 
   // The parked wake interval and the GPS search, and the four times, under the ground rate. A blank
@@ -768,7 +830,7 @@ async function buildAndFlash() {
     const box = '<input type="text" inputmode="decimal" data-keep="build:' + esc(r.uid) + ':mhz" data-for="' + esc(r.uid) + '" data-build="mhz" value="' + esc(String(mhz)) + '"' +
       ' placeholder="915.0" aria-label="Carrier frequency in MHz" size="8"' + off + '>';
     const heard = [...new Set(tbeams().map((t) => t.mhz).filter(Boolean))];
-    const band = B.isFhss(d) ? B.PRESETS[d.preset].mhz.join(' to ') + ', which keeps every hop in the US band,' : '902.0 to 928.0, the US band,';
+    const band = B.isFhss(d) ? B.fhssFacts(d).mhz.join(' to ') + ', which keeps every hop in the US band,' : '902.0 to 928.0, the US band,';
     const listen = B.isFhss(d) ? ''
       : heard.length ? ' The T-Beams listen on ' + heard.join(' and ') + ' MHz.' : ' No T-Beam has said its frequency.';
     const carried = build ? '' : ' Compiled in: with no flight software tree here the carried image is written, at level ' + BUILT_LOG + ' on ' + BUILT_MHZ + ' MHz.';
@@ -1493,11 +1555,19 @@ async function pull(anyConsole, baud) {
     }
     if (at('data-pickset') && state.build && at('data-for') === state.build.uid) {
       state.build[at('data-pickset')] = at('data-value');
-      if (B.isFhss(state.build) && !state.build.preset) state.build.preset = 1;
+      if (at('data-pickset') === 'preset') { pickPreset(Number(at('data-value'))); state.renaming = null; }
+      if (B.isFhss(state.build) && !state.build.cr) pickPreset(0);
       state.typed = true;
       state.buildError = '';
       render();
       return;
+    }
+    if (state.build && state.presets[state.build.preset]) {
+      const n = state.build.preset;
+      if (at('data-presetsave')) { savePreset(n, B.presetOf(state.build, state.presets[n].name)); return; }
+      if (at('data-presetrename')) { savePreset(n, Object.assign({}, state.presets[n], { name: state.renaming.trim() })); return; }
+      if (at('data-presetedit')) { state.renaming = state.presets[n].name; render(); return; }
+      if (at('data-presetcancel')) { state.renaming = null; render(); return; }
     }
     if (at('data-module') && r && r.uid) {
       const m = at('data-module');
@@ -1598,6 +1668,11 @@ async function pull(anyConsole, baud) {
       state.benchLines[e.target.getAttribute('data-for')] = e.target.value;
       return;
     }
+    if (e.target.getAttribute && e.target.getAttribute('data-presetname')) {
+      state.renaming = e.target.value;
+      render();
+      return;
+    }
     const built = e.target.getAttribute && e.target.getAttribute('data-build');
     if (built && e.target.tagName === 'INPUT' && state.build) {
       if (forAnother(e.target)) { render(); return; }
@@ -1613,7 +1688,8 @@ async function pull(anyConsole, baud) {
     const t = e.target;
     if (t.getAttribute('data-build') && state.build && forAnother(t)) { t.blur(); render(); return; }
     if (t.getAttribute('data-build') && t.tagName === 'SELECT' && state.build) {
-      state.build[t.getAttribute('data-build')] = t.value === '' ? '' : Number(t.value);
+      // a coding rate, 2/3, is no number
+      state.build[t.getAttribute('data-build')] = t.value === '' || Number.isNaN(Number(t.value)) ? t.value : Number(t.value);
       state.typed = true;
       state.buildError = '';
       t.blur();

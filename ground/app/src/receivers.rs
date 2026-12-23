@@ -34,12 +34,16 @@ pub struct Header {
     pub kind: Option<String>,
 }
 
-// What a version looks like, and short: digits and dots, starting with a digit, 16
-// characters at most. Anything else after fw= is a damaged line.
+// What a version looks like, and short: digits and dots, starting with a digit, and for a
+// pre-release a hyphen and letters, digits, dots and hyphens (2.0.0-alpha.1), 16 characters
+// at most. Anything else after fw= is a damaged line.
 pub fn a_version(text: &str) -> Option<String> {
+    let (release, pre) = text.split_once('-').unwrap_or((text, "0"));
     let fine = text.len() <= 16
-        && text.starts_with(|c: char| c.is_ascii_digit())
-        && text.chars().all(|c| c.is_ascii_digit() || c == '.');
+        && release.starts_with(|c: char| c.is_ascii_digit())
+        && release.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && !pre.is_empty()
+        && pre.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
     if fine { Some(text.to_string()) } else { None }
 }
 
@@ -239,6 +243,7 @@ mod tests {
         let h = header("#DG,RX,v1,id=A4C1F3,f=915.0,bw=125.0,sf=9,cr=7,sync=0x12,pre=8,name=Left one,fw=1.2.1").unwrap();
         assert_eq!(h, Header { id: "A4C1F3".into(), name: Some("Left one".into()), fw: Some("1.2.1".into()), sf: Some(9), sfchip: None, rx: None, kind: None });
         assert_eq!(header("#DG,RX,v1,id=A4C1F3,name=,fw=1.10.0\r").unwrap().fw.as_deref(), Some("1.10.0"));
+        assert_eq!(header("#DG,RX,v1,id=5D4E01,kind=sdr,fw=2.0.0-alpha.1").unwrap().fw.as_deref(), Some("2.0.0-alpha.1"));
         assert_eq!(header("#DG,RX,v1,id=A4C1F3,fw=2").unwrap().fw.as_deref(), Some("2"));
         assert_eq!(header("#DG,RX,v1,id=A4C1F3,fw=1234567.123456.1").unwrap().fw.as_deref(), Some("1234567.123456.1"));
 
@@ -246,7 +251,7 @@ mod tests {
         assert_eq!(header("#DG,RX,v1,id=A4C1F3,f=915.0,name=Left one").unwrap().fw, None);
 
         // A line cut short or run into the next one. The id still stands.
-        for garbage in ["fw=", "fw=1.2.1-beta", "fw=v1.2.1", "fw=1.2.1PKT", "fw=1 2", "fw=\u{fffd}", "fw=1234567.1234567.1", "fw=...", "fw=.1"] {
+        for garbage in ["fw=", "fw=1.2.1-", "fw=1.2.1-be ta", "fw=-alpha.1", "fw=2.0.0-alpha.12345", "fw=v1.2.1", "fw=1.2.1PKT", "fw=1 2", "fw=\u{fffd}", "fw=1234567.1234567.1", "fw=...", "fw=.1"] {
             let h = header(&format!("#DG,RX,v1,id=A4C1F3,name=x,{}", garbage)).unwrap();
             assert_eq!(h.fw, None, "{:?}", garbage);
             assert_eq!(h.id, "A4C1F3");

@@ -361,19 +361,27 @@ const DRAFT = { csid: '255', sf: 7, dbm: 14, p1l: '0.05' };
 });
 [0, 1, 2, 3, 4].forEach((k) => { DRAFT['p1lms' + k] = '0.05'; });
 
+// as /api/presets gives the two an app starts with
+const PRESETS = [
+  { name: 'Preset A', cr: '2/3', headers: 3, grid: '3.9', bw: 6, devoff: 0, slotBoards: 100, slotMs: 8000, hopEven: 256, hopOdd: 299 },
+  { name: 'Preset B', cr: '1/3', headers: 3, grid: '25.4', bw: 8, devoff: 1, slotBoards: 100, slotMs: 8000, hopEven: null, hopOdd: null },
+];
+
 test('a row is marked as replaced only when the build would change what the board holds', () => {
   const s = BLOCK;
   const same = DRAFT;
   const none = { module: false, csid: false, sf: false, dbm: false, ground: false, air: false, park: false, parkn: false,
-    airmin: false, fixfirst: false, fixmore: false, parkfix: false, downlink: false, preset: false, slotn: false, slott: false };
+    airmin: false, fixfirst: false, fixmore: false, parkfix: false, downlink: false, cr: false, headers: false, grid: false, bw: false, hop: false, devoff: false, slotn: false, slott: false };
   assert.deepStrictEqual(B.buildDiffers(s, 'le', same), none);
   // LR-FHSS: a change of downlink is one change, and the factor behind it is none. Blank is the default
-  const fhss = Object.assign({}, same, { downlink: 'lrfhss', preset: 1, slotn: '', slott: '' });
+  const fhss = Object.assign({}, same, { downlink: 'lrfhss' }, B.presetBoxes(PRESETS, 0), { slotn: '', slott: '' });
   assert.deepStrictEqual(B.buildDiffers(s, 'le', fhss), Object.assign({}, none, { downlink: true }));
-  const onAir = Object.assign({}, s, { downlink: 'lrfhss', preset: 0, slotBoards: 0, slotMs: 8000 });
+  const onAir = Object.assign({}, s, { downlink: 'lrfhss', cr: '2/3', headers: 3, grid: '3.9', bw: 6, hop: 299, devoff: 0, slotBoards: 0, slotMs: 8000 });
   assert.deepStrictEqual(B.buildDiffers(onAir, 'le', fhss), none);
-  assert.deepStrictEqual(B.buildDiffers(onAir, 'le', Object.assign({}, fhss, { preset: 2, slotn: '40', slott: '12' })),
-    Object.assign({}, none, { preset: true, slotn: true, slott: true }));
+  assert.deepStrictEqual(B.buildDiffers(onAir, 'le', Object.assign({}, fhss, { hopeven: '7' })), none, 'board 255 gets the odd one');
+  assert.deepStrictEqual(B.buildDiffers(onAir, 'le', Object.assign({}, fhss, { csid: '4' })), Object.assign({}, none, { csid: true, hop: true }));
+  assert.deepStrictEqual(B.buildDiffers(onAir, 'le', Object.assign({}, fhss, B.presetBoxes(PRESETS, 1), { slotn: '40', slott: '12' })),
+    Object.assign({}, none, { cr: true, grid: true, bw: true, hop: true, devoff: true, slotn: true, slott: true }));
   // The four times the same way, each on its own.
   assert.deepStrictEqual(B.buildDiffers(s, 'le', Object.assign({}, same, { airmin: '', parkfix: '0' })), none);
   assert.deepStrictEqual(B.buildDiffers(s, 'le', Object.assign({}, same, { fixmore: '300' })), Object.assign({}, none, { fixmore: true }));
@@ -534,6 +542,9 @@ test('one version is newer than another by its numbers, not its letters', () => 
   assert.equal(B.isNewer('1.2.1', null), false);
   assert.equal(B.isNewer(null, '1.2.1'), false);
   assert.equal(B.isNewer('abc', '1.2.1'), false);
+  // a pre-release is older than its release and newer than the one before
+  const inOrder = ['1.9.0', '2.0.0-alpha.1', '2.0.0-alpha.2', '2.0.0-alpha.10', '2.0.0-beta.1', '2.0.0', '2.0.1-alpha.1'];
+  inOrder.forEach((a, i) => inOrder.forEach((b, k) => assert.equal(B.isNewer(a, b), i > k, a + ' and ' + b)));
 });
 
 test('what a receiver\'s firmware row says', () => {
@@ -654,15 +665,51 @@ test('a program turned off is off in the bar, not a port that failed', () => {
 });
 
 test('LR-FHSS is refused with no preset, a number of boards the byte cannot hold, or a period a packet does not fit in', () => {
-  const stop = (more) => B.draftStop(Object.assign({}, DRAFT, { csid: '9', sf: '', downlink: 'lrfhss', preset: 1 }, more));
-  assert.equal(stop({}), '', 'no spreading factor needed, and blank slots are the defaults');
+  const stop = (more, n) => B.draftStop(Object.assign({}, DRAFT, { csid: '9', sf: '', downlink: 'lrfhss' }, B.presetBoxes(PRESETS, n || 0), more));
+  assert.equal(stop({ slotn: '', slott: '' }), '', 'no spreading factor needed, and blank slots are the defaults');
   assert.equal(stop({ slotn: '255', slott: '2.281' }), '');
-  assert.match(stop({ preset: '' }), /Pick an LR-FHSS preset first/);
+  assert.match(stop({ cr: '' }), /Pick an LR-FHSS preset first/);
   for (const n of ['256', '-1', '1.5', '4x']) assert.match(stop({ slotn: n }), /boards per period have to be 1 to 255/, n);
   assert.match(stop({ slott: '2.28' }), /2\.281 to 65\.535 s, or 0 for the firmware's 8 s: a packet is 2\.181 s on air/);
-  assert.match(stop({ preset: 2, slott: '3.7' }), /a packet is 3\.657 s on air/);
+  assert.match(stop({ slott: '3.7' }, 1), /a packet is 3\.657 s on air/);
   assert.match(stop({ slott: '66' }), /The period/);
+  assert.match(stop({ grid: 25.4, bw: 5 }), /25\.4 kHz grid needs a bandwidth of 722\.7 kHz or more/);
+  assert.equal(stop({ hopodd: '511' }), '');
+  for (const id of ['512', '-1', '', '2.5']) assert.match(stop({ hopodd: id }), /fixed hop ID has to be 0 to 511 with 185 positions/, id);
+  assert.match(stop({ hop: 'fixed', hopeven: '384', hopodd: '1' }, 1), /0 to 383 with 60 positions/);
   assert.match(B.draftStop(Object.assign({}, DRAFT, { csid: '9', sf: '', downlink: 'lora' })), /the spreading factor/);
+});
+
+test('what comes out of the LR-FHSS values is what the app works out', () => {
+  const [a, b] = PRESETS.map(B.fhssFacts);
+  assert.deepStrictEqual([a.positions, a.airMs, a.leastMs, a.mhz, a.hopMax], [185, 2181, 2281, [902.4, 927.6], 511]);
+  assert.deepStrictEqual([b.positions, b.airMs, b.leastMs, b.mhz, b.hopMax], [60, 3657, 3757, [902.8, 927.2], 383]);
+  const air = (cr, headers) => B.fhssFacts({ cr, headers, grid: '3.9', bw: 6, devoff: 0 }).airMs;
+  assert.deepStrictEqual([air('5/6', 1), air('1/2', 2), air('1/3', 4)], [1419, 2441, 3891]);
+  assert.deepStrictEqual([6, 7, 8, 9].map((bw) => B.fhssFacts({ cr: '2/3', headers: 3, grid: 25.4, bw, devoff: 0 }).positions), [28, 30, 60, 62]);
+});
+
+test('a board on LR-FHSS is put on the preset whose values it has, with the hop ID its id gets', () => {
+  const on = (csid, hop, more) => Object.assign({ csid, downlink: 'lrfhss', cr: '2/3', headers: 3, grid: '3.9', bw: 6, hop, devoff: 0, slotBoards: 0, slotMs: 0 }, more);
+  assert.deepStrictEqual([on(2, 256), on(9, 299), on(9, 256), on(2, 256, { slotMs: 9000 })].map((s) => B.presetOn(PRESETS, s)), [0, 0, -1, -1]);
+  assert.equal(B.presetOn(PRESETS, on(9, 'rotate', { cr: '1/3', grid: '25.4', bw: 8, devoff: 1 })), 1);
+  const boxes = B.blockBoxes(PRESETS, on(9, 7));
+  assert.deepStrictEqual([boxes.hop, boxes.hopeven, boxes.hopodd], ['fixed', '256', '7']);
+  assert.equal(B.fhssValues(boxes, '9').hop, 7);
+  assert.equal(B.fhssValues(boxes, '4').hop, 256);
+});
+
+test('a preset goes to the app as a line of its file, and its name is 1 to 40 characters and not the other one\'s', () => {
+  const d = Object.assign({ csid: '9' }, B.presetBoxes(PRESETS, 0));
+  assert.equal(B.offPreset(d, PRESETS[0]), false);
+  assert.equal(B.offPreset(Object.assign({}, d, { slotn: '', bw: 6 }), PRESETS[0]), false);
+  assert.equal(B.offPreset(Object.assign({}, d, { hopeven: '7' }), PRESETS[0]), true, 'the other half counts too');
+  assert.equal(B.presetLine(B.presetOf(Object.assign({}, d, { headers: 2, hopeven: '7' }), 'Two headers')), 'preset 2/3 2 3.9 6 7/299 0 100 8000 Two headers');
+  assert.equal(B.presetLine(PRESETS[1]), 'preset 1/3 3 25.4 8 rotate 1 100 8000 Preset B');
+  assert.equal(B.presetNameStop(PRESETS, 0, 'Preset A'), '');
+  assert.equal(B.presetNameStop(PRESETS, 0, 'x'.repeat(40)), '');
+  for (const name of ['', '  ', 'x'.repeat(41)]) assert.match(B.presetNameStop(PRESETS, 0, name), /1 to 40 characters/);
+  assert.match(B.presetNameStop(PRESETS, 0, ' Preset B '), /other preset is called that/);
 });
 
 test('LR-FHSS is offered only with an image for the module, or a tree that knows it, and why not is said', () => {

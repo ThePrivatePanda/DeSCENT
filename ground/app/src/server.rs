@@ -628,11 +628,12 @@ const MAX_UPLOAD: u64 = 512 * 1024;
 // as 0 or 1, soc0..3 as four thresholds and socms0..3 as five intervals, comma separated.
 // parkms is the parked wake interval and parkgps the parked wakes per GPS search, and airmins,
 // fixfirsts, fixmores and parkfixs the four times in seconds, 0 for what the firmware was built
-// with. downlink is lora, or lrfhss with preset, slotboards and slotms in place of sf. layout says
+// with. downlink is lora, or lrfhss with the values of fhss::KEYS in place of sf. layout says
 // which block the page means.
 fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request>, String> {
     const TIME_KEYS: [&str; crate::settings::TIMES] = ["airmins", "fixfirsts", "fixmores", "parkfixs"];
-    let mut keys: Vec<String> = ["layout", "csid", "sf", "dbm", "parkms", "parkgps", "downlink", "preset", "slotboards", "slotms"].iter().chain(TIME_KEYS.iter()).map(|k| k.to_string()).collect();
+    let mut keys: Vec<String> = ["layout", "csid", "sf", "dbm", "parkms", "parkgps", "downlink"].iter().chain(TIME_KEYS.iter()).map(|k| k.to_string()).collect();
+    keys.extend(crate::fhss::KEYS.map(|(key, _)| key.to_string()));
     for key in ["fixed", "follow", "soc", "socms"] {
         keys.extend((0..crate::settings::SLOTS).map(|p| format!("{}{}", key, p)));
     }
@@ -644,7 +645,8 @@ fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request
     let stale = String::from(
         "the page in this tab is older than the app and asks for a different settings block: reload the page (Ctrl+Shift+R) and try again",
     );
-    if asked(q, "layout").and_then(|v| v.trim().parse::<u8>().ok()) != Some(crate::settings::LAYOUT) {
+    let layout = if asked(q, "downlink") == Some("lrfhss") { crate::settings::FHSS_LAYOUT } else { crate::settings::LAYOUT };
+    if asked(q, "layout").and_then(|v| v.trim().parse::<u8>().ok()) != Some(layout) {
         return Err(stale);
     }
     let text = |key: &str, words: &str| asked(q, key).map(str::to_string).ok_or_else(|| format!("no {} given", words));
@@ -667,7 +669,13 @@ fn settings_asked(q: &[(String, String)]) -> Result<Option<crate::radio::Request
     };
     let fhss = match asked(q, "downlink") {
         None | Some("lora") => None,
-        Some("lrfhss") => Some([number("preset", "LR-FHSS preset")?, number("slotboards", "boards per period")?, number("slotms", "period")?]),
+        Some("lrfhss") => {
+            let mut values = [""; crate::fhss::KEYS.len()];
+            for (v, (key, words)) in values.iter_mut().zip(crate::fhss::KEYS) {
+                *v = asked(q, key).ok_or_else(|| format!("no {} given", words))?.trim();
+            }
+            Some(crate::fhss::Fhss::parse(values)?)
+        }
         Some(other) => return Err(format!("{:?} is not a downlink; it is lora or lrfhss", other)),
     };
     // An LR-FHSS image never sends on the block's factor, but still refuses a block without a real
@@ -833,21 +841,15 @@ fn receiver_setting(body: &str) -> Result<String, String> {
 
 // The log level and the carrier to build with. LR-FHSS hops either side of the carrier, so it has to
 // stay further in from the edges of the band than LoRa does.
-fn build_options(q: &[(String, String)], fhss: Option<[i64; 3]>) -> Result<crate::fswbuild::Options, String> {
+fn build_options(q: &[(String, String)], fhss: Option<crate::fhss::Fhss>) -> Result<crate::fswbuild::Options, String> {
     let options = crate::fswbuild::Options::asked(asked(q, "log"), asked(q, "mhz"))?;
-    if let Some([preset, _, _]) = fhss {
-        let preset = usize::try_from(preset).ok().and_then(|p| crate::settings::PRESETS.get(p.wrapping_sub(1)));
-        let (name, _, reach) = preset.ok_or_else(|| String::from("the LR-FHSS preset has to be 1 or 2"))?;
-        let range = crate::settings::carriers(*reach);
-        if !range.contains(&options.tenths) {
-            return Err(format!(
-                "carrier frequency {} MHz is outside {:.1} to {:.1} MHz, which keeps every hop of LR-FHSS on {} in the US band",
-                options.mhz(),
-                *range.start() as f64 / 10.0,
-                *range.end() as f64 / 10.0,
-                name
-            ));
-        }
+    if let Some(range) = fhss.map(|f| f.carriers()).filter(|r| !r.contains(&options.tenths)) {
+        return Err(format!(
+            "carrier frequency {} MHz is outside {:.1} to {:.1} MHz, which keeps every hop of these LR-FHSS values in the US band",
+            options.mhz(),
+            *range.start() as f64 / 10.0,
+            *range.end() as f64 / 10.0
+        ));
     }
     Ok(options)
 }
@@ -1124,6 +1126,18 @@ fn handle(mut request: Request, ctx: Arc<Ctx>) {
     if path == "/api/model-settings" {
         model_settings(request, &ctx);
         return;
+    }
+
+    // The two LR-FHSS presets. They come back to be saved as the lines of their file
+    if path == "/api/presets" {
+        if request.method().as_str() == "POST" {
+            let mut body = String::new();
+            let _ = std::io::Read::read_to_string(&mut request.as_reader(), &mut body);
+            if let Err(e) = crate::fhss::save(&ctx.dir, &body) {
+                return refused(request, &e);
+            }
+        }
+        return answer(request, crate::fhss::list_json(&ctx.dir));
     }
 
     if path == "/api/history" {
@@ -2054,14 +2068,25 @@ mod tests {
         assert_eq!(got.rates[3].interval_ms, vec![50; 5]);
         let e = settings_asked(&pairs(&all[..all.len() - 7])).unwrap_err();
         assert!(e.contains("no air log battery intervals"), "{}", e);
-        // LR-FHSS has no spreading factor to give, and its own three go together. A LoRa request
+        // LR-FHSS has no spreading factor to give, and its own values go together. A LoRa request
         // that carries them anyway writes none of them.
         assert_eq!(got.fhss, None);
-        let ours = [("downlink", "lrfhss"), ("preset", "2"), ("slotboards", "40"), ("slotms", "12000")];
-        let mut fhss: Vec<(&str, &str)> = all.iter().filter(|(k, _)| !["sf", "downlink"].contains(k)).copied().collect();
+        let ours = [("downlink", "lrfhss"), ("cr", "1/3"), ("headers", "2"), ("grid", "25.4"), ("bw", "8"), ("hop", "17"),
+            ("devoff", "1"), ("slotboards", "40"), ("slotms", "12000")];
+        let mut fhss: Vec<(&str, &str)> = vec![("layout", "6")];
+        fhss.extend(all.iter().filter(|(k, _)| !["layout", "sf", "downlink"].contains(k)));
         fhss.extend_from_slice(&ours);
-        assert_eq!(settings_asked(&pairs(&fhss)).unwrap().unwrap().fhss, Some([2, 40, 12_000]));
-        assert!(settings_asked(&pairs(&fhss[..fhss.len() - 1])).unwrap_err().contains("no period given"));
+        let set = crate::fhss::Fhss::parse(["1/3", "2", "25.4", "8", "17", "1", "40", "12000"]).unwrap();
+        assert_eq!(settings_asked(&pairs(&fhss)).unwrap().unwrap().fhss, Some(set));
+        for (key, words) in crate::fhss::KEYS {
+            let less: Vec<(&str, &str)> = fhss.iter().filter(|(k, _)| *k != key).copied().collect();
+            assert_eq!(settings_asked(&pairs(&less)).unwrap_err(), format!("no {} given", words));
+            let odd: Vec<(&str, &str)> = fhss.iter().map(|(k, v)| (*k, if *k == key { "x" } else { *v })).collect();
+            assert!(settings_asked(&pairs(&odd)).unwrap_err().starts_with(&format!("the {} has to be", words)));
+        }
+        // the page from before the values sent a preset's number, with layout 4
+        fhss[0].1 = "4";
+        assert!(settings_asked(&pairs(&fhss)).unwrap_err().contains("reload"));
         let lora: Vec<(&str, &str)> = all.iter().chain(&ours[1..]).copied().collect();
         assert_eq!(settings_asked(&pairs(&lora)).unwrap().unwrap().fhss, None);
         let mut bad = all.clone();
@@ -2070,19 +2095,20 @@ mod tests {
         assert!(e.contains("lora or lrfhss"), "{}", e);
 
         // LR-FHSS keeps its hops in the band, LoRa keeps the whole of it
-        for (preset, low, high, under, over) in [(1, "902.4", "927.6", "902.3", "927.7"), (2, "902.8", "927.2", "902.7", "927.3")] {
+        let a = crate::fhss::Fhss::parse(["2/3", "3", "3.9", "6", "256", "0", "0", "0"]).unwrap();
+        let b = crate::fhss::Fhss::parse(["1/3", "3", "25.4", "8", "rotate", "1", "0", "0"]).unwrap();
+        for (fhss, low, high, under, over) in [(a, "902.4", "927.6", "902.3", "927.7"), (b, "902.8", "927.2", "902.7", "927.3")] {
             for mhz in [low, high, "915.0"] {
-                assert_eq!(build_options(&pairs(&[("mhz", mhz)]), Some([preset, 0, 0])).unwrap().mhz(), mhz);
+                assert_eq!(build_options(&pairs(&[("mhz", mhz)]), Some(fhss)).unwrap().mhz(), mhz);
             }
             for mhz in [under, over, "902.0", "928.0"] {
-                let e = build_options(&pairs(&[("mhz", mhz)]), Some([preset, 0, 0])).unwrap_err();
+                let e = build_options(&pairs(&[("mhz", mhz)]), Some(fhss)).unwrap_err();
                 assert!(e.contains(&format!("{} MHz is outside {} to {} MHz", mhz, low, high)), "{}", e);
             }
         }
         for mhz in ["902.0", "928.0"] {
             assert_eq!(build_options(&pairs(&[("mhz", mhz)]), None).unwrap().mhz(), mhz);
         }
-        assert!(build_options(&pairs(&[]), Some([3, 0, 0])).unwrap_err().contains("1 or 2"));
         // A page from before the parked values or the times still says layout 4: it is told to
         // reload, not given the firmware's defaults behind its back.
         for cut in [1, 4, 5, 6] {
@@ -2128,6 +2154,23 @@ mod tests {
         let mut bad = all.clone();
         bad[11] = ("soc1", "90,6x,30,5");
         assert!(settings_asked(&pairs(&bad)).unwrap_err().contains("whole numbers"));
+    }
+
+    #[test]
+    fn an_lr_fhss_boards_settings_are_said_by_their_values() {
+        let Ok(radio) = crate::radio::carried() else { return };
+        let flat = |ms: i64| crate::radio::RateRequest { fixed_ms: ms, follow: false, percent: vec![75, 50, 35, 20], interval_ms: vec![ms; 5] };
+        let fhss = crate::fhss::Fhss::parse(["1/3", "3", "25.4", "8", "rotate", "1", "40", "12000"]).unwrap();
+        let wanted = crate::radio::Request {
+            csid: 9, sf: 7, dbm: 14, rates: vec![flat(60_000), flat(0), flat(1000), flat(50)], park_ms: 0, park_wakes: 0, times: [0; 4], fhss: Some(fhss),
+        };
+        let words = settings_words(&radio.check(&wanted, "hp").unwrap());
+        assert!(
+            words.starts_with("set for board 9, LR-FHSS 1/3, 3 headers, 25.4 kHz grid over 1523.4 kHz, a rotating hop ID, device offset on, 40 boards per 12 s at 14 dBm; "),
+            "{}",
+            words
+        );
+        assert!(words.contains("air transmit every slot,") && !words.contains("back to back"), "{}", words);
     }
 
     #[test]
@@ -2185,18 +2228,13 @@ mod tests {
             assert_eq!(s.times, Some([60, 0, 420, 90]));
             let e = set_for(image.bytes, image.module, &radio, &crate::radio::Request { times: [0, 0, 0, 1801], ..wanted.clone() }).unwrap_err();
             assert!(e.contains("parked GPS search of 1801 s"), "{}", e);
-            let fhss = crate::radio::Request { fhss: Some([2, 40, 12_000]), ..wanted.clone() };
-            let words = set_for(image.bytes, image.module, &radio, &fhss).unwrap().1;
-            assert!(words.starts_with(&format!("set for board 9, LR-FHSS, Preset B, 40 boards per 12 s at {} dBm; ", power)), "{}", words);
+            let slots = crate::fhss::Fhss::parse(["1/3", "3", "25.4", "8", "rotate", "1", "40", "12000"]).unwrap();
+            let e = set_for(image.bytes, image.module, &radio, &crate::radio::Request { fhss: Some(slots), ..wanted.clone() }).unwrap_err();
+            assert!(e.contains("layout 4 and LR-FHSS is layout 6"), "{}", e);
             let mut nonstop = wanted.clone();
             nonstop.rates[1].fixed_ms = 0;
             let words = set_for(image.bytes, image.module, &radio, &nonstop).unwrap().1;
             assert!(words.contains("air transmit back to back,"), "{}", words);
-            nonstop.fhss = Some([1, 0, 0]);
-            let words = set_for(image.bytes, image.module, &radio, &nonstop).unwrap().1;
-            assert!(words.contains("air transmit every slot,") && !words.contains("back to back"), "{}", words);
-            let e = set_for(image.bytes, image.module, &radio, &crate::radio::Request { fhss: Some([2, 0, 3000]), ..wanted.clone() }).unwrap_err();
-            assert!(e.contains("3657 ms on air"), "{}", e);
             let mut fast = wanted.clone();
             fast.rates[3].interval_ms[4] = 5;
             let e = set_for(image.bytes, image.module, &radio, &fast).unwrap_err();
@@ -2990,6 +3028,22 @@ mod tests {
         let stale = next(&mut ws).unwrap();
         assert_eq!(int_field(&stale, "seq"), Some(13));
         assert!(stale.contains("\"state\":\"STALE\""), "{}", stale);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_two_presets_are_read_and_saved_whole() {
+        let data = scratch("presets");
+        let port = serving(quiet_ctx(&data));
+        let (s, first) = call_text(port, "GET", "/api/presets", "");
+        assert!(s == 200 && first.contains("\"name\":\"Preset A\"") && first.contains("\"name\":\"Preset B\""), "{}", first);
+        let two = "preset 2/3 3 3.9 6 256/299 0 100 8000 Lead\npreset 1/3 3 25.4 8 rotate 1 40 12000 Preset B\n";
+        let (s, body) = call_text(port, "POST", "/api/presets", two);
+        assert!(s == 200 && body.contains("\"name\":\"Lead\"") && body.contains("\"slotMs\":12000"), "{}", body);
+        assert_eq!(call_text(port, "GET", "/api/presets", "").1, body);
+        let (s, e) = call_text(port, "POST", "/api/presets", two.lines().next().unwrap());
+        assert!(s == 400 && e.contains("two presets, and it has 1"), "{}", e);
+        assert_eq!(call_text(port, "GET", "/api/presets", "").1, body);
         let _ = std::fs::remove_dir_all(&data);
     }
 

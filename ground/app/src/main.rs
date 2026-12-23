@@ -9,6 +9,7 @@ mod command;
 mod csv;
 mod decode;
 mod dump;
+mod fhss;
 mod flash;
 mod fleet;
 mod flight;

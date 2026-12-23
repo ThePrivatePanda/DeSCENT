@@ -227,18 +227,30 @@
     return Object.assign(carried, { says: none, stop: none });
   }
 
-  // The LR-FHSS presets by their byte in the block: a 55-byte packet's time on air, rounded down as
-  // the app has it (settings.rs PRESETS), and the carriers in MHz that keep every hop in the US band
-  const PRESETS = {
-    1: { label: 'Preset A', airMs: 2181, mhz: [902.4, 927.6],
-      sends: 'Coding rate 2/3, 3 headers, 3.9 kHz grid with 185 positions over 723 kHz, hop ID 256 for an even board id and 299 for an odd one, no device offset.' },
-    2: { label: 'Preset B', airMs: 3657, mhz: [902.8, 927.2],
-      sends: 'Coding rate 1/3, 3 headers, 25.4 kHz grid with 60 positions over 1523 kHz, a new hop ID every packet, 0 to 383, from the board id and the packet counter, and a device offset from the board id, up to 12.7 kHz either way.' },
-  };
+  // The LR-FHSS values the app and the firmware take, and the same sums as the app's (fhss.rs): the
+  // bits a 55-byte packet's data becomes, and by bandwidth code the kHz and the carriers in it
+  const CODED_BITS = { '5/6': 555, '2/3': 693, '1/2': 924, '1/3': 1386 };
+  const CARRIERS = [80, 176, 280, 376, 688, 792, 1480, 1584, 3120, 3224];
+  const KHZ = [39.1, 85.9, 136.7, 183.6, 335.9, 386.7, 722.7, 773.4, 1523.4, 1574.2];
+  const STEP_HZ = 488.28125;
+  const PRESET_NAME_MAX = 40;
   // what the firmware wants in a period beside the packet
   const SLOT_MARGIN_MS = 100;
-  const leastPeriod = (p) => (p.airMs + SLOT_MARGIN_MS) / 1000;
-  // What 0 means for the other two, and in the preset: the image's compiled defaults
+
+  // What comes out of the values: positions to hop over, the highest fixed hop ID, the time on air
+  // (rounded down as the firmware has it), the least period, and the carriers in MHz that keep every
+  // hop in the US band. x is a draft, a preset or a board's block
+  function fhssFacts(x) {
+    const cell = String(x.grid) === '3.9' ? 8 : 52;
+    const positions = Math.floor(CARRIERS[x.bw] / cell);
+    const coded = CODED_BITS[x.cr];
+    const airMs = Math.floor((Number(x.headers) * 114 + coded + 2 * Math.ceil(coded / 48)) * 256 / 125);
+    const offset = Number(x.devoff) ? cell / 2 : 0;
+    const inBy = Math.ceil(((positions - 1) * cell / 2 + offset + 1.5) * STEP_HZ / 1e5);
+    return { positions, hopMax: positions <= 62 ? 383 : 511, airMs, leastMs: airMs + SLOT_MARGIN_MS, offsetKhz: cell / 2 * STEP_HZ / 1000,
+      mhz: [(9020 + inBy) / 10, (9280 - inBy) / 10] };
+  }
+  // What 0 means for the boards and the period: the firmware's own
   const SLOT_BOARDS = 100;
   const SLOT_MS = 8000;
   const isFhss = (x) => !!x && x.downlink === 'lrfhss';
@@ -261,27 +273,103 @@
   }
 
   function fhssStop(d) {
-    const p = PRESETS[d.preset];
-    if (!p) return 'Pick an LR-FHSS preset first.';
+    if (!CODED_BITS[d.cr]) return 'Pick an LR-FHSS preset first.';
+    const f = fhssFacts(d);
+    if (String(d.grid) !== '3.9' && Number(d.bw) < 6) return 'The 25.4 kHz grid needs a bandwidth of ' + KHZ[6] + ' kHz or more.';
+    if (d.hop !== 'rotate') {
+      for (const id of [typed(d.hopeven), typed(d.hopodd)]) {
+        if (!Number.isInteger(id) || id < 0 || id > f.hopMax) return 'A fixed hop ID has to be 0 to ' + f.hopMax + ' with ' + f.positions + ' positions, for even and for odd board ids.';
+      }
+    }
     const { boards, ms } = draftSlots(d);
     if (!Number.isInteger(boards) || boards < 0 || boards > 255) return 'The boards per period have to be 1 to 255, a whole number, or 0 for the firmware\'s ' + SLOT_BOARDS + '.';
-    if (Number.isNaN(ms) || (ms !== 0 && (ms < p.airMs + SLOT_MARGIN_MS || ms > 65535))) {
-      return 'The period has to be ' + leastPeriod(p) + ' to 65.535 s, or 0 for the firmware\'s ' + SLOT_MS / 1000 + ' s: a packet is ' + p.airMs / 1000 + ' s on air and needs 0.1 s to spare.';
+    if (Number.isNaN(ms) || (ms !== 0 && (ms < f.leastMs || ms > 65535))) {
+      return 'The period has to be ' + f.leastMs / 1000 + ' to 65.535 s, or 0 for the firmware\'s ' + SLOT_MS / 1000 + ' s: a packet is ' + f.airMs / 1000 + ' s on air and needs 0.1 s to spare.';
     }
     return '';
   }
 
-  const presetWords = (n) => (PRESETS[Number(n) || 1] || { label: 'preset ' + n }).label;
-  function slotWords(boards, ms) {
-    const say = (v, def) => (Number.isNaN(v) ? '—' : v || def);
-    return say(boards, SLOT_BOARDS) + ' boards per ' + (Number.isNaN(ms) ? '—' : intervalWords(ms || SLOT_MS));
+  // One board's values, from its block, from a preset or from a draft. The last two hold a hop ID for
+  // even board ids and one for odd, and a board gets its own
+  function fhssValues(x, csid) {
+    const slots = x.slotBoards === undefined ? draftSlots(x) : { boards: Number(x.slotBoards), ms: Number(x.slotMs) };
+    let hop = x.hop;
+    if (x.hopEven !== undefined) hop = x.hopEven === null ? 'rotate' : Number(csid) % 2 ? x.hopOdd : x.hopEven;
+    else if (hop === 'fixed') hop = typed(Number(csid) % 2 ? x.hopodd : x.hopeven);
+    return { cr: x.cr, headers: Number(x.headers), grid: String(x.grid), bw: Number(x.bw), hop, devoff: Number(x.devoff),
+      slotn: slots.boards || (slots.boards === 0 ? SLOT_BOARDS : NaN), slott: slots.ms || (slots.ms === 0 ? SLOT_MS : NaN) };
+  }
+
+  const orDash = (v) => (Number.isNaN(v) ? '—' : String(v));
+  const FHSS_ROWS = [
+    ['cr', 'Coding rate', (v) => v],
+    ['headers', 'Headers', orDash],
+    ['grid', 'Grid', (v) => v + ' kHz'],
+    ['bw', 'Bandwidth', (v) => KHZ[v] + ' kHz'],
+    ['hop', 'Hop ID', (v) => (v === 'rotate' ? 'new every packet' : orDash(v))],
+    ['devoff', 'Device offset', (v) => (v ? 'on' : 'off')],
+    ['slotn', 'Boards per period', orDash],
+    ['slott', 'Period', (v) => (Number.isNaN(v) ? '—' : intervalWords(v))],
+  ];
+  // The rows of what a write changes on a board already sending LR-FHSS: {key, label, was, now, changed}
+  function fhssRows(s, d) {
+    const was = fhssValues(s, s.csid);
+    const now = fhssValues(d, d.csid);
+    return FHSS_ROWS.map(([key, label, say]) => ({ key, label, was: say(was[key]), now: say(now[key]), changed: was[key] !== now[key] }));
+  }
+
+  function fhssWords(v) {
+    return 'LR-FHSS ' + v.cr + ', ' + v.headers + (v.headers === 1 ? ' header' : ' headers') + ', ' + v.grid + ' kHz grid over ' + KHZ[v.bw] + ' kHz, ' +
+      (v.hop === 'rotate' ? 'a new hop ID every packet' : 'hop ID ' + orDash(v.hop)) + ', device offset ' + (v.devoff ? 'on' : 'off') + ', ' +
+      orDash(v.slotn) + ' boards per ' + (Number.isNaN(v.slott) ? '—' : intervalWords(v.slott));
   }
   // What a board sends, off its block and as a draft has it
-  const boardDownlink = (s) => (isFhss(s) ? 'LR-FHSS, ' + presetWords(s.preset) + ', ' + slotWords(Number(s.slotBoards), Number(s.slotMs)) : 'SF' + s.sf);
+  const boardDownlink = (s) => (isFhss(s) ? fhssWords(fhssValues(s, s.csid)) : 'SF' + s.sf);
   function draftDownlink(d) {
-    if (!isFhss(d)) return 'SF' + (String(d.sf).trim() === '' ? '—' : d.sf);
-    const { boards, ms } = draftSlots(d);
-    return 'LR-FHSS, ' + presetWords(d.preset) + ', ' + slotWords(boards, ms);
+    return isFhss(d) ? fhssWords(fhssValues(d, d.csid)) : 'SF' + (String(d.sf).trim() === '' ? '—' : d.sf);
+  }
+
+  // The preset a board's block holds the values of, -1 for none
+  function presetOn(presets, s) {
+    const on = JSON.stringify(fhssValues(s, s.csid));
+    return presets.findIndex((p) => JSON.stringify(fhssValues(p, s.csid)) === on);
+  }
+
+  const secs = (ms) => String(Number((ms / 1000).toFixed(3)));
+  // The draft's boxes from preset n
+  function presetBoxes(presets, n) {
+    const p = presets[n];
+    const fixed = p.hopEven !== null;
+    return { preset: n, cr: p.cr, headers: p.headers, grid: p.grid, bw: p.bw, hop: fixed ? 'fixed' : 'rotate', hopeven: fixed ? String(p.hopEven) : '',
+      hopodd: fixed ? String(p.hopOdd) : '', devoff: p.devoff, slotn: String(p.slotBoards || SLOT_BOARDS), slott: secs(p.slotMs || SLOT_MS) };
+  }
+  // And from a board's block, which has one hop ID: the other half's is the preset's
+  function blockBoxes(presets, s) {
+    const n = presetOn(presets, s);
+    if (n >= 0) return presetBoxes(presets, n);
+    const fixed = s.hop !== 'rotate';
+    const p = presets[0] && presets[0].hopEven !== null ? presets[0] : { hopEven: s.hop, hopOdd: s.hop };
+    const odd = Number(s.csid) % 2;
+    return { preset: 0, cr: s.cr, headers: s.headers, grid: s.grid, bw: s.bw, hop: fixed ? 'fixed' : 'rotate',
+      hopeven: fixed ? String(odd ? p.hopEven : s.hop) : '', hopodd: fixed ? String(odd ? s.hop : p.hopOdd) : '',
+      devoff: s.devoff, slotn: s.slotBoards ? String(s.slotBoards) : '', slott: s.slotMs ? secs(s.slotMs) : '' };
+  }
+
+  // The draft's values as a preset, and a preset as its line in the app's file
+  function presetOf(d, name) {
+    const v = fhssValues(d, d.csid);
+    const fixed = d.hop !== 'rotate';
+    return { name, cr: v.cr, headers: v.headers, grid: v.grid, bw: v.bw, devoff: v.devoff, slotBoards: v.slotn, slotMs: v.slott,
+      hopEven: fixed ? typed(d.hopeven) : null, hopOdd: fixed ? typed(d.hopodd) : null };
+  }
+  const presetLine = (p) => ['preset', p.cr, p.headers, p.grid, p.bw, p.hopEven === null ? 'rotate' : p.hopEven + '/' + p.hopOdd, p.devoff,
+    p.slotBoards || SLOT_BOARDS, p.slotMs || SLOT_MS, p.name].join(' ');
+  const offPreset = (d, p) => presetLine(presetOf(d, p.name)) !== presetLine(p);
+  // Why a preset cannot have this name, '' when it can
+  function presetNameStop(presets, n, name) {
+    const clean = String(name).trim();
+    if (!clean || [...clean].length > PRESET_NAME_MAX) return 'A preset\'s name has to be 1 to ' + PRESET_NAME_MAX + ' characters.';
+    return presets.some((p, i) => i !== n && p.name === clean) ? 'The other preset is called that.' : '';
   }
 
   function intervalWords(ms) {
@@ -289,8 +377,10 @@
     return ms === 0 ? 'back to back' : String(Number((ms / 1000).toFixed(2))) + ' s';
   }
 
-  // The block's layout this page writes. The app refuses a page asking for any other.
+  // The block's layouts this page writes, for LoRa and for LR-FHSS. The app refuses a page asking for
+  // any other.
   const LAYOUT = 4;
+  const FHSS_LAYOUT = 6;
   const PHASES = [
     { key: 'ground', label: 'Ground' },
     { key: 'air', label: 'Air' },
@@ -614,8 +704,9 @@
   // to be replaced, so nothing differs.
   function buildDiffers(settings, remembered, draft) {
     const s = settings;
-    const none = { module: false, csid: false, downlink: false, sf: false, preset: false, slotn: false, slott: false, dbm: false, ground: false, air: false, park: false, parkn: false };
+    const none = { module: false, csid: false, downlink: false, sf: false, dbm: false, ground: false, air: false, park: false, parkn: false };
     TIMES.forEach((t) => { none[t.key] = false; });
+    FHSS_ROWS.forEach(([key]) => { none[key] = false; });
     if (!s || !draft) return none;
     const park = draftPark(draft);
     const out = {
@@ -627,11 +718,8 @@
       park: s.parkMs == null || Number(s.parkMs) !== park.ms,
       parkn: s.parkWakes == null || Number(s.parkWakes) !== park.wakes,
     };
-    const slots = draftSlots(draft);
-    const both = isFhss(draft) && isFhss(s);
-    out.preset = both && Number(draft.preset) !== (Number(s.preset) || 1);
-    out.slotn = both && (slots.boards || SLOT_BOARDS) !== (Number(s.slotBoards) || SLOT_BOARDS);
-    out.slott = both && (slots.ms || SLOT_MS) !== (Number(s.slotMs) || SLOT_MS);
+    if (isFhss(draft) && isFhss(s)) fhssRows(s, draft).forEach((row) => { out[row.key] = row.changed; });
+    else FHSS_ROWS.forEach(([key]) => { out[key] = false; });
     draftTimes(draft).forEach((want, i) => { out[TIMES[i].key] = s[TIMES[i].field] == null || Number(s[TIMES[i].field]) !== want; });
     PHASES.forEach((ph, n) => { out[ph.key] = phaseChanges(s, draft, n).length > 0; });
     return out;
@@ -667,16 +755,26 @@
     return { by: !id ? 'port' : own ? 'board' : 'computer', id };
   }
 
-  // Dot-separated numbers compared as numbers, so 1.10.0 is newer than 1.2.1.
+  // Dot-separated numbers compared as numbers, so 1.10.0 is newer than 1.2.1. A pre-release is older
+  // than its release (2.0.0-alpha.1, then 2.0.0), and two of one release go part by part, numbers
+  // as numbers and below words.
   function isNewer(a, b) {
-    const parts = (v) => (/^\d+(\.\d+)*$/.test(String(v || '')) ? String(v).split('.').map(Number) : null);
-    const x = parts(a); const y = parts(b);
+    const read = (v) => /^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?$/.exec(String(v || ''));
+    const x = read(a); const y = read(b);
     if (!x || !y) return false;
-    for (let i = 0; i < Math.max(x.length, y.length); i++) {
-      const d = (x[i] || 0) - (y[i] || 0);
+    const [n, m] = [x[1].split('.').map(Number), y[1].split('.').map(Number)];
+    for (let i = 0; i < Math.max(n.length, m.length); i++) {
+      const d = (n[i] || 0) - (m[i] || 0);
       if (d) return d > 0;
     }
-    return false;
+    if (!x[2] || !y[2]) return !x[2] && !!y[2];
+    const [p, q] = [x[2].split('.'), y[2].split('.')];
+    for (let i = 0; i < Math.min(p.length, q.length); i++) {
+      if (p[i] === q[i]) continue;
+      const [pn, qn] = [/^\d+$/.test(p[i]), /^\d+$/.test(q[i])];
+      return pn && qn ? Number(p[i]) > Number(q[i]) : pn !== qn ? qn : p[i] > q[i];
+    }
+    return p.length > q.length;
   }
 
   // Receivers report their version from this one on. One that has announced its id and
@@ -823,7 +921,7 @@
 
   return {
     MODULE, uidWords, sameBoard, chipName, firmwareWords, stillOnProbe, probesChanged, probeToRead, probeToAutoRead, swapSeen, readButton, readToast, dropChoice, chipList, stepList, powerOptions, sfOptions, dbmWords,
-    flashWay, PRESETS, SLOT_BOARDS, SLOT_MS, leastPeriod, isFhss, fhssMissing, draftSlots, presetWords, boardDownlink, draftDownlink, sendZero, settingsTable, buildDiffers, phaseChanges, phaseRows, draftRate, draftStop, draftPark, parkChanges, parkWakeWords, parkGpsWords, PARK_DEFAULT_MS, PARK_DEFAULT_WAKES, TIMES, draftTimes, timeWords, sameRate, INERT_PERCENT, bandLabel, rateWords, logWords, logZero, LAYOUT, PHASES, GROUND, BANDS, FIXED, listeningOn, receiverName, namedBy, isNewer, receiverFirmware, receiverWords, isOtherBoardRefusal, headerSf,
+    flashWay, KHZ, CODED_BITS, SLOT_BOARDS, SLOT_MS, PRESET_NAME_MAX, isFhss, fhssMissing, fhssFacts, fhssStop, fhssValues, fhssRows, draftSlots, boardDownlink, draftDownlink, presetOn, presetBoxes, blockBoxes, presetOf, presetLine, offPreset, presetNameStop, sendZero, settingsTable, buildDiffers, phaseChanges, phaseRows, draftRate, draftStop, draftPark, parkChanges, parkWakeWords, parkGpsWords, PARK_DEFAULT_MS, PARK_DEFAULT_WAKES, TIMES, draftTimes, timeWords, sameRate, INERT_PERCENT, bandLabel, rateWords, logWords, logZero, LAYOUT, FHSS_LAYOUT, PHASES, GROUND, BANDS, FIXED, listeningOn, receiverName, namedBy, isNewer, receiverFirmware, receiverWords, isOtherBoardRefusal, headerSf,
     isSdr, programState, headerSfs, hearsFhss, sfSpan, sfList, sfWord, gainWords, gainSaid, sfLines, ERR_WORDS, FATAL,
   };
 });

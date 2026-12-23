@@ -268,7 +268,7 @@
       if (o.embedded === 'bench' && o.module) q.set('module', o.module);
       if (o.embedded === 'built' || o.embedded === 'flight') {
         const keys = [['module', o.module], ['csid', o.csid], ['sf', o.sf], ['dbm', o.dbm], ['log', o.log], ['mhz', o.mhz],
-          ['downlink', o.downlink], ['preset', o.preset], ['slotboards', o.slotboards], ['slotms', o.slotms]];
+          ['downlink', o.downlink], ['cr', o.cr], ['headers', o.headers], ['grid', o.grid], ['bw', o.bw], ['hop', o.hop], ['devoff', o.devoff], ['slotboards', o.slotboards], ['slotms', o.slotms]];
         // One rate per slot, ground transmit, air transmit, ground log, air log: fixed0..3 in
         // ms, follow0..3 as 0 or 1, soc0..3 the thresholds and socms0..3 the intervals, comma
         // separated. parkms is the parked wake interval and parkgps the wakes per GPS search, and
@@ -319,6 +319,17 @@
 
     async fsw() {
       return answered(await fetch('/api/fsw'));
+    }
+
+    // The two LR-FHSS presets the app keeps, and the two saved again, as the lines of their file.
+    async presets() {
+      return answered(await fetch('/api/presets'));
+    }
+
+    async savePresets(lines) {
+      const j = await answered(await fetch('/api/presets', { method: 'POST', body: lines }));
+      if (!j.ok) throw new Error(j.error || 'the app did not save them');
+      return j;
     }
 
     // Every pull folder, newest first, the ones that read nothing too.

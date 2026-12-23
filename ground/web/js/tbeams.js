@@ -562,7 +562,8 @@
       row('Frequency', f.f ? val(esc(f.f) + ' MHz') : unsaid) +
       row('Bandwidth · CR', f.bw || f.cr ? val(esc([f.bw ? Number(f.bw) + ' kHz' : '', f.cr ? '4/' + f.cr : ''].filter(Boolean).join(' · '))) : unsaid) +
       row('Sync · preamble', f.sync || f.pre ? val(esc([f.sync, f.pre].filter(Boolean).join(' · '))) : unsaid) +
-      row(B.hearsFhss(p) ? 'Downlinks' : 'Spreading factors', sfs.length ? val('Listens on ' + esc(B.sfList(sfs, B.hearsFhss(p)))) : unsaid) +
+      row(B.hearsFhss(p) ? 'Downlinks' : 'Spreading factors', (sfs.length ? val('Listens on ' + esc(B.sfList(sfs, B.hearsFhss(p)))) : unsaid) +
+        (B.hearsFhss(p) ? '<span class="hint">Every LR-FHSS preset' + (f.f ? ' on ' + esc(f.f) + ' MHz' : '') + ': it reads the format from each packet\'s header.</span>' : '')) +
       row('Gain', gain, 'tb-sfrow') + '</div>';
   }
 

@@ -435,19 +435,19 @@ fn read_json(seen: &Seen, firmware: &Firmware) -> (String, Option<String>) {
     // The dump and bench images have no block and are smaller than a flight image, whose end can
     // still be there above them. A block found there is not one the board is using.
     let mut settings = if matches!(firmware.kind, "dump" | "bench") { Ok((Found::Nothing, None)) } else { settings::find_at(&seen.image) };
-    if let (Ok((Found::Block(s), _)), "flight") = (&mut settings, firmware.kind) {
-        s.lrfhss = firmware.lrfhss;
-    }
-    // Only an LR-FHSS image reads these bytes, so only there do they turn the block down. Preset 0
-    // is its default, the lead's
+    // The layout says which downlink a block is for, and a board runs only the one its image is for
     let refused = match &settings {
-        Ok((Found::Block(s), _)) if s.lrfhss => {
-            s.fhss.and_then(|f| settings::fhss_trouble(f.preset.max(1) as i64, f.boards as i64, f.period_ms as i64))
+        Ok((Found::Block(s), _)) if s.fhss.is_some() && firmware.kind == "flight" && !firmware.lrfhss => {
+            Some("the settings block on the board is an LR-FHSS one under a LoRa image, so the board is running the values it was built with")
+        }
+        // The lab's images of 2026-12-23 kept a preset's number in the bytes LoRa leaves at zero
+        Ok((Found::Block(s), _)) if s.fhss.is_none() && (firmware.lrfhss || (firmware.kind == "unknown" && !s.reserved_clear)) => {
+            Some("the settings on the board are an early LR-FHSS image's, which this app does not read. Flashing it writes new ones")
         }
         _ => None,
     };
-    if let Some(t) = refused {
-        settings = Err(format!("the settings block on the board has {}, so the board is running the values it was built with", t));
+    if let Some(words) = refused {
+        settings = Err(String::from(words));
     }
     let trouble = match &settings {
         Ok((Found::Layout(v), _)) => Some(format!(
@@ -1345,50 +1345,41 @@ mod tests {
     }
 
     #[test]
-    fn a_board_is_on_the_downlink_of_its_image_whatever_its_preset_says_and_on_the_presets_when_unknown() {
+    fn a_board_is_read_on_the_downlink_its_image_and_its_block_agree_on() {
         let seen = |image: &[u8]| desk().look().map(|s| Seen { image: image.to_vec(), ..s }).unwrap();
-        let image = flight_with_block(1);
-        let mut known = with_blocks();
         let read = |image: &[u8], known: &Known| read_json(&seen(image), &recognise(image, known)).0;
-        // As built, preset 0: only the image says which it is
-        assert!(read(image, &known).contains("\"downlink\":\"lora\",\"preset\":0,"));
-        known.flight[0].lrfhss = true;
-        let j = read(image, &known);
-        assert!(j.contains("\"module\":\"le\",\"downlink\":\"lrfhss\",\"id\"") && j.contains("\"downlink\":\"lrfhss\",\"preset\":0,"), "{}", j);
-        let mut set = image.to_vec();
-        set[BLOCK_AT + 152] = 2;
-        let crc = crate::dump::crc16(&set[BLOCK_AT..BLOCK_AT + 158]);
-        set[BLOCK_AT + 158..BLOCK_AT + 160].copy_from_slice(&crc.to_le_bytes());
-        known.flight.clear();
-        assert!(read(&set, &known).contains("\"downlink\":\"lrfhss\",\"preset\":2,"));
-        // A LoRa image ignores the preset
-        assert!(read(&set, &with_blocks()).contains("\"downlink\":\"lora\",\"preset\":2,"));
-
-        // What the firmware turns the block down for is said, and the least it takes is not
-        let with = |preset: u8, boards: u8, period: u16| {
-            let mut b = image.to_vec();
-            b[BLOCK_AT + 152..BLOCK_AT + 154].copy_from_slice(&[preset, boards]);
-            b[BLOCK_AT + 154..BLOCK_AT + 156].copy_from_slice(&period.to_le_bytes());
+        let with = |layout: u8, bytes: [u8; 6]| {
+            let mut b = flight_with_block(1).to_vec();
+            b[BLOCK_AT + 16] = layout;
+            b[BLOCK_AT + 152..BLOCK_AT + 158].copy_from_slice(&bytes);
             let crc = crate::dump::crc16(&b[BLOCK_AT..BLOCK_AT + 158]);
             b[BLOCK_AT + 158..BLOCK_AT + 160].copy_from_slice(&crc.to_le_bytes());
             b
         };
+        let lora = with_blocks();
         let mut fhss = with_blocks();
         fhss.flight[0].lrfhss = true;
-        for good in [with(0, 0, 0), with(0, 255, 2281), with(1, 1, 2281), with(2, 0, 3757), with(2, 0, u16::MAX)] {
-            assert!(read(&good, &fhss).contains("\"settingsError\":null"), "{}", read(&good, &fhss));
-        }
-        for (bad, says) in [
-            (with(3, 0, 0), "LR-FHSS preset 3, which has to be 1 or 2"),
-            (with(0, 0, 2280), "a period of 2280 ms"),
-            (with(1, 0, 2280), "a period of 2280 ms"),
-            (with(2, 0, 3756), "a period of 3756 ms"),
+        let mut nobodys = with_blocks();
+        nobodys.flight.clear();
+        let preset_a = with(settings::FHSS_LAYOUT, [0x19, 0, 0, 0, 0x16, 0x2B]);
+        let is_a = "\"downlink\":\"lrfhss\",\"cr\":\"2/3\",\"headers\":3,\"grid\":\"3.9\",\"bw\":6,\"devoff\":0,\"slotBoards\":0,\"slotMs\":0,\"hop\":299,";
+
+        assert!(read(&with(settings::LAYOUT, [0; 6]), &lora).contains("\"downlink\":\"lora\","));
+        let j = read(&preset_a, &fhss);
+        assert!(j.contains("\"module\":\"le\",\"downlink\":\"lrfhss\",\"id\"") && j.contains(is_a) && j.contains("\"settingsError\":null"), "{}", j);
+        assert!(read(&preset_a, &nobodys).contains(is_a), "an unknown image, by its block");
+
+        // A block the image does not run is not shown as what the board does
+        let early = with(settings::LAYOUT, [1, 0, 0, 0, 0, 0]);
+        for (image, known, says) in [
+            (&preset_a, &lora, "is an LR-FHSS one under a LoRa image"),
+            (&early, &fhss, "are an early LR-FHSS image's"),
+            (&early, &nobodys, "are an early LR-FHSS image's"),
+            (&with(settings::FHSS_LAYOUT, [0x19, 0, 0xE8, 0x08, 0x16, 0x2B]), &fhss, "has a period of 2280 ms"),
         ] {
-            let j = read(&bad, &fhss);
-            assert!(j.contains(&format!("\"settings\":null,\"settingsError\":\"the settings block on the board has {}", says)), "{}", j);
-            assert!(read(&bad, &with_blocks()).contains("\"settingsError\":null"), "a LoRa image never reads them");
+            let j = read(image, known);
+            assert!(j.contains("\"settings\":null,\"settingsError\":\"") && j.contains(says), "{}", j);
         }
-        assert!(read(&with(2, 0, 3756), &known).contains("running the values it was built with"), "an unknown image, by its preset");
     }
 
     fn on(desk: Desk, image: &[u8]) -> Desk {
@@ -1828,7 +1819,7 @@ mod tests {
         *desk.on_board.lock().unwrap() = image.clone();
         let answer = read(&shared(), &known(), &desk, &only_dump());
         assert!(
-            answer.contains("\"settings\":{\"layoutVersion\":1,\"csid\":7,\"module\":\"hp\",\"sf\":9,\"dbm\":14,\"setBy\":\"tool\",\"txIntervalMs\":0,\"transmit\":null,\"log\":null,\"parkMs\":null,\"parkWakes\":null,\"airMinS\":null,\"fixFirstS\":null,\"fixMoreS\":null,\"parkFixS\":null,\"downlink\":\"lora\",\"preset\":null,\"slotBoards\":null,\"slotMs\":null,\"olderSlots\":[],\"reservedClear\":true},\"settingsError\":null,"),
+            answer.contains("\"settings\":{\"layoutVersion\":1,\"csid\":7,\"module\":\"hp\",\"sf\":9,\"dbm\":14,\"setBy\":\"tool\",\"txIntervalMs\":0,\"transmit\":null,\"log\":null,\"parkMs\":null,\"parkWakes\":null,\"airMinS\":null,\"fixFirstS\":null,\"fixMoreS\":null,\"parkFixS\":null,\"downlink\":\"lora\",\"olderSlots\":[],\"reservedClear\":true},\"settingsError\":null,"),
             "{}",
             answer
         );

@@ -9,7 +9,8 @@
 // amplifier does not have, and the firmware turns such a block down at boot and flies
 // on what it was built with.
 use crate::json::{bool_field, int_field};
-use crate::settings::{Asked, Fhss, Rate, BANDS, LAYOUT, PHASES, SLOTS, SLOT_NAMES};
+use crate::fhss::Fhss;
+use crate::settings::{Asked, Rate, BANDS, LAYOUT, PHASES, SLOTS, SLOT_NAMES};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Radio {
@@ -42,7 +43,7 @@ pub struct Request {
     pub park_ms: i64,
     pub park_wakes: i64,
     pub times: [i64; crate::settings::TIMES],   // seconds, settings::TIME_WORDS's order
-    pub fhss: Option<[i64; 3]>,   // preset, boards per period, period in ms. None for LoRa
+    pub fhss: Option<Fhss>,   // None for LoRa
 }
 
 // The numbers inside the first [ ] after a field of that name.
@@ -243,9 +244,6 @@ impl Radio {
         if let Some(t) = crate::settings::new_times_trouble(&r.times) {
             return Err(t);
         }
-        if let Some(t) = r.fhss.and_then(|[preset, boards, period_ms]| crate::settings::fhss_trouble(preset, boards, period_ms)) {
-            return Err(t);
-        }
         Ok(Asked {
             csid: r.csid as u8,
             sf: r.sf as u8,
@@ -255,7 +253,7 @@ impl Radio {
             park_ms: r.park_ms as u32,
             park_wakes: r.park_wakes as u16,
             times: r.times.map(|v| v as u16),
-            fhss: r.fhss.map(|[preset, boards, period_ms]| Fhss { preset: preset as u8, boards: boards as u8, period_ms: period_ms as u16 }),
+            fhss: r.fhss,
         })
     }
 }
