@@ -193,7 +193,7 @@ void Line::field(const char *key, float value, uint8_t decimals)
     return;
   }
   if (isinf(value)) {
-    writeText("inf");
+    writeText(value < 0 ? "-inf" : "inf");
     return;
   }
   if (decimals > 9) {

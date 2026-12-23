@@ -128,7 +128,7 @@ int main(int argc, char **argv)
       line.field("h", 0.125f, 2);
       line.field("i", -0.0f, 2);
     }
-    expect("E CYC 131263 c42: fmt a=1013.25 b=nan c=inf d=inf e=ovf f=3 g=-3 h=0.13 i=0.00\r\n", "float edge cases");
+    expect("E CYC 131263 c42: fmt a=1013.25 b=nan c=inf d=-inf e=ovf f=3 g=-3 h=0.13 i=0.00\r\n", "float edge cases");
 
     LOG_E(Cyc, "fmt") {
       line.fieldFixed("a", 424433500, 7);
