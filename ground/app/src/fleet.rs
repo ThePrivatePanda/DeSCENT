@@ -133,6 +133,14 @@ pub struct Reception {
     // What the receiver was on when this packet came in, which stays true after it is
     // retuned. None until its first header line.
     pub sf: Option<f64>,
+    pub hopped: Option<Hopped>,
+}
+
+// What an LR-FHSS packet's line says in place of a spreading factor
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hopped {
+    pub cr: Option<String>,
+    pub hop: Option<f64>,   // the hop sequence's ID
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -240,6 +248,7 @@ pub struct Receiver {
     pub source: Option<Info>,   // not a radio: where its lines came from
     pub beat: Option<Beat>,
     pub by_sf: Vec<SfCount>,    // smallest factor first
+    pub by_fhss: Option<SfCount>,   // the same for LR-FHSS, its sf 0, once one was heard
 }
 
 // What an SDR's HB says after its counts (docs/sdr-receiver.md), from the last one. None where
@@ -286,6 +295,7 @@ fn new_receiver(key: &str) -> Receiver {
         source: None,
         beat: None,
         by_sf: Vec::new(),
+        by_fhss: None,
     }
 }
 
@@ -294,7 +304,10 @@ impl Receiver {
         sf_in(&self.info)
     }
 
-    fn sf_count(&mut self, sf: Option<f64>) -> Option<&mut SfCount> {
+    fn sf_count(&mut self, sf: Option<f64>, hopped: bool) -> Option<&mut SfCount> {
+        if hopped {
+            return Some(self.by_fhss.get_or_insert_default());
+        }
         let sf = sf.filter(|s| (6.0..=12.0).contains(s))? as u8;
         let at = match self.by_sf.binary_search_by_key(&sf, |c| c.sf) {
             Ok(at) => at,
@@ -330,6 +343,22 @@ pub fn line_sf(ev: &Event) -> Option<f64> {
         Kind::RxError { .. } => line_value(&ev.text, "sf"),
         _ => None,
     }
+}
+
+// Some for a PKT or ERR line that says mod=lrfhss
+pub fn line_hopped(ev: &Event) -> Option<Hopped> {
+    let fields: Vec<(&str, &str)> = match &ev.kind {
+        Kind::Packet { more: Some(more), .. } | Kind::Ground { more: Some(more), .. } => {
+            more.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+        }
+        Kind::RxError { .. } => ev.text.split(',').skip(4).filter_map(|f| f.split_once('=')).collect(),
+        _ => return None,
+    };
+    let get = |key: &str| fields.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+    (get("mod") == Some("lrfhss")).then(|| Hopped {
+        cr: get("cr").map(String::from),
+        hop: get("hop").map(js_number).filter(|x| x.is_finite()),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -554,7 +583,7 @@ impl Fleet {
             Kind::RxError { code, .. } => {
                 r.radio_errors += 1;
                 r.last_t = Some(t);
-                if let Some(c) = r.sf_count(line_sf(ev)) {
+                if let Some(c) = r.sf_count(line_sf(ev), line_hopped(ev).is_some()) {
                     match *code as i64 {
                         -7 => c.bad_crc += 1,
                         -24 => c.header_damaged += 1,
@@ -575,7 +604,8 @@ impl Fleet {
             Kind::Empty => return ("empty", None, None),
             Kind::Other => return ("other", None, None),
         };
-        let sf = line_sf(ev).or_else(|| r.sf());
+        let hopped = line_hopped(ev);
+        let sf = if hopped.is_some() { None } else { line_sf(ev).or_else(|| r.sf()) };
         r.last_t = Some(t);
         r.packets += 1;
         if !decoded.crc_ok {
@@ -583,7 +613,7 @@ impl Fleet {
             self.bad_crc += 1;
             return ("badcrc", None, None);
         }
-        if let Some(c) = r.sf_count(sf) {
+        if let Some(c) = r.sf_count(sf, hopped.is_some()) {
             c.packets += 1;
             c.last_t = Some(t);
             c.last_snr = Some(snr).filter(|x| x.is_finite());
@@ -603,7 +633,7 @@ impl Fleet {
             self.duplicates += 1;
             let i = self.live_index(csid);
             if let Some(i) = i {
-                add_reception(&mut self.units[i], rx, rssi, snr, sf, t);
+                add_reception(&mut self.units[i], rx, rssi, snr, sf, hopped, t);
             }
             return ("duplicate", i.map(|_| csid), None);
         }
@@ -678,7 +708,7 @@ impl Fleet {
         }
         push_history(&cfg, u, &d, t);
         u.latest = Some(d);
-        add_reception(u, rx, rssi, snr, sf, t);
+        add_reception(u, rx, rssi, snr, sf, hopped, t);
         ("new", Some(csid), retired)
     }
 
@@ -690,10 +720,11 @@ impl Fleet {
     fn feed_ground(&mut self, ev: &Event, ri: usize, rx: &str, t: f64, bytes: &[u8], g: &Ground, rssi: f64, snr: f64)
         -> (&'static str, Option<u8>, Option<String>) {
         let r = &mut self.receivers[ri];
-        let sf = line_sf(ev).or_else(|| r.sf());
+        let hopped = line_hopped(ev);
+        let sf = if hopped.is_some() { None } else { line_sf(ev).or_else(|| r.sf()) };
         r.last_t = Some(t);
         r.packets += 1;
-        if let Some(c) = r.sf_count(sf) {
+        if let Some(c) = r.sf_count(sf, hopped.is_some()) {
             c.packets += 1;
             c.last_t = Some(t);
             c.last_snr = Some(snr).filter(|x| x.is_finite());
@@ -707,7 +738,7 @@ impl Fleet {
             self.duplicates += 1;
             let i = self.live_index(csid);
             if let Some(i) = i {
-                add_reception(&mut self.units[i], rx, rssi, snr, sf, t);
+                add_reception(&mut self.units[i], rx, rssi, snr, sf, hopped, t);
             }
             return ("duplicate", i.map(|_| csid), None);
         }
@@ -740,7 +771,7 @@ impl Fleet {
                 push_ground_history(&self.cfg, u, g, t);
             }
         }
-        add_reception(u, rx, rssi, snr, sf, t);
+        add_reception(u, rx, rssi, snr, sf, hopped, t);
         ("ground", Some(g.csid), None)
     }
 
@@ -911,6 +942,7 @@ impl Fleet {
         r.radio_errors = 0;
         r.first_t = None;
         r.by_sf.clear();
+        r.by_fhss = None;
         true
     }
 
@@ -922,6 +954,7 @@ impl Fleet {
             r.radio_errors = 0;
             r.first_t = None;
             r.by_sf.clear();
+            r.by_fhss = None;
         }
     }
 
@@ -1122,8 +1155,8 @@ fn is_reset_from(last: f64, counter: f64) -> bool {
     (counter < last && !wrapped) || (counter == 0.0 && last == 0.0)
 }
 
-fn add_reception(u: &mut Unit, rx: &str, rssi: f64, snr: f64, sf: Option<f64>, t: f64) {
-    u.receptions.push(Reception { rx: rx.to_string(), rssi, snr, sf });
+fn add_reception(u: &mut Unit, rx: &str, rssi: f64, snr: f64, sf: Option<f64>, hopped: Option<Hopped>, t: f64) {
+    u.receptions.push(Reception { rx: rx.to_string(), rssi, snr, sf, hopped });
     // NaN best: rssi <= NaN is false, so the first finite one goes in
     if rssi.is_finite() && !(rssi <= u.best_rssi) {
         u.best_rssi = rssi;
@@ -1250,7 +1283,17 @@ impl Row<'_> {
         let receptions: Vec<String> = u
             .receptions
             .iter()
-            .map(|r| format!("{{\"rx\":\"{}\",\"rssi\":{},\"snr\":{},\"sf\":{}}}", esc(&r.rx), js_num(r.rssi), js_num(r.snr), opt_num(r.sf)))
+            .map(|r| {
+                let by = match &r.hopped {
+                    None => format!("\"sf\":{}", opt_num(r.sf)),
+                    Some(h) => format!(
+                        "\"mod\":\"lrfhss\",\"cr\":{},\"hop\":{}",
+                        h.cr.as_ref().map_or(String::from("null"), |cr| format!("\"{}\"", esc(cr))),
+                        opt_num(h.hop)
+                    ),
+                };
+                format!("{{\"rx\":\"{}\",\"rssi\":{},\"snr\":{},{}}}", esc(&r.rx), js_num(r.rssi), js_num(r.snr), by)
+            })
             .collect();
         let last_valid: Vec<String> = u.last_valid.iter().map(|(k, v)| format!("\"{}\":{}", k, js_num(*v))).collect();
         let latest = match &u.latest {
@@ -1363,10 +1406,12 @@ impl Receiver {
         let by_sf: Vec<String> = self
             .by_sf
             .iter()
-            .map(|c| {
+            .map(|c| (format!("\"sf\":{}", c.sf), c))
+            .chain(self.by_fhss.iter().map(|c| (String::from("\"mod\":\"lrfhss\""), c)))
+            .map(|(by, c)| {
                 format!(
-                    "{{\"sf\":{},\"packets\":{},\"badCrc\":{},\"headerDamaged\":{},\"other\":{},\"lastT\":{},\"lastSnr\":{},\"boards\":[{}]}}",
-                    c.sf,
+                    "{{{},\"packets\":{},\"badCrc\":{},\"headerDamaged\":{},\"other\":{},\"lastT\":{},\"lastSnr\":{},\"boards\":[{}]}}",
+                    by,
                     c.packets,
                     c.bad_crc,
                     c.header_damaged,
@@ -1612,6 +1657,21 @@ mod tests {
         assert_eq!(line_sf(&parse_line("HB,1,2,3,sf=7")), None);
     }
 
+    #[test]
+    fn an_lr_fhss_packet_is_shown_and_counted_as_one() {
+        let mut f = Fleet::new(Config::default());
+        feed(&mut f, "cmd:sdr", "#DG,RX,v1,id=5D4E01,f=915.0,bw=125.0,cr=7,sync=0x12,pre=8,kind=sdr,sfs=7+10+11+12,mods=lora+lrfhss,fw=1.9.0", 0.0);
+        feed(&mut f, "cmd:sdr", &format!("{},sf=12", pkt(7, 1, "", "5", 127, 0.0)), 1000.0);
+        feed(&mut f, "cmd:sdr", &format!("{},mod=lrfhss,cr=1/3,grid=25.4,hop=137,lost=2", pkt(9, 1, "", "12.25", 127, 0.0)), 2000.0);
+        feed(&mut f, "cmd:sdr", "ERR,-7,,2.10,mod=lrfhss,cr=2/3,grid=3.9,hop=299,lost=4,hex=00FF", 3000.0);
+        let row = f.row(f.unit("9").unwrap(), 3000.0).fields();
+        assert!(row.contains("\"receptions\":[{\"rx\":\"cmd:sdr\",\"rssi\":null,\"snr\":12.25,\"mod\":\"lrfhss\",\"cr\":\"1/3\",\"hop\":137}]"), "{}", row);
+        let j = f.receivers(0.0)[0].sdr_json();
+        let rows = j.split_once("\"bySf\":").unwrap().1;
+        assert!(rows.starts_with("[{\"sf\":12,\"packets\":1,"), "{}", j);
+        assert!(rows.contains("},{\"mod\":\"lrfhss\",\"packets\":1,\"badCrc\":1,\"headerDamaged\":0,\"other\":0,\"lastT\":2000,\"lastSnr\":12.25,\"boards\":[9]}]"), "{}", j);
+    }
+
     // As in the log of 2026-10-17, where a USB hub dropped and rx1 came back as another T-Beam
     #[test]
     fn a_t_beam_that_comes_back_on_another_path_keeps_its_counts() {
@@ -1697,7 +1757,7 @@ mod tests {
         assert_eq!((f.duplicates, f.total), (1, 2));
         let u = f.unit("7").unwrap();
         assert_eq!((u.packets, u.repeats), (2, 1));
-        assert_eq!(u.receptions, [Reception { rx: "rx3".into(), rssi: -90.0, snr: 5.0, sf: None }]);
+        assert_eq!(u.receptions, [Reception { rx: "rx3".into(), rssi: -90.0, snr: 5.0, sf: None, hopped: None }]);
         // The first point keeps the best of both receivers
         assert_eq!(u.history.series[1], [-70.0, -90.0]);
         let rx: Vec<(&str, &[f64])> = u.rx_history.iter().map(|(k, h)| (k.as_str(), h.t.as_slice())).collect();

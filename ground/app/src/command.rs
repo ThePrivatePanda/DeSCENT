@@ -318,7 +318,7 @@ impl Source {
             Err(e) => return format!("could not be started: {}", e),
         };
         let mut last = None;
-        let ran = sdr::run(&tools, sdr::Input::Dongle { gain }, &id, |pid| {
+        let ran = sdr::run(&tools, sdr::Input::Dongle { gain, record: None }, &id, |pid| {
             println!("{}: started rtl_sdr and file_lora from {}", self.key, tools.display());
             self.running_as(pid);
         }, &mut |o| match o {

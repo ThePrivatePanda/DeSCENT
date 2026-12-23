@@ -1,8 +1,9 @@
 // The built-in SDR: what ground/sdr/sdr_rx.py does, inside the app, so that a release needs no
-// Python. rtl_sdr runs at 1 MS/s tuned 250 kHz above 915.0 MHz, which keeps the dongle's DC notch
-// and its spur at centre+190 kHz out of the channel. Here the channel is moved to 0 Hz, cut to
-// 250 kS/s and written to one rxx_lora file_lora per spreading factor on its stdin, and what they
-// decode is printed as the receiver lines of docs/sdr-receiver.md, exactly as sdr_rx.py prints them.
+// Python, and LR-FHSS beside it. rtl_sdr runs at 2 MS/s tuned 100 kHz above 915.0 MHz: that takes in
+// every hop of both LR-FHSS presets, and keeps the dongle's DC notch out of LoRa's 125 kHz. For LoRa
+// the channel is moved to 0 Hz, cut to 250 kS/s and written to one rxx_lora file_lora per spreading
+// factor on its stdin. The lrfhss crate takes the samples as they came, on a thread of its own. What
+// they decode is printed as the receiver lines of docs/sdr-receiver.md.
 //
 // rtl_sdr and file_lora are the bundle the release carries (ground/sdr/build-tools.sh, embedded by
 // build.rs), unpacked into the data folder the first time the SDR is turned on. They are started
@@ -11,6 +12,7 @@
 // next write fails and it exits, and the decoders follow it the same way. A decoder that exits, or
 // stops taking samples, while rtl_sdr runs ends the whole run, and command.rs starts it again. One
 // still there 5 s after rtl_sdr has ended is killed.
+use crate::decode;
 use crate::json::{bool_field, int_field, num_field, str_field};
 use nusb::MaybeFuture;
 use sha2::{Digest, Sha256};
@@ -20,6 +22,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 include!(concat!(env!("OUT_DIR"), "/sdr_bundle.rs"));
@@ -27,10 +30,10 @@ include!(concat!(env!("OUT_DIR"), "/sdr_bundle.rs"));
 // SF7 for a parked board's ground packet copies (fsw CHIPSAT_PARKED_BURST), the rest for flight
 const SFS: [u32; 4] = [7, 10, 11, 12];
 const CHANNEL_HZ: u32 = 915_000_000;
-const RATE: f64 = 1_000_000.0;
-const CHUNK: usize = 1 << 18;   // bytes of u8 IQ, 131 ms
-const TAPS: usize = 64;
-const QUEUED: usize = 64;       // chunks waiting for one decoder, 8 s
+const TUNED_HZ: u32 = CHANNEL_HZ + 100_000;
+const RATE: u32 = 2_000_000;
+const CHANNEL_RATE: u32 = 250_000;   // what file_lora takes with -o 2
+const QUEUED: usize = 64;            // chunks of 125 ms waiting for one decoder, 8 s
 // A decoder whose queue has stayed full this long has stopped taking samples. On 2026-12-19 all four
 // stopped decoding at once and hung for hours before they exited
 const STALLED: Duration = Duration::from_secs(30);
@@ -73,14 +76,14 @@ const DONGLE_FAILURES: [(&str, u8, &str); 8] = [
     ("samples lost, exiting", 4, GONE),
 ];
 
-const DECODER_GONE: &str = "A LoRa decoder (file_lora) stopped or stopped taking samples, so the SDR starts again";
+const DECODER_GONE: &str = "A decoder stopped or stopped taking samples, so the SDR starts again";
 
 // What file_lora warns about once it has a LoRa header, as the spec's ERR codes
 const DECODER_WARNINGS: [(&str, i32); 2] = [("header checksum invalid", -24), ("frame ended after", -1)];
 
 pub enum Input<'a> {
-    Dongle { gain: Option<&'a str> },
-    File(&'a Path),   // a rtl_sdr recording made at 915.25 MHz, 1 MS/s, played in real time
+    Dongle { gain: Option<&'a str>, record: Option<&'a Path> },
+    File { path: &'a Path, rate: u32, tuned_hz: u32 },   // a rtl_sdr recording, played in real time
 }
 
 pub enum Out {
@@ -180,33 +183,45 @@ pub fn receiver_id(home: &Path) -> Result<String, String> {
     Ok(id)
 }
 
-fn lowpass(cutoff: f64) -> [f32; TAPS] {
+fn lowpass(cutoff: f64, rate: f64, taps: usize) -> Vec<f32> {
     // as numpy's sinc and hamming have it, in doubles, then summed to one
-    let m = TAPS as f64;
-    let h: Vec<f64> = (0..TAPS)
+    let m = taps as f64;
+    let h: Vec<f64> = (0..taps)
         .map(|i| {
-            let x = std::f64::consts::PI * (2.0 * cutoff / RATE * (i as f64 - (m - 1.0) / 2.0));
+            let x = std::f64::consts::PI * (2.0 * cutoff / rate * (i as f64 - (m - 1.0) / 2.0));
             let window = 0.54 + 0.46 * (std::f64::consts::PI * (2.0 * i as f64 + 1.0 - m) / (m - 1.0)).cos();
             x.sin() / x * window
         })
         .collect();
     let sum: f64 = h.iter().sum();
-    let mut taps = [0f32; TAPS];
-    for (t, v) in taps.iter_mut().zip(&h) {
-        *t = (v / sum) as f32;
-    }
-    taps
+    h.iter().map(|v| (v / sum) as f32).collect()
 }
 
 struct FrontEnd {
     n: u64,
-    history: Vec<[f32; 2]>,   // the last TAPS-1 samples, then the chunk being filtered
-    taps: [f32; TAPS],
+    turn: Vec<[f32; 2]>,      // the tone that brings the channel to 0 Hz, one whole period of it
+    every: usize,             // samples in for one out
+    history: Vec<[f32; 2]>,   // the last taps-1 samples, then the chunk being filtered
+    taps: Vec<f32>,
 }
 
 impl FrontEnd {
-    fn new() -> FrontEnd {
-        FrontEnd { n: 0, history: vec![[0.0; 2]; TAPS - 1], taps: lowpass(75e3) }
+    fn new(rate: u32, tuned_hz: u32) -> Result<FrontEnd, String> {
+        if rate == 0 || rate % CHANNEL_RATE != 0 {
+            return Err(format!("the sample rate must be a multiple of {}, not {}", CHANNEL_RATE, rate));
+        }
+        let up = tuned_hz as i64 - CHANNEL_HZ as i64;
+        if up.unsigned_abs() + 62_500 > rate as u64 / 2 {
+            return Err(format!("tuned to {} Hz at {} samples a second, a recording does not hold 915.0 MHz", tuned_hz, rate));
+        }
+        let period = (1..).find(|n| n * up % rate as i64 == 0).unwrap();
+        let turn = (0..period).map(|n| {
+            let p = 2.0 * std::f64::consts::PI * (n * up % rate as i64) as f64 / rate as f64;
+            [p.cos() as f32, p.sin() as f32]
+        });
+        let every = (rate / CHANNEL_RATE) as usize;
+        let taps = lowpass(75e3, rate as f64, 16 * every);
+        Ok(FrontEnd { n: 0, turn: turn.collect(), every, history: vec![[0.0; 2]; taps.len() - 1], taps })
     }
 
     // u8 IQ in, the channel at 250 kS/s out as the little-endian float pairs file_lora reads, with
@@ -214,24 +229,21 @@ impl FrontEnd {
     fn push(&mut self, raw: &[u8]) -> (Vec<u8>, usize, f32) {
         let clipped = raw.iter().filter(|&&b| b == 0 || b == 255).count();
         let count = raw.len() / 2;
-        // The channel sits at -RATE/4, so moving it to 0 Hz is a multiply by j**n.
-        for (k, iq) in raw.chunks_exact(2).enumerate() {
+        let mut at = (self.n % self.turn.len() as u64) as usize;
+        for iq in raw.chunks_exact(2) {
             let (i, q) = ((iq[0] as f32 - 127.5) / 127.5, (iq[1] as f32 - 127.5) / 127.5);
-            self.history.push(match (self.n + k as u64) % 4 {
-                0 => [i, q],
-                1 => [-q, i],
-                2 => [-i, -q],
-                _ => [q, -i],
-            });
+            let [c, s] = self.turn[at];
+            self.history.push([i * c - q * s, i * s + q * c]);
+            at = if at + 1 == self.turn.len() { 0 } else { at + 1 };
         }
-        // every fourth sample of the whole stream, counted from the first
-        let first = ((4 - self.n % 4) % 4) as usize;
-        let mut out = Vec::with_capacity(count / 4 * 8 + 8);
-        let mut power = Vec::with_capacity(count / 4 + 1);
-        for k in (first..count).step_by(4) {
+        // every fourth or eighth sample of the whole stream, counted from the first
+        let every = self.every as u64;
+        let first = ((every - self.n % every) % every) as usize;
+        let mut out = Vec::with_capacity(count / self.every * 8 + 8);
+        let mut power = Vec::with_capacity(count / self.every + 1);
+        for k in (first..count).step_by(self.every) {
             let (mut re, mut im) = (0f32, 0f32);
-            for (j, s) in self.history[k..k + TAPS].iter().enumerate() {
-                let t = self.taps[TAPS - 1 - j];
+            for (s, t) in self.history[k..k + self.taps.len()].iter().zip(self.taps.iter().rev()) {
                 re += s[0] * t;
                 im += s[1] * t;
             }
@@ -268,8 +280,10 @@ struct Counts {
 enum Heard {
     Frame(u32, String),
     Warning(u32, i32),
-    Ended(u32, Vec<String>),   // a decoder's stdout closed, with the last lines of its stderr
+    Hopped(lrfhss::Packet),
+    Ended(String, Vec<String>),   // a decoder by name, with the last lines of its stderr
     Said(String),      // a line rtl_sdr wrote on stderr
+    Recording(String), // why the recording stopped or has a hole
 }
 
 fn decode_base64(text: &str) -> Option<Vec<u8>> {
@@ -304,6 +318,33 @@ fn frame_line(sf: u32, frame: &str) -> Option<String> {
         return Some(format!("PKT,{},{},,{},{},sf={}", int_field(frame, "len")?, data, snr, cfo, sf));
     }
     Some(format!("ERR,{},,{},sf={},hex={}", if crc_present { -7 } else { -1 }, snr, sf, data))
+}
+
+fn hopped_line(p: &lrfhss::Packet) -> String {
+    let hex = decode::bytes_to_hex(&p.payload);
+    let fields = format!(
+        "mod=lrfhss,cr={},grid={:.1},hop={},lost={}",
+        p.header.coding.name(),
+        p.header.grid_hz() / 1000.0,
+        p.header.hop_id,
+        p.lost
+    );
+    if !p.crc_ok {
+        return format!("ERR,-7,,{:.2},{},hex={}", p.snr_db, fields, hex);
+    }
+    format!("PKT,{},{},,{:.2},{:.0},{}", p.payload.len(), hex, p.snr_db, p.off_hz + own_offset_hz(p), fields)
+}
+
+// How far below its hop plan a board on the wide preset sends on purpose, to keep off the others:
+// ((CSID x 23) mod 52) - 26 steps of 488.28125 Hz. The rest is its crystal's error and the dongle's
+fn own_offset_hz(p: &lrfhss::Packet) -> f64 {
+    let csid = decode::decode_ground(&p.payload)
+        .map(|g| g.csid)
+        .or_else(|| decode::decode(&p.payload).ok().filter(|d| d.crc_ok).map(|d| d.csid()));
+    match csid {
+        Some(csid) if !p.header.narrow => ((csid as i32 * 23) % 52 - 26) as f64 * 488.28125,
+        _ => 0.0,
+    }
 }
 
 fn level_fields(c: &mut Counts) -> String {
@@ -368,7 +409,7 @@ fn spawn_decoder(tools: &Path, sf: u32, heard: &mpsc::Sender<Heard>) -> Result<(
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             let _ = tx.send(Heard::Frame(sf, line));
         }
-        let _ = tx.send(Heard::Ended(sf, said.join().unwrap_or_default()));
+        let _ = tx.send(Heard::Ended(format!("file_lora at SF{}", sf), said.join().unwrap_or_default()));
     });
     // One writer each, so a decoder that falls behind loses its own samples and holds up no other.
     let (queue, chunks) = mpsc::sync_channel::<Arc<Vec<u8>>>(QUEUED);
@@ -382,10 +423,50 @@ fn spawn_decoder(tools: &Path, sf: u32, heard: &mpsc::Sender<Heard>) -> Result<(
     Ok((child, queue))
 }
 
+// A panic in it ends the run like a file_lora that dies, so it is caught here and said
+fn spawn_hopper(mut rx: lrfhss::Receiver, heard: &mpsc::Sender<Heard>) -> SyncSender<Arc<Vec<u8>>> {
+    let (queue, chunks) = mpsc::sync_channel::<Arc<Vec<u8>>>(QUEUED);
+    let tx = heard.clone();
+    std::thread::spawn(move || {
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // the decoder looks a little past a packet, which may end with the recording
+            let quiet = Arc::new(vec![127; RATE as usize]);
+            for chunk in chunks.into_iter().chain([quiet]) {
+                for p in rx.push(&chunk) {
+                    let _ = tx.send(Heard::Hopped(p));
+                }
+            }
+        }));
+        let why = ran.err().map(|e| match (e.downcast_ref::<String>(), e.downcast_ref::<&str>()) {
+            (Some(text), _) => text.clone(),
+            (_, Some(text)) => text.to_string(),
+            _ => String::from("panicked"),
+        });
+        let _ = tx.send(Heard::Ended(String::from("the LR-FHSS decoder"), why.into_iter().collect()));
+    });
+    queue
+}
+
+// On a thread of its own: a disk that stalls leaves a hole in the recording, not in what is decoded
+fn spawn_recorder(path: &Path, heard: &mpsc::Sender<Heard>) -> Result<(SyncSender<Arc<Vec<u8>>>, JoinHandle<()>), String> {
+    let mut file = std::fs::File::create_new(path).map_err(|e| format!("cannot record to {}: {}", path.display(), e))?;
+    let (queue, chunks) = mpsc::sync_channel::<Arc<Vec<u8>>>(QUEUED);
+    let tx = heard.clone();
+    let writer = std::thread::spawn(move || {
+        for chunk in chunks {
+            if let Err(e) = file.write_all(&chunk) {
+                let _ = tx.send(Heard::Recording(format!("the recording has stopped: {}", e)));
+                break;
+            }
+        }
+    });
+    Ok((queue, writer))
+}
+
 fn spawn_dongle(tools: &Path, gain: Option<&str>, heard: &mpsc::Sender<Heard>) -> Result<Child, String> {
     let path = program(tools, "rtl_sdr");
     let mut cmd = Command::new(&path);
-    cmd.args(["-f", &(CHANNEL_HZ + 250_000).to_string(), "-s", &(RATE as u32).to_string()]);
+    cmd.args(["-f", &TUNED_HZ.to_string(), "-s", &RATE.to_string()]);
     if let Some(g) = gain.filter(|g| *g != "auto") {
         cmd.args(["-g", g]);
     }
@@ -417,11 +498,22 @@ fn spawn_dongle(tools: &Path, gain: Option<&str>, heard: &mpsc::Sender<Heard>) -
 // caller prints them unless it ended the run itself. Err when it could not start.
 pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out: &mut dyn FnMut(Out)) -> Result<Option<(u8, &'static str)>, String> {
     let gain = match &input {
-        Input::Dongle { gain } => gain.unwrap_or("auto"),
-        Input::File(_) => "auto",
+        Input::Dongle { gain, .. } => gain.unwrap_or("auto"),
+        Input::File { .. } => "auto",
     };
+    let (rate, tuned_hz) = match input {
+        Input::Dongle { .. } => (RATE, TUNED_HZ),
+        Input::File { rate, tuned_hz, .. } => (rate, tuned_hz),
+    };
+    let mut front = FrontEnd::new(rate, tuned_hz)?;
+    let hopper = lrfhss::Receiver::new(lrfhss::Config {
+        rate,
+        carrier_hz: CHANNEL_HZ as f64 - tuned_hz as f64,
+        sync: lrfhss::SYNC,
+        any_format: false,
+    })?;
     let header = format!(
-        "#DG,RX,v1,id={},f=915.0,bw=125.0,cr=7,sync=0x12,pre=8,kind=sdr,sfs={},gain={},fw={}",
+        "#DG,RX,v1,id={},f=915.0,bw=125.0,cr=7,sync=0x12,pre=8,kind=sdr,sfs={},mods=lora+lrfhss,gain={},fw={}",
         id,
         SFS.map(|sf| sf.to_string()).join("+"),
         gain,
@@ -430,12 +522,14 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
     let began = Instant::now();
     let (tx, heard) = mpsc::channel();
     let live = matches!(input, Input::Dongle { .. });
+    let (mut recorder, mut writer) = (None, None);
     let (mut reader, mut rtl): (Box<dyn Read + Send>, Option<Child>) = match input {
-        Input::Dongle { gain } => {
+        Input::Dongle { gain, record } => {
+            (recorder, writer) = record.map(|path| spawn_recorder(path, &tx)).transpose()?.unzip();
             let mut child = spawn_dongle(tools, gain, &tx)?;
             (Box::new(child.stdout.take().unwrap()), Some(child))
         }
-        Input::File(path) => {
+        Input::File { path, .. } => {
             let f = std::fs::File::open(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
             (Box::new(f), None)
         }
@@ -457,10 +551,10 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
             }
         }
     }
+    let hopping = spawn_hopper(hopper, &tx);
     if let Some(c) = &rtl {
         started(c.id());
     }
-    drop(tx);
 
     let counts = Arc::new(Mutex::new(Counts::default()));
     // set by the reader: the samples have ended, so a decoder ending now is the end of the run; and a
@@ -470,18 +564,22 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
     std::thread::spawn({
         let (counts, samples_ended, stalled) = (counts.clone(), samples_ended.clone(), stalled.clone());
         move || {
-            let mut front = FrontEnd::new();
-            let mut raw = vec![0u8; CHUNK];
-            let mut full_since = vec![None; queues.len()];
+            let mut full_since = vec![None; queues.len() + 1];
             loop {
+                let mut raw = vec![0u8; rate as usize / 4];
                 let n = fill(&mut reader, &mut raw) & !1;
                 if n == 0 {
                     break;
                 }
-                let (iq, clipped, floor) = front.push(&raw[..n]);
-                let iq = Arc::new(iq);
+                raw.truncate(n);
+                let (iq, clipped, floor) = front.push(&raw);
+                let (iq, raw) = (Arc::new(iq), Arc::new(raw));
+                if recorder.as_ref().is_some_and(|q| matches!(q.try_send(raw.clone()), Err(TrySendError::Full(_)))) {
+                    let _ = tx.send(Heard::Recording(format!("the disk is too slow: {} samples are missing from the recording", n / 2)));
+                }
                 let mut lost = false;
-                for (q, since) in queues.iter().zip(&mut full_since) {
+                let takers = queues.iter().map(|q| (q, &iq)).chain([(&hopping, &raw)]);
+                for ((q, iq), since) in takers.zip(&mut full_since) {
                     if live {
                         let full = matches!(q.try_send(iq.clone()), Err(TrySendError::Full(_)));
                         lost |= full;
@@ -508,7 +606,7 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
                 };
                 // paced to real time, so the HB, the header and the app see what a dongle would give them
                 if !live {
-                    let ahead = received as f64 / RATE - began.elapsed().as_secs_f64();
+                    let ahead = received as f64 / rate as f64 - began.elapsed().as_secs_f64();
                     if ahead > 0.0 {
                         std::thread::sleep(Duration::from_secs_f64(ahead));
                     }
@@ -520,7 +618,7 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
 
     let (mut ok, mut errors) = (0u32, 0u32);
     let mut fatal: Option<(u8, &str)> = None;
-    let mut open = SFS.len();
+    let mut open = SFS.len() + 1;
     let mut decoder_gone = false;
     let mut ended_at: Option<Instant> = None;
     let mut cut_off = false;
@@ -531,7 +629,7 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
         if let (true, Some(first)) = (live, c.first) {
             // rtl_sdr loses samples without saying so; count what the clock says should
             // have come, less half a second of buffering, and never let the count go down
-            let late = first.elapsed().as_secs_f64() * RATE - c.received as f64 - RATE / 2.0;
+            let late = (first.elapsed().as_secs_f64() - 0.5) * rate as f64 - c.received as f64;
             c.late = c.late.max(late.max(0.0) as u64);
         }
         let ovf = c.dropped + if live { c.late } else { 0 };
@@ -553,10 +651,14 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
             && now.duration_since(*ended_at.get_or_insert(now)) >= Duration::from_secs(5)
         {
             cut_off = true;
-            out(Out::Said(String::from("file_lora did not finish after rtl_sdr ended, so it was stopped")));
+            out(Out::Said(String::from("a decoder did not finish after rtl_sdr ended, so it was stopped")));
             for c in &mut children {
                 let _ = c.kill();
             }
+        }
+        // a hung LR-FHSS decoder is a thread, which nothing can end from outside: it is left behind
+        if cut_off && ended_at.is_some_and(|t| now.duration_since(t) >= Duration::from_secs(7)) {
+            break;
         }
         if now >= next_header {
             out(Out::Line(header.clone()));
@@ -574,12 +676,13 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
                     continue;
                 }
             },
+            Ok(Heard::Hopped(p)) => hopped_line(&p),
             Ok(Heard::Warning(sf, code)) => format!("ERR,{},,,sf={}", code, sf),
-            Ok(Heard::Ended(sf, last)) => {
+            Ok(Heard::Ended(who, last)) => {
                 open -= 1;
                 if live && !samples_ended.load(Ordering::Relaxed) || stalled.load(Ordering::Relaxed) {
                     for text in last {
-                        out(Out::Said(format!("file_lora at SF{}: {}", sf, text)));
+                        out(Out::Said(format!("{}: {}", who, text)));
                     }
                     if !decoder_gone {
                         decoder_gone = true;
@@ -597,6 +700,10 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
                 out(Out::Said(format!("rtl_sdr: {}", text)));
                 continue;
             }
+            Ok(Heard::Recording(text)) => {
+                out(Out::Said(text));
+                continue;
+            }
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => break,
         };
@@ -608,6 +715,9 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
         out(Out::Line(line));
     }
     heartbeat(ok, errors, out);
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
     for mut c in children {
         let _ = c.wait();
     }
@@ -631,22 +741,34 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
 }
 
 const HELP: &str = "\
-Usage: descent-ground sdr [--gain DB|auto] [--cu8 FILE] [--tools DIR]
+Usage: descent-ground sdr [--gain DB|auto] [--record FILE] [--tools DIR]
+       descent-ground sdr --cu8 FILE [--rate N] [--tuned HZ] [--tools DIR]
 
 Runs the built-in SDR on its own and prints its receiver lines (docs/sdr-receiver.md) on stdout,
-what rtl_sdr says on stderr. --cu8 plays a rtl_sdr recording made at 915.25 MHz, 1 MS/s, in real
-time instead of reading the dongle. --tools is a folder holding rtl_sdr and file_lora; without it
-the app's own are unpacked beside the program, as when the page turns the SDR on.
+what rtl_sdr says on stderr. --record also keeps what the dongle sends, 4 MB a second, in a new FILE.
+--cu8 plays such a recording in real time instead of reading the dongle. Without --rate and --tuned it
+is taken as made by --record: 2000000 samples a second, tuned to 915100000 Hz. One made by an app
+before LR-FHSS wants --rate 1000000 --tuned 915250000.
+--tools is a folder holding rtl_sdr and file_lora; without it the app's own are unpacked beside the
+program, as when the page turns the SDR on.
 ";
 
+fn number(option: &str, text: &str) -> Result<u32, String> {
+    text.parse().map_err(|_| format!("{} wants a whole number, not {}", option, text))
+}
+
 pub fn cli(args: &[String]) -> i32 {
-    let (mut gain, mut cu8, mut tools) = (None, None, None);
+    let (mut gain, mut cu8, mut record, mut tools) = (None, None, None, None);
+    let (mut rate, mut tuned_hz) = (None, None);
     let mut rest = args.iter();
     while let Some(a) = rest.next() {
         let mut value = || rest.next().cloned().ok_or_else(|| format!("{} wants a value after it", a));
         let got = match a.as_str() {
             "--gain" => value().and_then(|v| crate::command::a_gain(&v)).map(|v| gain = Some(v)),
             "--cu8" => value().map(|v| cu8 = Some(PathBuf::from(v))),
+            "--record" => value().map(|v| record = Some(PathBuf::from(v))),
+            "--rate" => value().and_then(|v| number(a, &v)).map(|v| rate = Some(v)),
+            "--tuned" => value().and_then(|v| number(a, &v)).map(|v| tuned_hz = Some(v)),
             "--tools" => value().map(|v| tools = Some(PathBuf::from(v))),
             "-h" | "--help" => {
                 print!("{}", HELP);
@@ -658,6 +780,10 @@ pub fn cli(args: &[String]) -> i32 {
             eprintln!("{}", e);
             return 2;
         }
+    }
+    if if cu8.is_some() { record.is_some() } else { rate.is_some() || tuned_hz.is_some() } {
+        eprintln!("--record is for the dongle, --rate and --tuned for a recording played with --cu8");
+        return 2;
     }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
     let Some(home) = home else {
@@ -689,8 +815,8 @@ pub fn cli(args: &[String]) -> i32 {
         }
     };
     let input = match &cu8 {
-        Some(path) => Input::File(path),
-        None => Input::Dongle { gain: gain.as_deref() },
+        Some(path) => Input::File { path, rate: rate.unwrap_or(RATE), tuned_hz: tuned_hz.unwrap_or(TUNED_HZ) },
+        None => Input::Dongle { gain: gain.as_deref(), record: record.as_deref() },
     };
     let mut print = |o: Out| match o {
         Out::Line(l) => {
@@ -743,35 +869,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    // The channel is 250 kHz below where the dongle is tuned: a tone there comes through, one at
-    // the tuned centre does not.
+    // The channel is below where the dongle is tuned: a tone in it comes through, the dongle's own spike
+    // at the tuned centre does not.
     #[test]
     fn the_channel_comes_through_and_the_rest_is_cut() {
-        let channel = power(&FrontEnd::new().push(&tone(-0.25 + 10e3 / RATE, 40_000)).0);
-        let centre = power(&FrontEnd::new().push(&tone(0.0, 40_000)).0);
-        assert!(channel > 0.5, "{}", channel);
-        assert!(centre < channel * 1e-4, "{} against {}", centre, channel);
+        for (rate, tuned_hz) in [(RATE, TUNED_HZ), (1_000_000, CHANNEL_HZ + 250_000), (2_000_000, CHANNEL_HZ + 400_000)] {
+            let at = |hz: f64| (CHANNEL_HZ as f64 + hz - tuned_hz as f64) / rate as f64;
+            let through = |cycles| power(&FrontEnd::new(rate, tuned_hz).unwrap().push(&tone(cycles, 80_000)).0);
+            let (channel, centre) = (through(at(10e3)), through(0.0));
+            assert!(channel > 0.5, "{}", channel);
+            assert!(centre < channel * 2e-3, "{} against {}", centre, channel);
+        }
     }
 
     #[test]
     fn the_output_does_not_depend_on_how_the_samples_are_chunked() {
-        let raw = tone(-0.25 + 31e3 / RATE, 10_001);
-        let (whole, clipped, _) = FrontEnd::new().push(&raw);
-        let mut parts = FrontEnd::new();
+        let raw = tone(-0.034, 10_001);
+        let (whole, clipped, _) = FrontEnd::new(RATE, TUNED_HZ).unwrap().push(&raw);
+        let mut parts = FrontEnd::new(RATE, TUNED_HZ).unwrap();
         let mut pieces = Vec::new();
         for piece in [&raw[..2 * 7], &raw[2 * 7..2 * 5003], &raw[2 * 5003..]] {
             pieces.extend(parts.push(piece).0);
         }
-        assert_eq!(whole.len(), (10_001 + 3) / 4 * 8);
+        assert_eq!(whole.len(), (10_001 + 7) / 8 * 8);
         assert_eq!(whole, pieces);
         assert_eq!(clipped, 0);
     }
 
     #[test]
     fn the_filter_sums_to_one_and_is_symmetric() {
-        let t = lowpass(75e3);
+        let t = lowpass(75e3, 2e6, 128);
         assert!((t.iter().map(|&v| v as f64).sum::<f64>() - 1.0).abs() < 1e-6);
-        assert!((0..TAPS).all(|i| (t[i] - t[TAPS - 1 - i]).abs() < 1e-7));
+        assert!((0..128).all(|i| (t[i] - t[127 - i]).abs() < 1e-7));
     }
 
     #[test]
@@ -783,6 +912,24 @@ mod tests {
         let none = r#"{"packet":"AA==","len":1,"snr_db":1.0,"crc_present":false,"crc_valid":null,"cfo_hz":0.0}"#;
         assert_eq!(frame_line(11, none).unwrap(), "ERR,-1,,1.00,sf=11,hex=00");
         assert_eq!(frame_line(11, "decoder says hello"), None);
+    }
+
+    #[test]
+    fn an_lr_fhss_packet_becomes_a_line_without_a_factor() {
+        let payload = decode::hex_to_bytes("000000000000000098BDFFFF60170000FEFF030000000000FFFFFFFFEEFF9FFDEDFDA40340011B805803770B4D2758109E0009586F5CD2").unwrap();
+        let header = lrfhss::Header { length: 55, coding: lrfhss::Coding(1), narrow: true, bandwidth: 6, hop_id: 256, left: 2 };
+        let lead = lrfhss::Packet { at: 0, header, payload, crc_ok: true, snr_db: 31.5, off_hz: -628.1, lost: 1 };
+        let line = hopped_line(&lead);
+        assert!(line.starts_with("PKT,55,000000000000000098BD"), "{}", line);
+        assert!(line.ends_with("5CD2,,31.50,-628,mod=lrfhss,cr=2/3,grid=3.9,hop=256,lost=1"), "{}", line);
+
+        // board 9 sends 25 steps of 488.28 Hz below the plan on the wide preset, which is no error
+        let wide = lrfhss::Header { coding: lrfhss::Coding(3), narrow: false, bandwidth: 8, hop_id: 137, ..header };
+        let ours = lrfhss::Packet { header: wide, off_hz: -25.0 * 488.28125 + 1200.0, ..lead.clone() };
+        assert!(hopped_line(&ours).ends_with(",,31.50,1200,mod=lrfhss,cr=1/3,grid=25.4,hop=137,lost=1"), "{}", hopped_line(&ours));
+
+        let bad = lrfhss::Packet { payload: vec![0, 255], crc_ok: false, ..lead };
+        assert_eq!(hopped_line(&bad), "ERR,-7,,31.50,mod=lrfhss,cr=2/3,grid=3.9,hop=256,lost=1,hex=00FF");
     }
 
     #[cfg(unix)]
@@ -810,7 +957,7 @@ mod tests {
         );
         let began = Instant::now();
         let mut said = Vec::new();
-        let ran = run(&tools, Input::Dongle { gain: None }, "T", |_| {}, &mut |o| {
+        let ran = run(&tools, Input::Dongle { gain: None, record: None }, "T", |_| {}, &mut |o| {
             if let Out::Said(text) = o {
                 said.push(text);
             }
@@ -832,7 +979,7 @@ mod tests {
             "#!/bin/sh\ncase \"$*\" in \"-s 10 \"*) exec sleep 20;; esac\nexec cat >/dev/null\n",
         );
         let began = Instant::now();
-        let ran = run(&tools, Input::Dongle { gain: None }, "T", |_| {}, &mut |_| {});
+        let ran = run(&tools, Input::Dongle { gain: None, record: None }, "T", |_| {}, &mut |_| {});
         assert_eq!(ran, Ok(Some((4, GONE))));
         assert!(began.elapsed() < Duration::from_secs(12), "took {:?}", began.elapsed());
         std::fs::remove_dir_all(&tools).unwrap();
