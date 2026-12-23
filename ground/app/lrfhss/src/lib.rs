@@ -1,5 +1,5 @@
-// An LR-FHSS receiver for what a ChipSat sends: both of its presets, any number of boards at once, from the
-// u8 IQ of an RTL-SDR at any multiple of 250 kS/s.
+// An LR-FHSS receiver for what a ChipSat sends: every format the standard has, any mix of them and any
+// number of boards at once, from the u8 IQ of an RTL-SDR at any multiple of 250 kS/s.
 //
 // detect.rs finds sync words, demod.rs cuts a hop out of the band and turns it into soft bits, code.rs is
 // the bit layer. Here a sync word becomes a header, a header a packet to follow from hop to hop, and a
@@ -21,7 +21,7 @@ use rustfft::num_complex::Complex32;
 
 pub const SYNC: [u8; 4] = [0x12, 0xAD, 0x10, 0x1B];
 
-const KEPT: i64 = 500;              // symbols of the stream behind the detector: three headers and the wait for one
+const KEPT: i64 = 500;              // symbols of the stream behind the detector: four headers and the wait for one
 const LONGEST: i64 = 6_600;         // symbols of the longest payload there is, 255 bytes at 1/3: a twin may still be on it
 const CARRIER_ERROR_HZ: f64 = 6_000.0;
 const CERTAIN: f32 = 20.0;
@@ -30,7 +30,6 @@ pub struct Config {
     pub rate: u32,           // samples a second
     pub carrier_hz: f64,     // the ChipSats' carrier, from the frequency the receiver is tuned to
     pub sync: [u8; 4],
-    pub any_format: bool,    // every header the standard has, not only the ChipSats' two
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,7 +67,6 @@ struct Track {
 pub struct Receiver {
     carrier_hz: f64,
     sync: [u8; 4],
-    any_format: bool,
     symbol: i64,
     history: History,
     detector: Detector,
@@ -85,11 +83,11 @@ impl Receiver {
             return Err(format!("LR-FHSS needs a multiple of 250000 samples a second, not {}", c.rate));
         }
         let symbol = symbol as usize;
-        let half = 793_000.0;    // the wider preset's outermost hop, its device offset and the carrier error
+        // the widest band's outermost hop, the half symbol a header is shifted, a device offset and the carrier error
+        let half = 806_300.0;
         Ok(Receiver {
             carrier_hz: c.carrier_hz,
             sync: c.sync,
-            any_format: c.any_format,
             symbol: symbol as i64,
             history: History::new(),
             detector: Detector::new(symbol, c.sync, c.carrier_hz - half, c.carrier_hz + half),
@@ -162,11 +160,8 @@ impl Receiver {
         let hops = header.hops()?;
         let hz = c.hz + off;
         let off = hz - self.carrier_hz - hops[3 - header.left as usize];
-        // the narrow preset's boards share one plan; the wide one's sit anywhere in a grid step of it
-        let room = CARRIER_ERROR_HZ + if header.narrow { 0.0 } else { header.grid_hz() / 2.0 };
-        let ours = (header.coding.0, header.narrow, header.bandwidth) == (3, false, 8);
-        let leads = (header.coding.0, header.narrow, header.bandwidth) == (1, true, 6);
-        if off.abs() > room || !self.any_format && (header.left > 2 || !(ours || leads)) {
+        // a board's own offset puts it anywhere in a grid step of the plan
+        if off.abs() > CARRIER_ERROR_HZ + header.grid_hz() / 2.0 {
             return None;
         }
         Some(Track {
@@ -241,19 +236,19 @@ impl Receiver {
 impl Track {
     // Whether c is the sync word of one of this packet's headers
     fn explains(&self, c: &Candidate, symbol: i64, carrier_hz: f64) -> bool {
-        (0..3).any(|left| {
+        (0..4).any(|left| {
             let at = self.payload_at - ((left + 1) * HEADER_BITS - SYNC_AT) as i64 * symbol;
             (at - c.at).abs() <= symbol && (c.hz - carrier_hz - self.hops[3 - left] - self.off).abs() < SYMBOL_HZ
         })
     }
 
-    // The three headers' bits are all known now: the frequency, its drift, the timing and the level from
-    // every one of them that came through
+    // The headers' bits are all known now: the frequency, its drift, the timing and the level from every one
+    // of them that came through. How many there were is only known to be as many as this one says or more
     fn fit(&mut self, history: &History, cutter: &Cutter, symbol: i64, carrier_hz: f64, sync: [u8; 4]) {
         const GROUP: usize = 6;
         self.fitted = true;
         let rate = symbol as f64 * SYMBOL_HZ;
-        let headers: Vec<(f64, Vec<Complex32>, Vec<u8>)> = (0..3u8)
+        let headers: Vec<(f64, Vec<Complex32>, Vec<u8>)> = (0..=self.header.left.max(2))
             .map(|left| {
                 let from = self.payload_at - (left as i64 + 1) * HEADER_BITS as i64 * symbol;
                 let hz = carrier_hz + self.hops[3 - left as usize] + self.off;
