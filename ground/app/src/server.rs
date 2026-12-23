@@ -160,7 +160,7 @@ pub enum Bound {
 // network that can reach it can do both without asking. --host 127.0.0.1 keeps it to this machine.
 pub fn bind(dir: &Path, host: &str, want: Option<u16>) -> Result<Bound, String> {
     // A copy on one address leaves its port free on the others
-    if let Some((h, port)) = urlfile::address(dir) {
+    if let Some((h, port)) = urlfile::address(dir).filter(|(h, _)| is_here(h)) {
         if want.map_or((FIRST_PORT..=LAST_PORT).contains(&port), |w| w == port) && ours_is_listening(&h, port) {
             return Ok(Bound::AlreadyRunning(h, port));
         }
@@ -191,6 +191,12 @@ pub fn bind(dir: &Path, host: &str, want: Option<u16>) -> Result<Bound, String> 
         }
     }
     Err(last)
+}
+
+// Whether this computer still has the address. A kill leaves the url file behind, and on another
+// network the address in it is nobody's, or another computer's with its own copy running
+fn is_here(host: &str) -> bool {
+    std::net::TcpListener::bind(format!("{}:0", host)).is_ok()
 }
 
 // One request, one answer, from outside the running app. HTTP/1.0 so the other end
@@ -225,7 +231,7 @@ fn health_answers(host: &str, port: u16) -> bool {
 // /api/ports without knowing how to stop.
 pub fn running_port(dir: &Path, host: &str, want: Option<u16>) -> Option<(String, u16)> {
     let here = crate::opts::url_host(host);
-    let written = urlfile::address(dir).filter(|(_, p)| want.is_none_or(|w| w == *p));
+    let written = urlfile::address(dir).filter(|(h, p)| is_here(h) && want.is_none_or(|w| w == *p));
     let ports = want.map_or(FIRST_PORT..=LAST_PORT, |w| w..=w);
     written.into_iter().chain(ports.map(|p| (here.clone(), p))).find(|(h, p)| health_answers(h, *p))
 }
@@ -2714,6 +2720,12 @@ mod tests {
         assert_eq!(running_port(&dir, "0.0.0.0", Some(port)), there);
         // the port is free on this address, and a second copy would fight for the serial ports
         assert!(matches!(bind(&dir, "127.0.0.1", Some(port)), Ok(Bound::AlreadyRunning(h, p)) if Some((h.clone(), p)) == there));
+
+        // left behind on another network: TEST-NET-1, which no computer has
+        urlfile::write(&dir, &format!("http://192.0.2.1:{}/", port));
+        let from = std::time::Instant::now();
+        assert_eq!(running_port(&dir, "127.0.0.3", Some(port)), None);
+        assert!(from.elapsed() < Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
