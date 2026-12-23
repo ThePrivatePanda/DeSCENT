@@ -22,6 +22,7 @@ use rustfft::num_complex::Complex32;
 pub const SYNC: [u8; 4] = [0x12, 0xAD, 0x10, 0x1B];
 
 const KEPT: i64 = 500;              // symbols of the stream behind the detector: three headers and the wait for one
+const LONGEST: i64 = 6_600;         // symbols of the longest payload there is, 255 bytes at 1/3: a twin may still be on it
 const CARRIER_ERROR_HZ: f64 = 6_000.0;
 const CERTAIN: f32 = 20.0;
 
@@ -44,7 +45,9 @@ pub struct Packet {
 }
 
 // A packet whose header has been read
+#[derive(Clone)]
 struct Track {
+    found: Candidate,        // the sync word its header was read around
     header: Header,
     hops: Vec<f64>,
     payload_at: i64,         // sample
@@ -167,6 +170,7 @@ impl Receiver {
             return None;
         }
         Some(Track {
+            found: *c,
             payload_at: from + self.symbol + late * eighth + (header.left as i64 + 1) * HEADER_BITS as i64 * self.symbol,
             header,
             hops,
@@ -210,11 +214,13 @@ impl Receiver {
             let (payload, crc_ok) = t.header.decode_payload(&t.llr);
             t.done = Some(crc_ok);
             let t = &self.tracks[i];
-            // two headers of one packet that read differently make two tracks of it: the good one speaks
+            // a header misread makes a second track of the same packet. Of the two one is sent: a good one at
+            // once, a bad one when no other is left that could still be good
             let twin = |o: &Track| {
-                (o.payload_at - t.payload_at).abs() < self.symbol && (o.off + o.hops[4] - t.off - t.hops[4]).abs() < SYMBOL_HZ
+                o.explains(&t.found, self.symbol, self.carrier_hz) || t.explains(&o.found, self.symbol, self.carrier_hz)
             };
-            if self.tracks.iter().enumerate().any(|(k, o)| k != i && twin(o) && o.done != Some(false)) {
+            let held = |o: &Track| o.done == Some(true) || !crc_ok && o.done.is_none();
+            if self.tracks.iter().enumerate().any(|(k, o)| k != i && held(o) && twin(o)) {
                 continue;
             }
             out.push(Packet {
@@ -227,8 +233,7 @@ impl Receiver {
                 off_hz: t.off,
             });
         }
-        let old = self.detector.wants().0 - KEPT * self.symbol;
-        self.tracks.retain(|t| t.done.is_none() || t.payload_at > old);
+        self.tracks.retain(|t| t.done.is_none() || t.payload_at + LONGEST * self.symbol > end);
         out
     }
 }

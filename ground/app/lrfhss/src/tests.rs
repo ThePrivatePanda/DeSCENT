@@ -90,11 +90,18 @@ impl Band {
         }
     }
 
-    fn heard(&self, piece: usize) -> Vec<Packet> {
-        let mut rx = Receiver::new(Config { rate: RATE, carrier_hz: -TUNED_HZ, sync: SYNC, any_format: false }).unwrap();
-        let bytes: Vec<u8> = self.iq.iter().flatten().map(|x| (x + 127.5).round().clamp(0.0, 255.0) as u8).collect();
-        bytes.chunks(piece).flat_map(|p| rx.push(p)).collect()
+    fn bytes(&self) -> Vec<u8> {
+        self.iq.iter().flatten().map(|x| (x + 127.5).round().clamp(0.0, 255.0) as u8).collect()
     }
+
+    fn heard(&self, piece: usize) -> Vec<Packet> {
+        let mut rx = receiver();
+        self.bytes().chunks(piece).flat_map(|p| rx.push(p)).collect()
+    }
+}
+
+fn receiver() -> Receiver {
+    Receiver::new(Config { rate: RATE, carrier_hz: -TUNED_HZ, sync: SYNC, any_format: false }).unwrap()
 }
 
 #[test]
@@ -171,6 +178,35 @@ fn a_packet_that_stops_after_its_headers_fails_and_noise_is_silent() {
     let heard = band.heard(1 << 18);
     assert_eq!(heard.len(), 1);
     assert!(!heard[0].crc_ok && heard[0].header.hop_id == s.header.hop_id && heard[0].lost >= 10, "{:?}", heard[0]);
+}
+
+// One of the packet's headers misread makes a second track of it, which ends before or after the good one
+// by the length it read, and stands before or after it in the list
+#[test]
+fn a_packet_with_a_misread_header_is_still_sent_once() {
+    let s = &radiolib()[0];
+    let mut band = Band::new(3.6);
+    band.add(s, 0.1, 15.0, 0.0, 0.0, usize::MAX);
+    let bytes = band.bytes();
+    for length in [30, 90] {
+        for first in [true, false] {
+            let mut rx = receiver();
+            let mut heard = Vec::new();
+            let mut added = false;
+            for piece in bytes.chunks(1 << 17) {
+                heard.extend(rx.push(piece));
+                if !added && !rx.tracks.is_empty() {
+                    added = true;
+                    let mut twin = rx.tracks[0].clone();
+                    twin.header.length = length;
+                    twin.hops = twin.header.hops().unwrap();
+                    rx.tracks.insert(if first { 0 } else { 1 }, twin);
+                }
+            }
+            let good: Vec<bool> = heard.iter().map(|p| p.crc_ok && p.payload == s.payload).collect();
+            assert_eq!(good, [true], "a twin of {} bytes, {}: {:?}", length, if first { "first" } else { "second" }, heard);
+        }
+    }
 }
 
 // The recordings of real boards, too big to keep here. LRFHSS_IQ is the folder they are in:
