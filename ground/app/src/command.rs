@@ -274,6 +274,16 @@ impl Source {
             s.fatal = None;
             s.status = String::from("open");
             s.error = None;
+            // pressed since keep_running looked, when there was no pid to end
+            if !s.on {
+                s.stopping = Some(String::from("Turned off from the page"));
+            } else if s.hurry {
+                s.stopping = Some(String::from("Restarted from the page"));
+            }
+            if s.stopping.is_some() {
+                // not on this thread, which has yet to read the run to its end
+                std::thread::spawn(move || end_tree(pid));
+            }
         }
         self.told();
     }
@@ -817,6 +827,24 @@ mod tests {
         assert!(j.contains("\"lastExit\":\"stopped, exit status: 3\""), "{}", j);
         assert!(j.contains("\"lastExitByApp\":false"), "{}", j);
         assert!(j.contains("\"lastWords\":\"complaint\""), "{}", j);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn off_or_a_new_gain_pressed_while_it_was_being_started_ends_that_run() {
+        let dir = scratch("window");
+        for (press, words) in [
+            ((|s: &Source| s.set_gain("20.7")) as fn(&Source) -> Result<bool, String>, "Restarted from the page"),
+            (|s: &Source| s.turn(false), "Turned off from the page"),
+        ] {
+            let (s, _rx) = source(SDR_KEY, "", Some(dir.join(FILE)));
+            press(&s).unwrap();
+            let mut child = shell("sleep 3181").spawn().unwrap();
+            s.running_as(child.id());
+            wait_for(words, || child.try_wait().unwrap().is_some());
+            assert_eq!(s.shared.seen.lock().unwrap().stopping.as_deref(), Some(words));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
