@@ -310,3 +310,16 @@ test('the Find card reads a parked board\'s charge and position off its ground p
   assert.deepEqual([card('9').battery, card('9').held], [null, null], 'not the flight packet\'s from before it parked');
   assert.equal(card('12').battery, 78);
 });
+
+test('a replay\'s table keeps its log\'s name when another log is opened while it loads', async () => {
+  let table;
+  const p = dashboard({ answer: (url) => (url === '/api/replay/r1/csv' ? new Promise((r) => { table = r; }) : null) });
+  await p.settle();
+  await p.app.openServerLog('a.log');
+  const saving = p.fire('rp-csv', 'click');
+  await p.settle();
+  await p.app.openServerLog('b.log');
+  table({ ok: true, status: 200, text: async () => 'time_ms,csid\n1,9\n' });
+  await saving;
+  assert.match(p.$('toast').textContent, /^Saved 1 rows to a\.csv/);
+});

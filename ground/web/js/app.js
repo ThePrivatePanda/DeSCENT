@@ -439,6 +439,7 @@
   $('rp-csv').addEventListener('click', async () => {
     const rp = view.replay;
     if (!rp) return;
+    const name = replayBase() + '.csv';
     let csv;
     try {
       const r = await fetch(rp.r.csvUrl);
@@ -450,7 +451,6 @@
     }
     const rows = csv.split('\n').length - 2;   // less the header and the last newline
     if (rows < 1) { toast('Nothing to save: no packet in this log passes its CRC.'); return; }
-    const name = replayBase() + '.csv';
     download(new Blob([csv], { type: 'text/csv' }), name);
     toast('Saved ' + V.num(rows) + ' rows to ' + name);
   });
