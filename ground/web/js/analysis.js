@@ -572,7 +572,7 @@
 
   // checks: name -> {check} | {error}, asked once a pick. open: name -> Set of opened boot numbers.
   // picked: name -> Set of the boots in the merged bar
-  const state = { items: [], sel: null, failed: '', checks: new Map(), reports: new Map(), open: new Map(), picked: new Map(), loaded: false };
+  const state = { items: [], sel: null, failed: '', checks: new Map(), reports: new Map(), written: new Map(), open: new Map(), picked: new Map(), loaded: false };
 
   // The flight view is one pane kept across repaints, since the sheet is markup and a map is not:
   // after each paint it goes back into the sheet's slot. Its clock is the boot's uptime in ms.
@@ -827,9 +827,16 @@
       for (const c of await hub.chips()) if (c.name) names[c.uid] = c.name;
     } catch (e) { names = {}; }   // the folder names still say which board
     state.items = itemsOf(pulls, logs, names, new Date());
+    // read again what has been written to since, as a pull still running
+    for (const i of state.items) {
+      const written = [i.when, i.dumpBytes, i.bytes, i.report].join();
+      if (state.written.get(i.name) !== written) { state.checks.delete(i.name); state.reports.delete(i.name); }
+      state.written.set(i.name, written);
+    }
     if (state.sel && !state.items.some((i) => i.name === state.sel)) state.sel = null;
     render();
-    if (!state.loaded && !state.sel && state.items.length) await pick(state.items[0].name);
+    if (state.sel) await pick(state.sel);
+    else if (!state.loaded && state.items.length) await pick(state.items[0].name);
     state.loaded = true;
   }
 
