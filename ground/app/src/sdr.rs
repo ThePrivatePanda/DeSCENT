@@ -9,7 +9,8 @@
 // directly, never through a shell. rtl_sdr gets a process group of its own so command.rs can end
 // it alone; the decoders then see the end of their stdin and finish. If the app dies, rtl_sdr's
 // next write fails and it exits, and the decoders follow it the same way. A decoder that exits, or
-// stops taking samples, while rtl_sdr runs ends the whole run, and command.rs starts it again.
+// stops taking samples, while rtl_sdr runs ends the whole run, and command.rs starts it again. One
+// still there 5 s after rtl_sdr has ended is killed.
 use crate::json::{bool_field, int_field, num_field, str_field};
 use nusb::MaybeFuture;
 use sha2::{Digest, Sha256};
@@ -518,6 +519,8 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
     let mut fatal: Option<(u8, &str)> = None;
     let mut open = SFS.len();
     let mut decoder_gone = false;
+    let mut ended_at: Option<Instant> = None;
+    let mut cut_off = false;
     let mut next_header = began;
     let mut next_hb = began;
     let heartbeat = |ok: u32, errors: u32, out: &mut dyn FnMut(Out)| {
@@ -541,6 +544,17 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
             }
         }
         let now = Instant::now();
+        // The decoders finish on the end of their stdin, which one that has hung never reads to. Not
+        // for a recording, whose last seconds they may still be working on
+        if live && samples_ended.load(Ordering::Relaxed) && !cut_off
+            && now.duration_since(*ended_at.get_or_insert(now)) >= Duration::from_secs(5)
+        {
+            cut_off = true;
+            out(Out::Said(String::from("file_lora did not finish after rtl_sdr ended, so it was stopped")));
+            for c in &mut children {
+                let _ = c.kill();
+            }
+        }
         if now >= next_header {
             out(Out::Line(header.clone()));
             next_header = now + Duration::from_secs(30);
@@ -756,23 +770,29 @@ mod tests {
         assert_eq!(frame_line(11, "decoder says hello"), None);
     }
 
+    #[cfg(unix)]
+    fn stand_ins(what: &str, rtl_sdr: &str, file_lora: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let tools = std::env::temp_dir().join(format!("dg-sdr-{}-{}", what, std::process::id()));
+        let _ = std::fs::remove_dir_all(&tools);
+        std::fs::create_dir_all(&tools).unwrap();
+        for (name, text) in [("rtl_sdr", rtl_sdr), ("file_lora", file_lora)] {
+            std::fs::write(tools.join(name), text).unwrap();
+            std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        tools
+    }
+
     // Stand-ins: rtl_sdr streams zeros at about the real rate, and every file_lora takes its samples
     // but SF10's, which says why and exits
     #[cfg(unix)]
     #[test]
     fn a_decoder_that_dies_ends_the_run_with_its_last_words() {
-        use std::os::unix::fs::PermissionsExt;
-        let tools = std::env::temp_dir().join(format!("dg-sdr-dies-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tools);
-        std::fs::create_dir_all(&tools).unwrap();
-        let scripts = [
-            ("rtl_sdr", "#!/bin/sh\nwhile :; do head -c 262144 /dev/zero || exit; sleep 0.13; done\n"),
-            ("file_lora", "#!/bin/sh\ncase \"$*\" in \"-s 10 \"*) echo 'std::bad_alloc' >&2; sleep 0.3; exit 1;; esac\nexec cat >/dev/null\n"),
-        ];
-        for (name, text) in scripts {
-            std::fs::write(tools.join(name), text).unwrap();
-            std::fs::set_permissions(tools.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let tools = stand_ins(
+            "dies",
+            "#!/bin/sh\nwhile :; do head -c 262144 /dev/zero || exit; sleep 0.13; done\n",
+            "#!/bin/sh\ncase \"$*\" in \"-s 10 \"*) echo 'std::bad_alloc' >&2; sleep 0.3; exit 1;; esac\nexec cat >/dev/null\n",
+        );
         let began = Instant::now();
         let mut said = Vec::new();
         let ran = run(&tools, Input::Dongle { gain: None }, "T", |_| {}, &mut |o| {
@@ -783,6 +803,23 @@ mod tests {
         assert_eq!(ran, Ok(Some((1, DECODER_GONE))));
         assert!(began.elapsed() < Duration::from_secs(5), "took {:?}", began.elapsed());
         assert!(said.contains(&String::from("file_lora at SF10: std::bad_alloc")), "{:?}", said);
+        std::fs::remove_dir_all(&tools).unwrap();
+    }
+
+    // SF10's stand-in takes no samples and never ends, and rtl_sdr ends before the queue has been
+    // full long enough to say so
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_decoder_does_not_hold_the_run_open_once_rtl_sdr_has_ended() {
+        let tools = stand_ins(
+            "hangs",
+            "#!/bin/sh\nfor i in 1 2 3 4 5 6; do head -c 262144 /dev/zero; sleep 0.13; done\necho 'Library error -5' >&2\n",
+            "#!/bin/sh\ncase \"$*\" in \"-s 10 \"*) exec sleep 20;; esac\nexec cat >/dev/null\n",
+        );
+        let began = Instant::now();
+        let ran = run(&tools, Input::Dongle { gain: None }, "T", |_| {}, &mut |_| {});
+        assert_eq!(ran, Ok(Some((4, GONE))));
+        assert!(began.elapsed() < Duration::from_secs(12), "took {:?}", began.elapsed());
         std::fs::remove_dir_all(&tools).unwrap();
     }
 
