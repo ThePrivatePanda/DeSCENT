@@ -89,14 +89,14 @@
   // the date, so the date is taken out wherever it sits and what is left is the board.
   function boardPart(name) {
     const parts = String(name).split('/');
-    // <day>/<kind>/1432-board9/..., images 1101-board9-0027003A.bin, 1432-2-... for a second one that minute
+    // <day>/<kind>/1432-board9/..., images 1101-board9-<id>.bin (older names have the id's last 8 digits), 1432-2-... for a second one that minute
     if (/^\d{4}-\d{2}-\d{2}$/.test(parts[0]) && parts.length >= 3) {
       const last = parts[parts.length - 1];
       const image = /\.bin$/i.test(last);
       let own = (image ? last : parts[2]).replace(/\.[a-z]+$/i, '');
       if (!/^\d{4}-/.test(own)) return '';
       own = own.replace(/^\d{4}-(?:\d{1,3}-)?/, '');
-      if (image) own = own.replace(/-[0-9a-f]{8}$/i, '');
+      if (image) own = own.replace(/-(?:[0-9a-f]{8}|[0-9a-f]{24})$/i, '');
       return own === 'ground' ? '' : own;
     }
     const own = parts.length > 1 && /\.bin$/i.test(parts[parts.length - 1]) ? parts[parts.length - 1] : parts[0];

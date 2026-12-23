@@ -212,6 +212,7 @@ test('names in the day folders give the board and the log being written now', ()
   assert.equal(D.boardPart('2026-10-18/pulls/1432-CS-12/ground.log'), 'CS-12');
   assert.equal(D.boardPart('2026-10-18/pulls/1432-board9/1432-board9-0027003A.bin'), 'board9');
   assert.equal(D.boardPart('2026-10-18/images/1101-2-Flight-spare-2-20393256.bin'), 'Flight-spare-2');
+  assert.equal(D.boardPart('2026-10-18/images/1101-2-Flight-spare-2-0038002A5553500920393256.bin'), 'Flight-spare-2');
   assert.equal(D.boardPart('2026-10-18/pulls/1432-ttyACM1/1432-ttyACM1.bin'), 'ttyACM1');
   assert.equal(D.boardPart('2026-10-18/logs/1402-ground.log'), '');
   const rows = D.rows([

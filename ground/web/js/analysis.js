@@ -45,7 +45,7 @@
   // same pull as its folder and is not listed twice. names: uid -> what the board is called here.
   function itemsOf(pulls, logs, names, now) {
     const nameOf = (uid) => {
-      const key = uid && Object.keys(names).find((k) => k.toLowerCase().endsWith(String(uid).toLowerCase().slice(-8)));
+      const key = uid && Object.keys(names).find((k) => k.toLowerCase().endsWith(String(uid).toLowerCase()));
       return key ? names[key] : '';
     };
     const items = pulls.map((p) => ({
