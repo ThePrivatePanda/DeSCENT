@@ -494,14 +494,32 @@ pub struct Job {
     pub build: Option<BuildPlan>,
 }
 
-// gets the image from the tree (localfw.rs), returns it plus where it came from in words
-pub type Make = Box<dyn FnOnce(&dyn Fn(&str)) -> Result<(Vec<u8>, String), String> + Send>;
+// gets the image from the tree (localfw.rs), returns it plus what it is
+pub type Make = Box<dyn FnOnce(&dyn Fn(&str)) -> Result<(Vec<u8>, crate::localfw::Identity), String> + Send>;
 
 pub struct BuildPlan {
     pub make: Make,
     // None for the bench, it has no block
     pub asked: Option<settings::Asked>,
     pub words: String,   // what is being got, for the steps
+}
+
+// The image of a job that has it built. Built for the module, then given the board's settings the
+// same way the carried image is: by rewriting the block. One writer, so what a damaged block falls
+// back to is the same whichever way the image came.
+fn build(job: &mut Job, plan: BuildPlan) -> Result<(), String> {
+    let (mut bytes, id) = (plan.make)(&|said: &str| step(&job.shared, 2, said))?;
+    if let Some(asked) = &plan.asked {
+        let (at, _) = settings::writable(&bytes)?;
+        bytes = settings::patch(&bytes, at, asked)?;
+    }
+    let words = id.words((crate::logfile::now_ms() / 1000) as u64);
+    step(&job.shared, 5, &format!("{}, {} kB", words, bytes.len().div_ceil(1024)));
+    job.image = bytes;
+    job.label = plan.words;
+    // known was read before the build, so an image built for the first time is not in it
+    job.known.built.push(id);
+    Ok(())
 }
 
 // The caller holds the probe's gate, and hands it over so it is let go when the job ends.
@@ -511,29 +529,10 @@ pub fn start(job: Job, held: stm32::Held) {
     let mut job = job;
     std::thread::spawn(move || {
         if let Some(plan) = job.build.take() {
-            let shared = job.shared.clone();
-            // Built for the module, then given the board's settings the same way the carried
-            // image is: by rewriting the block. One writer, so what a damaged block falls
-            // back to is the same whichever way the image came.
-            let asked = plan.asked;
-            let built = (plan.make)(&|said: &str| step(&shared, 2, said)).and_then(|(bytes, from)| match &asked {
-                Some(asked) => {
-                    let (at, _) = settings::writable(&bytes)?;
-                    Ok((settings::patch(&bytes, at, asked)?, from))
-                }
-                None => Ok((bytes, from)),
-            });
-            match built {
-                Ok((bytes, from)) => {
-                    step(&job.shared, 5, &format!("{}, {} kB", from, bytes.len().div_ceil(1024)));
-                    job.image = bytes;
-                    job.label = plan.words;
-                }
-                Err(e) => {
-                    finish(&job.shared, String::from("the image was not built, so nothing was written to the board"), Some(e));
-                    drop(held);
-                    return;
-                }
+            if let Err(e) = build(&mut job, plan) {
+                finish(&job.shared, String::from("the image was not built, so nothing was written to the board"), Some(e));
+                drop(held);
+                return;
             }
         }
         let bench = StLink { probe: job.probe.as_deref() };
@@ -1489,9 +1488,10 @@ mod tests {
         let image = flight_with_block(1).to_vec();
         let rate = |fixed_ms: u32| settings::Rate { fixed_ms, follow: false, percent: [75, 50, 35, 20], interval_ms: [10_000, 30_000, 60_000, 120_000, 180_000] };
         let asked = settings::Asked { csid: 9, sf: 7, dbm: 14, transmit: [rate(60_000), rate(1000)], log: [rate(10_000), rate(50)], park_ms: 0, park_wakes: 0, times: [0; 4], fhss: None };
+        let id = built_here("flight-le", &image, Some(BLOCK_AT), SRC);
         let make: Make = Box::new(move |say: &dyn Fn(&str)| {
             say("building the flight LE from the flight software in /tree");
-            Ok((image, String::from("flight LE built here 14:02 from abc1234 + config.h changed")))
+            Ok((image, id))
         });
         let mut job = Job {
             shared: shared(),
@@ -1503,17 +1503,13 @@ mod tests {
             image: Vec::new(),
             label: "a flight image for board 9".into(),
             note: None,
-            known: with_blocks(),
+            known: only_dump(),
             build: Some(BuildPlan { make, asked: Some(asked), words: "a flight image for board 9".into() }),
         };
         // start() minus the thread
         begin(&job.shared, "flash", UID);
         let plan = job.build.take().unwrap();
-        let shared2 = job.shared.clone();
-        let (bytes, from) = (plan.make)(&|said: &str| step(&shared2, 2, said)).unwrap();
-        let (at, _) = settings::writable(&bytes).unwrap();
-        job.image = settings::patch(&bytes, at, plan.asked.as_ref().unwrap()).unwrap();
-        step(&job.shared, 5, &format!("{}, {} kB", from, job.image.len().div_ceil(1024)));
+        build(&mut job, plan).unwrap();
         flash(&job, &desk);
         let s = job.shared.lock().unwrap().clone();
         assert_eq!(s.error, None, "{:?}", s.steps);
@@ -1522,7 +1518,11 @@ mod tests {
             Found::Block(set) => assert_eq!((set.csid, set.module), (9, "le")),
             other => panic!("the board's settings are in the block: {:?}", other),
         }
-        assert!(s.steps.iter().any(|l| l == "flight LE built here 14:02 from abc1234 + config.h changed, 4 kB"), "{:?}", s.steps);
+        assert!(s.steps.iter().any(|l| l.starts_with("flight LE built here ") && l.ends_with(" from abc1234 + config.h changed, 4 kB")), "{:?}", s.steps);
+        // built after the job was given what it knows, and still recognised when read back
+        let read = s.read.unwrap();
+        assert!(read.contains("\"firmware\":{\"kind\":\"flight\",\"module\":\"le\",") && read.contains("\"built\":{\"part\":\"flight-le\""), "{}", read);
+        assert_eq!(job.registry.lock().unwrap().get(UID).unwrap().firmware, Some("flight"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1535,7 +1535,10 @@ mod tests {
         old[BLOCK_AT + 158..BLOCK_AT + 160].copy_from_slice(&crc.to_le_bytes());
         let rate = |fixed_ms: u32| settings::Rate { fixed_ms, follow: false, percent: [75, 50, 35, 20], interval_ms: [10_000, 30_000, 60_000, 120_000, 180_000] };
         let asked = settings::Asked { csid: 9, sf: 7, dbm: 14, transmit: [rate(60_000), rate(1000)], log: [rate(10_000), rate(50)], park_ms: 0, park_wakes: 0, times: [0; 4], fhss: None };
-        let make: Make = Box::new(move |_: &dyn Fn(&str)| Ok((old, String::from("flight LE built here"))));
+        let make: Make = Box::new(move |_: &dyn Fn(&str)| {
+            let id = built_here("flight-le", &old, Some(BLOCK_AT), SRC);
+            Ok((old, id))
+        });
         let state = shared();
         let dir = scratch("old-tree");
         let job = Job {

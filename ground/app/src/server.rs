@@ -814,10 +814,7 @@ fn chip_image(
 
 fn from_tree(ctx: &Ctx, part: &'static str, options: Option<crate::fswbuild::Options>) -> crate::chipflash::Make {
     let local = ctx.local.clone();
-    Box::new(move |say: &dyn Fn(&str)| {
-        let (bytes, id) = local.get_or_refuse(part, options, say)?;
-        Ok((bytes, id.words((crate::logfile::now_ms() / 1000) as u64)))
-    })
+    Box::new(move |say: &dyn Fn(&str)| local.get_or_refuse(part, options, say))
 }
 
 // The one #SET line a /api/receiver/<key>/config body asks for: {"sf":9} or {"freq":903.5}.
