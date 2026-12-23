@@ -3,7 +3,7 @@
 // 100 ms the clock goes on 100 ms times the speed and every line up to it is fed in.
 // Opening one reads it to the end, as Open log did, so the page shows the whole log
 // until it is asked to seek or play.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -137,6 +137,18 @@ pub fn read_lines(files: &[(String, Vec<u8>)], base_ms: f64) -> Vec<Line> {
     merge_files(parsed).into_iter().map(|l| Line { t: l.t, rx: l.rx, text: l.text.to_string() }).collect()
 }
 
+// The keys that never sent a line a receiver sends. A console prints the start of its packets
+// too, but not a whole one, except the first firmware's, whose log is worth its rows.
+fn consoles(lines: &[Line]) -> HashSet<String> {
+    let mut keys: HashSet<String> = lines.iter().map(|l| l.rx.clone()).collect();
+    for l in lines {
+        if keys.contains(&l.rx) && !matches!(parse_line(&l.text).kind, Kind::Other | Kind::Empty) {
+            keys.remove(&l.rx);
+        }
+    }
+    keys
+}
+
 impl Replay {
     pub fn new(id: String, files: Vec<(String, Vec<u8>)>, settings: ModelSettings, base_ms: f64) -> Result<Replay, String> {
         let lines = read_lines(&files, base_ms);
@@ -144,13 +156,15 @@ impl Replay {
         if lines.is_empty() {
             return Err(format!("no lines found in {}", names.join(", ")));
         }
+        let mut model = Model::new(settings, f64::INFINITY);
+        model.set_consoles(consoles(&lines));
         let every = 250.max(lines.len().div_ceil(12));
         let r = Replay {
             id,
             names,
             files: files.into_iter().map(|(_, b)| b).collect(),
             every,
-            stream: Stream::new(Model::new(settings, f64::INFINITY)),
+            stream: Stream::new(model),
             play: Mutex::new(Play { pos: 0, clock: 0.0, playing: false, speed: 60.0, checks: Vec::new(), touched: Instant::now() }),
             lines,
         };
@@ -408,5 +422,26 @@ mod tests {
         // the logs pulled off two boards
         let src = |t: u32, n: u32| format!("{}\tflash-boot3\t#DG,SRC,v1,kind=flash,boot=3,packets={}\n", t, n);
         assert_eq!(opened(&[&src(1, 40), &src(2, 50)]), ["flash-boot3 1", "flash-boot3-2 2"]);
+    }
+
+    #[test]
+    fn a_console_in_a_log_is_no_receiver_wherever_the_replay_is() {
+        let hex = "1D 00 09 53 6F 2A 2A 00 ".repeat(7);
+        let log = [
+            "# descent-ground log v1 started x",
+            "1\trx1\tI BOOT 0 c0: start log=4 mhz=915.000",
+            "2\trx2\t\u{fffd}noise before its header",
+            "3\trx1\t1D 00 09 53 6F 2A 2A",
+            "4\trx2\t#DG,RX,v1,id=72E53C,sf=12",
+            // a console of the first firmware, whose packets came in this way only
+            &format!("5\trx3\t{}", &hex[..55 * 3 - 1]),
+        ]
+        .join("\n");
+        let r = Replay::new("1".into(), vec![("a.log".into(), log.into_bytes())], ModelSettings::default(), 0.0).unwrap();
+        let receivers = || r.stream.with(|m| m.fleet.receivers(0.0).iter().map(|r| r.key.clone()).collect::<Vec<_>>());
+        assert_eq!(receivers(), ["rx2", "rx3"]);
+        r.seek(0);
+        r.seek(3);
+        assert_eq!(receivers(), ["rx2"]);
     }
 }

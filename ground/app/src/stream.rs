@@ -162,7 +162,7 @@ pub struct Model {
     lines: Vec<(String, VecDeque<(f64, String)>)>,         // rx -> its last lines
     formats: HashMap<String, &'static str>,                // rx -> raw or csv, by what it printed
     ports: HashMap<String, (Option<String>, String)>,      // rx -> (name, port status), live only
-    consoles: HashSet<String>,                             // keys of ChipSat consoles, live only
+    consoles: HashSet<String>,                             // keys of ChipSat consoles
 }
 
 impl Model {
@@ -179,9 +179,14 @@ impl Model {
         }
     }
 
-    // A model with nothing heard and the same settings, for a replay starting again
+    // A model with nothing heard and the same settings and consoles, for a replay starting again
     pub fn fresh(&self) -> Model {
-        Model::new(self.settings.clone(), self.max_points)
+        Model { consoles: self.consoles.clone(), ..Model::new(self.settings.clone(), self.max_points) }
+    }
+
+    // For a replay, which has no port list to say which keys are consoles
+    pub fn set_consoles(&mut self, keys: HashSet<String>) {
+        self.consoles = keys;
     }
 
     fn keep_line(&mut self, rx: &str, t: f64, text: &str) {
