@@ -717,8 +717,11 @@ void FlightController::cycleAsleep()
   system_.watchImuInt(kWakeOnMotion && imu_.sleeping());
   baroCheckedMs_ = system_.nowMs();
   // The LED's cycle starts over from this barometer reading, its 29 s dark ending a whole chunk on: out
-  // of step, the next chunk's reading would wait for the dark part after, up to a minute
-  ledBlinkMs_ = baroCheckedMs_ - kLedBlinkMs;
+  // of step, the next chunk's reading would wait for the dark part after, up to a minute. Not with
+  // wakes closer than the blinks, which would start it over before the first
+  if (txIntervalMs_ > kLedBlinkEveryMs) {
+    ledBlinkMs_ = baroCheckedMs_ - kLedBlinkMs;
+  }
   if (!imuUp) {
     ChipSatLog::noteSystem(ChipSatLog::kSourceSensor, ChipSatLog::kSensorAside, ChipSatLog::kPartImu,
                            ChipSatLog::kWhyAsleep, txIntervalMs_, system_.nowMs());

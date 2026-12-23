@@ -1876,6 +1876,12 @@ static void testLed()
   printf("     parked: %u blinks, %u ms of them lit and awake\n", static_cast<unsigned int>(blinks), static_cast<unsigned int>(awakeLitMs));
   check(blinks >= 8 && parkedPaced && awakeLitMs <= blinks * 50,
         "parked: each 1 s lit is a Stop1 of its own with the pin high, not a wait awake");
+
+  board = asleep(10000);
+  const size_t before = world.blinks.size();
+  runUntil(*board, fakeNow + 120000);
+  check(world.blinks.size() >= before + 3, "parked with a wake every 10 s: it still blinks");
+  parked(0, 0);
 }
 
 // A ground rate of 0 in both slots: back to back and every reading on the ground, but parked the
