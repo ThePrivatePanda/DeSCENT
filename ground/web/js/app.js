@@ -359,15 +359,14 @@
   // A finished pull lands in replay, where the live chrome is hidden, so the replay bar
   // carries its own ways out.
 
-  // Where a log the app wrote is on this computer, when the app has said. Session logs
-  // and pull folders both sit beside the log being written now, which it reports.
+  // Where a log the app wrote is on this computer, when the app has said: its name is the
+  // path from the data folder down.
   function onDisk(from) {
     if (from.dir) return from.dir;
-    const cur = hub.log ? String(hub.log) : '';
-    const cut = Math.max(cur.lastIndexOf('/'), cur.lastIndexOf('\\'));
-    if (cut <= 0) return '';
+    const kept = DG.datamodel.keptIn(hub.log);
     const slash = from.log.lastIndexOf('/');
-    return cur.slice(0, cut) + (slash > 0 ? cur[cut] + from.log.slice(0, slash) : '');
+    if (!kept || slash <= 0) return kept;
+    return kept + (kept.includes('\\') ? '\\' : '/') + from.log.slice(0, slash);
   }
 
   function renderReplayFile() {
