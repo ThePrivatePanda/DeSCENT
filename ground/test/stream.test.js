@@ -401,3 +401,11 @@ test('a parked board\'s burst adds one graph point as it comes in, with what the
   for (const [k, col] of Object.entries(h)) assert.strictEqual(col.length, 2, k);
   assert.deepStrictEqual(u.rxHistory.rx1.t, [301, 302.3, 601]);
 });
+
+test('a parked board\'s flags from before it parked are not counted as issues now', () => {
+  const { net, f } = client();
+  const latest = { crcOk: true, values: values({ csid: 21, validity: 0x6f }), valid: Object.assign({}, VALID, { gps: false }), saturated: true };
+  net.last().open().send(numbered([unit(21, { latest, ground: { packet: GROUND, firstT: 2000, lastT: 2000, copies: 1, expected: 8 }, resets: 2, issues: ['low battery'] }), unit(9, { latest }), { kind: 'snapshot-end' }]));
+  const s = f.summary(2000);
+  assert.deepStrictEqual([s.validityIssues, s.saturated, s.lowBattery, s.resets], [1, 1, 1, 2]);
+});

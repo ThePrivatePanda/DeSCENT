@@ -511,7 +511,8 @@
         const issues = this.issues(u);
         if (issues.includes('low battery')) s.lowBattery++;
         if (issues.includes('weak RF')) s.weakRf++;
-        const d = u.latest;
+        // a parked board's latest is the flight packet from before its ground packets
+        const d = u.ground ? null : u.latest;
         if (d && d.values && (d.values.validity & 0x7f) !== 0x7f) s.validityIssues++;
         if (d && d.saturated) s.saturated++;
         s.resets += u.resets;
