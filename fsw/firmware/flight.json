@@ -4,7 +4,7 @@
   "dbm": 14,
   "csid": 255,
   "images": [
-    {"file": "flight-le.bin", "module": "le", "bytes": 95592, "sha256": "42364382b4a2930319da30c452d3264899dac5886d69a0707053961633ca5258"},
-    {"file": "flight-hp.bin", "module": "hp", "bytes": 95592, "sha256": "2d4b7e72922d2ff8e922f983d7bbc1e9c450a32a0b22082d152fee835a21729e"}
+    {"file": "flight-le.bin", "module": "le", "bytes": 95640, "sha256": "7144ceef6b387ffa9cd88a96fe27a83cdd0e1ca8e0b669d0148e5f1005614de3"},
+    {"file": "flight-hp.bin", "module": "hp", "bytes": 95640, "sha256": "a345449f29ff175ac93d1644fbeb104449c5656b2302473a9ba2f151e715b4e6"}
   ]
 }
