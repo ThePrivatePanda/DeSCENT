@@ -335,14 +335,19 @@ fn hopped_line(p: &lrfhss::Packet) -> String {
     format!("PKT,{},{},,{:.2},{:.0},{}", p.payload.len(), hex, p.snr_db, p.off_hz + own_offset_hz(p), fields)
 }
 
-// How far below its hop plan a board on the wide preset sends on purpose, to keep off the others:
-// ((CSID x 23) mod 52) - 26 steps of 488.28125 Hz. The rest is its crystal's error and the dongle's
+// How far below its hop plan a board on the 25.4 kHz grid sends on purpose, to keep off the others:
+// ((CSID x 23) mod 52) - 26 steps of 488.28125 Hz. The rest is its crystal's error and the dongle's.
+// Nothing on air says whether a board has its offset on, so it is taken as on when that leaves the smaller
+// error. On the 3.9 kHz grid it is 2 kHz at most, as small as those errors, and stays in
 fn own_offset_hz(p: &lrfhss::Packet) -> f64 {
     let csid = decode::decode_ground(&p.payload)
         .map(|g| g.csid)
         .or_else(|| decode::decode(&p.payload).ok().filter(|d| d.crc_ok).map(|d| d.csid()));
     match csid {
-        Some(csid) if !p.header.narrow => ((csid as i32 * 23) % 52 - 26) as f64 * 488.28125,
+        Some(csid) if !p.header.narrow => {
+            let own = ((csid as i32 * 23) % 52 - 26) as f64 * 488.28125;
+            if (p.off_hz + own).abs() < p.off_hz.abs() { own } else { 0.0 }
+        }
         _ => 0.0,
     }
 }
@@ -524,7 +529,6 @@ pub fn run(tools: &Path, input: Input, id: &str, started: impl FnOnce(u32), out:
         rate,
         carrier_hz: CHANNEL_HZ as f64 - tuned_hz as f64,
         sync: lrfhss::SYNC,
-        any_format: false,
     })?;
     let header = format!(
         "#DG,RX,v1,id={},f=915.0,bw=125.0,cr=7,sync=0x12,pre=8,kind=sdr,sfs={},mods=lora+lrfhss,gain={},fw={}",
@@ -939,6 +943,8 @@ mod tests {
         let wide = lrfhss::Header { coding: lrfhss::Coding(3), narrow: false, bandwidth: 8, hop_id: 137, ..header };
         let ours = lrfhss::Packet { header: wide, off_hz: -25.0 * 488.28125 + 1200.0, ..lead.clone() };
         assert!(hopped_line(&ours).ends_with(",,31.50,1200,mod=lrfhss,cr=1/3,grid=25.4,hop=137,lost=1"), "{}", hopped_line(&ours));
+        let without = lrfhss::Packet { off_hz: 1200.0, ..ours.clone() };
+        assert!(hopped_line(&without).contains(",1200,mod=lrfhss"), "{}", hopped_line(&without));
 
         let bad = lrfhss::Packet { payload: vec![0, 255], crc_ok: false, ..lead };
         assert_eq!(hopped_line(&bad), "ERR,-7,,31.50,mod=lrfhss,cr=2/3,grid=3.9,hop=256,lost=1,hex=00FF");

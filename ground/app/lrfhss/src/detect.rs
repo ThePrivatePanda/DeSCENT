@@ -62,7 +62,9 @@ impl Detector {
         let bin_hz = crate::code::SYMBOL_HZ / 2.0;
         let edge = (symbol - 4) as i32;
         let first_bin = ((low / bin_hz - 0.5) as i32).max(-edge);
-        let last_bin = ((high / bin_hz - 0.5) as i32).min(edge);
+        let last_bin = (high / bin_hz - 0.5) as i32;
+        // the last tile runs past `high`, unless that is past what is sampled
+        let tiles = ((last_bin - first_bin) as usize).div_ceil(TILE).min((edge - first_bin) as usize / TILE);
         let fft = FftPlanner::new().plan_fft_forward(size);
         // a symbol with half-symbol ramps into its neighbours: no wider a filter than the symbol alone,
         // and a strong board's skirts fall away much faster
@@ -90,7 +92,7 @@ impl Detector {
             scratch: vec![Complex32::default(); fft.get_inplace_scratch_len()],
             fft,
             line: vec![Complex32::default(); size],
-            tiles: (0..(last_bin - first_bin) as usize / TILE).map(|_| empty()).collect(),
+            tiles: (0..tiles).map(|_| empty()).collect(),
             filled: 0,
             sync: std::array::from_fn(|i| sync[i / 8] >> (7 - i % 8) & 1 == 1),
             next: symbol as i64 / 2,

@@ -2,7 +2,7 @@ use super::*;
 use std::f64::consts::PI;
 
 struct Sent {
-    header: Header,          // the first of the three
+    header: Header,          // the first
     own_hz: f64,             // the board's own offset from the plan, which is in `hops`
     payload: Vec<u8>,
     frame: Vec<u8>,          // a bit each
@@ -18,20 +18,20 @@ fn radiolib() -> Vec<Sent> {
     lines
         .chunks(4)
         .map(|four| {
-            let words: Vec<&str> = four[0].split(' ').collect();
-            let (lead, number) = (words[1] == "lead", |i: usize| words[i].parse::<i32>().unwrap());
+            // cr, headers, narrow, bandwidth, hop_id, offset, bits
+            let n: Vec<i32> = four[0].split(' ').skip(1).step_by(2).map(|w| w.parse().unwrap()).collect();
             let mut frame = code::bits(&unhex(&four[2][6..]));
-            frame.truncate(number(11) as usize);
+            frame.truncate(n[6] as usize);
             Sent {
                 header: Header {
                     length: 55,
-                    coding: Coding(if lead { 1 } else { 3 }),
-                    narrow: lead,
-                    bandwidth: if lead { 6 } else { 8 },
-                    hop_id: number(7) as u16,
-                    left: 2,
+                    coding: Coding(n[0] as u8),
+                    narrow: n[2] == 1,
+                    bandwidth: n[3] as u8,
+                    hop_id: n[4] as u16,
+                    left: n[1] as u8 - 1,
                 },
-                own_hz: -number(9) as f64 * SYMBOL_HZ,
+                own_hz: -n[5] as f64 * SYMBOL_HZ,
                 payload: unhex(&four[1][8..]),
                 frame,
                 hops: four[3][5..]
@@ -101,29 +101,29 @@ impl Band {
 }
 
 fn receiver() -> Receiver {
-    Receiver::new(Config { rate: RATE, carrier_hz: -TUNED_HZ, sync: SYNC, any_format: false }).unwrap()
+    Receiver::new(Config { rate: RATE, carrier_hz: -TUNED_HZ, sync: SYNC }).unwrap()
 }
 
 #[test]
 fn frames_and_hops_are_radiolibs() {
     for s in radiolib() {
-        let mut frame: Vec<u8> = (0..3).rev().flat_map(|left| Header { left, ..s.header }.encode(SYNC)).collect();
+        let mut frame: Vec<u8> = (0..=s.header.left).rev().flat_map(|left| Header { left, ..s.header }.encode(SYNC)).collect();
         frame.extend(s.header.encode_payload(&s.payload));
         assert_eq!(frame, s.frame);
         let plan = s.header.hops().unwrap();
-        assert_eq!(plan.len(), s.hops.len() + 1);
-        for (hz, (_, sent)) in plan[1..].iter().zip(&s.hops) {
+        assert_eq!(plan.len(), s.hops.len() + 3 - s.header.left as usize);
+        for (hz, (_, sent)) in plan[3 - s.header.left as usize..].iter().zip(&s.hops) {
             assert!((hz + s.own_hz - sent).abs() < 0.01, "{} {}", hz, sent);
         }
 
         let soft: Vec<f32> = s.frame.iter().map(|b| *b as f32 * 2.0 - 1.0).collect();
-        for (left, bits) in [2, 1, 0].into_iter().zip(soft.chunks(HEADER_BITS)) {
+        for (left, bits) in (0..=s.header.left).rev().zip(soft.chunks(HEADER_BITS)) {
             assert_eq!(Header::decode(bits), Some(Header { left, ..s.header }));
         }
-        let mut after = soft[3 * HEADER_BITS..].to_vec();
+        let mut after = soft[(s.header.left as usize + 1) * HEADER_BITS..].to_vec();
         assert_eq!(s.header.decode_payload(&after), (s.payload.clone(), true));
-        // hops that brought nothing: a sixth of them at 2/3, half at 1/3
-        let every = if s.header.narrow { 6 } else { 2 };
+        // hops that brought nothing: a twelfth of them at 5/6, a sixth at 2/3, a quarter at 1/2, half at 1/3
+        let every = [12, 6, 4, 2][s.header.coding.0 as usize];
         after.chunks_mut(BLOCK_BITS).step_by(every).for_each(|hop| hop.fill(0.0));
         assert_eq!(s.header.decode_payload(&after), (s.payload, true));
     }
@@ -141,7 +141,7 @@ fn a_damaged_header_is_no_header() {
 
 #[test]
 fn one_packet_of_each_preset_with_its_carrier_off_and_moving() {
-    for (s, db) in radiolib().iter().skip(1).step_by(2).zip([7.0, 5.0]) {
+    for (s, db) in radiolib().iter().take(4).skip(1).step_by(2).zip([7.0, 5.0]) {
         let mut band = Band::new(4.3);
         band.add(s, 0.1003, db, 3100.0, -60.0, usize::MAX);
         let heard = band.heard(1 << 17);
@@ -156,16 +156,17 @@ fn one_packet_of_each_preset_with_its_carrier_off_and_moving() {
 }
 
 #[test]
-fn boards_on_both_presets_at_once() {
+fn boards_on_every_format_at_once() {
     let sent = radiolib();
-    let mut band = Band::new(4.6);
+    let mut band = Band::new(8.0);
     for (i, s) in sent.iter().enumerate() {
-        band.add(s, 0.1 + 0.13 * i as f64, 12.0 + 3.0 * i as f64, 400.0 * i as f64 - 1000.0, 0.0, usize::MAX);
+        band.add(s, 0.1 + 0.23 * i as f64, 12.0 + (i * 7 % 16) as f64, 200.0 * i as f64 - 1500.0, 0.0, usize::MAX);
     }
     let heard = band.heard(1 << 18);
     assert_eq!(heard.len(), sent.len(), "{:?}", heard);
     for s in &sent {
-        assert!(heard.iter().any(|p| p.crc_ok && p.payload == s.payload), "hop ID {}", s.header.hop_id);
+        let same = |p: &&Packet| p.crc_ok && p.payload == s.payload && Header { left: s.header.left, ..p.header } == s.header;
+        assert!(heard.iter().any(|p| same(&p)), "not heard: {:?}", s.header);
     }
 }
 
@@ -215,7 +216,7 @@ fn recording(name: &str, rate: u32, carrier_hz: f64) -> Vec<Packet> {
     use std::io::Read;
     let folder = std::env::var("LRFHSS_IQ").expect("LRFHSS_IQ, the folder of the recordings");
     let mut file = std::fs::File::open(std::path::Path::new(&folder).join(name)).unwrap();
-    let mut rx = Receiver::new(Config { rate, carrier_hz, sync: SYNC, any_format: false }).unwrap();
+    let mut rx = Receiver::new(Config { rate, carrier_hz, sync: SYNC }).unwrap();
     let mut chunk = vec![0; 1 << 18];
     let mut heard = Vec::new();
     loop {
