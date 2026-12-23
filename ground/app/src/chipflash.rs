@@ -172,7 +172,7 @@ impl Bench for StLink<'_> {
 // dump images earlier builds carried.
 pub struct Known {
     pub dump: Option<&'static [u8]>,
-    // Length and sha256 of each earlier dump image. A board left on one of those is on
+    // Length and sha256 of each earlier dump image, as built. A board left on one of those is on
     // dump firmware, and calling it "unknown" reads as "flight software is on it".
     pub older_dumps: &'static [(usize, &'static str)],
     pub flight: Vec<FlightImage>,
@@ -191,13 +191,17 @@ pub struct FlightImage {
     pub block_at: Option<usize>,
 }
 
-// flash_dump.bin as it was: before 2026-10-04, when it printed record and time lines, before
-// 2026-10-13, when it could not be interrupted while printing, and before 2026-11-06, when it
-// always printed at 115200.
+// Every flash_dump.bin a release has carried, oldest first, and one before the first release, when
+// it printed record and time lines. The present one is in it too, for the build after it.
 const OLDER_DUMPS: &[(usize, &str)] = &[
     (31224, "4a5f0ead87429a51d9c84757c8be07058b58ed14ac885e25b9f48ca3f8c531a6"),
     (31008, "25118bdfafab456c2bbe94260bfbdbb333318f676d95c2b0599648f6cf789d41"),
+    (31096, "34b8f17a58d737485476d53e11a74b2861724f8c4a04d3abbd7b6c443afef495"),
     (31900, "78026fa2b57aaeedf89d2f7caf29e66046b1ccc5e255f4c4e3b9d93b2dee7ea1"),
+    (32632, "f1f0faa37b6fada1059ebcfebb3018f1d0c4a33403f0f676bc417322e47c82be"),
+    (32416, "e5121ff19bb22e54e8725a9d6161d755cb7404a8d5e12b7c2304c19bad24a941"),
+    (33104, "3b40a2acf227cfe7af677fd35c6d4008b460b50023d5f985a552e581177e5812"),
+    (33200, "82eef44da425e13080402e639ceaf07a38958600ab75f65826cfce1f56bc4372"),
 ];
 
 impl Known {
@@ -348,11 +352,13 @@ fn recognise_carried(image: &[u8], known: &Known) -> Firmware {
         return Firmware { kind: "dump", current: true, id: id(&sha256(carried)), ..Firmware::unknown() };
     }
     // Earlier dump images are not carried, only their hashes, so the same number of
-    // bytes off the board is hashed and held against each.
-    let older = known
-        .older_dumps
-        .iter()
-        .find(|(len, hash)| *len > 0 && image.len() >= *len && sha256(&image[..*len]).eq_ignore_ascii_case(hash));
+    // bytes off the board is hashed and held against each, its console rate put back as above.
+    let older = known.older_dumps.iter().find(|(len, hash)| {
+        *len > 0
+            && image.get(..*len).is_some_and(|head| {
+                crate::pull::dump_at_baud(head, 115200).is_ok_and(|b| sha256(&b).eq_ignore_ascii_case(hash))
+            })
+    });
     if let Some((_, hash)) = older {
         return Firmware { kind: "dump", current: false, id: id(hash), ..Firmware::unknown() };
     }
@@ -1531,6 +1537,25 @@ mod tests {
         for carried in &known.flight {
             let f = recognise(carried.bytes, &known);
             assert_eq!((f.kind, f.module, f.id.as_deref()), ("flight", Some(carried.module), Some(carried.id.as_str())));
+        }
+    }
+
+    // A dump image missing from the list is saved as a board's flight software by the build after it
+    #[test]
+    fn the_dump_image_carried_is_in_the_list_the_next_build_knows_it_by() {
+        if let Some(dump) = crate::flash::CHIPSAT_DUMP {
+            let (len, hash) = (dump.len(), sha256(dump));
+            assert!(OLDER_DUMPS.contains(&(len, hash.as_str())), "add ({}, \"{}\") to OLDER_DUMPS", len, hash);
+        }
+    }
+
+    #[test]
+    fn an_older_dump_image_is_known_at_whatever_rate_a_pull_wrote_it() {
+        let Some(dump) = crate::flash::CHIPSAT_DUMP else { return };
+        let known = Known { dump: None, ..Known::carried() };
+        for baud in crate::pull::BAUDS {
+            let f = recognise(&crate::pull::dump_at_baud(dump, baud).unwrap(), &known);
+            assert_eq!((f.kind, f.current), ("dump", false), "at {}", baud);
         }
     }
 
