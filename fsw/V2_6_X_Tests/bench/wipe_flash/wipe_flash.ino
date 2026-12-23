@@ -107,7 +107,9 @@ void setup()
   // A powered down chip ignores everything, so this has to come first
   command(kCmdReleasePowerDown);
   delayMicroseconds(5);
-  while (busy()) {
+  // an erase may still be running, 25 s at most. With no chip there the status reads busy for ever
+  const uint32_t bootMs = millis();
+  while (busy() && millis() - bootMs < 30000) {
     delay(10);
   }
 

@@ -1,5 +1,5 @@
-// Writes "Hello, World!" to the W25Q16JV and reads it back, timing each step. Uses the last sector,
-// so the start of the chip is left alone. Console PB7/PB6 at 115200
+// Writes "Hello, World!" to the W25Q16JV and reads it back, timing each step. Erases the last sector,
+// which is part of the log once it has filled the chip. Console PB7/PB6 at 115200
 
 #include <SPI.h>
 

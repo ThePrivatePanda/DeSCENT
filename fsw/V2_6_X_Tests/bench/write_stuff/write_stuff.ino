@@ -1,5 +1,5 @@
-// Writes some stuff to the W25Q16JV and times it, nothing else. Uses the last sector, so the start of the
-// chip is left alone. Flash needs an erase before a write, so that's timed too. Console PB7/PB6 at 115200
+// Writes some stuff to the W25Q16JV and times it, nothing else. Erases the last sector, which is part of
+// the log once it has filled the chip. Flash needs an erase before a write, so that's timed too. Console PB7/PB6 at 115200
 
 #include <SPI.h>
 

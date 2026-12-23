@@ -25,8 +25,7 @@ constexpr uint8_t kCmdReleasePowerDown = 0xAB;
 constexpr uint8_t kStatusBusy = 0x01;
 constexpr uint8_t kStatusWel = 0x02;
 
-// Last 4 kB sector, so the start of the chip (where an old test may have left data, and where the log will go) is
-// never touched
+// Last 4 kB sector, which the log reaches last. On a chip it has filled, this erases a piece of the log
 constexpr uint32_t kTestSector = 0x1FF000;
 constexpr uint32_t kEraseTimeoutUs = 1000000;   // datasheet max 400 ms
 constexpr uint32_t kProgramTimeoutUs = 10000;   // datasheet max 3 ms

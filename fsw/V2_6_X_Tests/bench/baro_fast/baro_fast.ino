@@ -4,11 +4,12 @@
 // line is a fresh reading. Console PB7/PB6 at 115200:
 //   ms  pascals  celsius  metres
 #include <Wire.h>
+#include "../../../V2_6_X_Code/src/constants.h"
 
 HardwareSerial console(PB7, PB6);
 
 constexpr uint8_t kAddress = 0x77;
-constexpr uint32_t kImuResetPin = PB4;   // 2.7.1 boards; the IMU has held SCL low after a reset before
+using ChipSatConstants::kImuResetPin;   // the IMU has held SCL low after a reset before
 constexpr float kSeaLevelPa = 101325.0f;
 
 uint16_t digT1, digP1;
