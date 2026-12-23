@@ -1030,8 +1030,11 @@ Pick the board's console port, or Pull anyway if the software on the board print
             }
         }
     }
-    if let Some(uid) = uid.as_ref().filter(|_| half) {
-        crate::layout::set_half_written(dir, uid, true);
+    if half {
+        // a pull with no board named still marks the one it left like this
+        if let Some(uid) = uid.clone().or_else(|| bench.uid().ok()) {
+            crate::layout::set_half_written(dir, &uid, true);
+        }
     }
     if wipe && board != Board::NotBack {
         if let Some(image) = saved.as_ref() {
@@ -1647,9 +1650,10 @@ erase ok after 5012 ms\r\n";
 erase the WHOLE chip? the log on it is gone for good. send Y to go ahead, anything else cancels\r\n\
 erase ok after 5012 ms\r\n";
         let (p, did, dir) = pulled("wipe-notback", said, true, Some(1));
-        assert_eq!(did, vec!["save", "write dump firmware", "reset", "write flight software"]);
+        assert_eq!(did, vec!["save", "write dump firmware", "reset", "write flight software", "uid"]);
         assert!(!p.restored);
-        let kept = kept_in(&dir);
+        let mut kept = kept_in(&dir);
+        assert_eq!(kept.remove(0), format!(".half-written-{}", ON_THE_PROBE));
         assert_eq!(kept.len(), 1, "{:?}", kept);
         assert!(kept[0].contains("/images/") && !kept[0].contains(WORKING), "{:?}", kept);
         let e = p.error.unwrap();
@@ -1969,10 +1973,18 @@ found 1 records, 1 good (0 time anchors), 0 bad, from 1 boots, log ends at addre
     }
 
     #[test]
+    fn a_board_the_request_did_not_name_is_marked_when_it_is_left_half_written() {
+        let (_, did, dir) = pulled("half-unnamed", b"", false, Some(0));
+        assert_eq!(did, vec!["write dump firmware", "uid"]);
+        assert!(dir.join(format!(".half-written-{}", ON_THE_PROBE)).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_restore_that_fails_says_where_the_saved_image_is() {
         let printed = format!("{}{}", TWO, FOUND_TWO);
         let (p, did, dir) = pulled("norestore", printed.as_bytes(), true, Some(1));
-        assert_eq!(did, vec!["save", "write dump firmware", "reset", "write flight software"]);
+        assert_eq!(did, vec!["save", "write dump firmware", "reset", "write flight software", "uid"]);
         assert!(!p.restored);
         let folder = PathBuf::from(p.dir.unwrap());
         let e = p.error.unwrap();

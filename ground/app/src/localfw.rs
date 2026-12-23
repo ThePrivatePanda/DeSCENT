@@ -205,7 +205,10 @@ impl Identity {
     }
 
     pub fn matches(&self, flash: &[u8]) -> bool {
-        self.len > 0 && flash.len() >= self.len && masked(&flash[..self.len], self.block_at) == self.masked
+        let Some(head) = flash.get(..self.len).filter(|_| self.len > 0) else { return false };
+        let same = |b: &[u8]| masked(b, self.block_at) == self.masked;
+        // a pull writes the dump with its console rate patched in
+        same(head) || self.part == "flash_dump" && crate::pull::dump_at_baud(head, 115200).is_ok_and(|b| same(&b))
     }
 }
 

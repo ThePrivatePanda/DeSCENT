@@ -1388,6 +1388,20 @@ mod tests {
     }
 
     #[test]
+    fn a_dump_built_here_is_known_at_whatever_rate_a_pull_wrote_it() {
+        let Some(carried) = crate::flash::CHIPSAT_DUMP else { return };
+        let mut tree = carried.to_vec();
+        tree[0x200] ^= 0x5A;
+        let mut known = Known { dump: None, older_dumps: &[], ..Known::carried() };
+        assert_eq!(recognise(&in_flash(&tree), &known).kind, "unknown");
+        known.built.push(built_here("flash_dump", &tree, None, SRC));
+        for baud in crate::pull::BAUDS {
+            let f = recognise(&in_flash(&crate::pull::dump_at_baud(&tree, baud).unwrap()), &known);
+            assert_eq!((f.kind, f.built.is_some()), ("dump", true), "at {}", baud);
+        }
+    }
+
+    #[test]
     fn a_dump_built_here_is_the_current_one_only_from_the_sources_in_use() {
         const TREE_DUMP: &[u8] = b"the dump firmware built from this computer's tree";
         let mut known = only_dump();
