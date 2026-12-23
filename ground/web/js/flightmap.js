@@ -63,7 +63,7 @@
     return bytes < 1e6 ? Math.round(bytes / 1000) + ' kB' : (bytes / 1e6).toFixed(1) + ' MB';
   }
 
-  // A Find card. c: {key, name, colour, why, td, spot, restart: {t, fixes} | null, station, lastT, now, battery, rx: [{name, rssi, snr}],
+  // A Find card. c: {key, name, colour, why, td, spot, restart: {t, fixes} | null, station, lastT, now, parked, battery, rx: [{name, rssi, snr}],
   // fixT, held: {lat, lon, age} | null}; fixT is the last packet with the GPS flag set, held a position sent with it clear, or a ground
   // packet's with the age that gave it
   function findCardHtml(c) {
@@ -97,7 +97,7 @@
         (c.td && c.td.t < c.restart.t ? 'touchdown and ' : '') + 'fixes above are from before it</span>');
     }
     row('Last packet', '<b>' + clock(c.lastT) + '</b> <span class="note">' + ago(c.now - c.lastT) + ' ago</span>');
-    row('Cell', c.battery === null ? '<span class="note">flag clear</span>' : '<b>' + fixed(c.battery, 1) + '</b> %');
+    row('Cell', c.battery === null ? '<span class="note">' + (c.parked ? 'no reading from the gauge' : 'flag clear') + '</span>' : '<b>' + fixed(c.battery, 1) + '</b> %');
     row('Last heard by', c.rx.length ? c.rx.map((r) => esc(r.name) + ' <b>' + fixed(r.rssi, 0) + '</b> dBm, ' + fixed(r.snr, 1) + ' dB').join('<br>') : '—');
     const acts = c.spot ? '<div class="fv-acts"><button data-copy="' + esc(coords(c.spot.lat, c.spot.lon)) + '">Copy coordinates</button>' +
       '<a class="button ghost" href="geo:' + c.spot.lat.toFixed(6) + ',' + c.spot.lon.toFixed(6) + '">Open in a maps app</a>' +
@@ -527,7 +527,7 @@
       }
     }
 
-    // flights: [{key, name, index, samples, base, gaps, dim, sel, before, firstT, card: {lastT, battery, rx, silent} | null}];
+    // flights: [{key, name, index, samples, base, gaps, dim, sel, before, firstT, card: {lastT, parked, battery, rx, silent} | null}];
     // base is the boot's samples the heights start from, when samples is only part of it; before is
     // a board's earlier runs, oldest first ({samples, firstT}), which its Find card looks back over
     show(flights, opt) {

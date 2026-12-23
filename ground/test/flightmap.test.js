@@ -139,3 +139,10 @@ test('a held fix off a ground packet says so, with the age the packet gave it', 
   assert.match(html, /42\.458705, -76\.384733<\/b> <span class="note">in the last ground packet; the fix was 2 min to 4 min old when sent/);
   assert.doesNotMatch(html, /GPS flag clear/);
 });
+
+test('a ground packet with no charge says the gauge gave no reading, since it has no flag to be clear', () => {
+  const cell = (o) => M.findCardHtml(Object.assign({}, CARD, o)).match(/<dt>Cell<\/dt><dd>(.*?)<\/dd>/)[1];
+  assert.equal(cell({ battery: null, parked: true }), '<span class="note">no reading from the gauge</span>');
+  assert.equal(cell({ battery: null, parked: false }), '<span class="note">flag clear</span>');
+  assert.equal(cell({ battery: 80.6, parked: true }), '<b>80.6</b> %');
+});

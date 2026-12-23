@@ -1025,6 +1025,7 @@
           before: current ? before : null, firstT: run.firstT / 1000,
           card: !current ? null : {
             lastT: run.lastT / 1000, silent: f.state(run, t) !== 'OK',
+            parked: !!parked,
             battery: parked ? parked.chargePct : run.latest && run.latest.valid.soc ? run.latest.values.battery : null,
             fixT: run.fixT === null ? null : run.fixT / 1000,
             held: !parked ? DG.stream.heldFix(run) : parked.lat === null ? null : { lat: parked.lat, lon: parked.lon, age: V.fixAgeWords(parked.fixAgeMin) },

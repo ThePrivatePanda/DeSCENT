@@ -309,6 +309,7 @@ test('the Find card reads a parked board\'s charge and position off its ground p
   assert.deepEqual([card('21').battery, card('21').held], [80.6, { lat: 42.443, lon: -76.501, age: '2 min to 4 min' }]);
   assert.deepEqual([card('9').battery, card('9').held], [null, null], 'not the flight packet\'s from before it parked');
   assert.equal(card('12').battery, 78);
+  assert.deepEqual(['21', '9', '12'].map((k) => card(k).parked), [true, true, false]);
 });
 
 test('a replay\'s table keeps its log\'s name when another log is opened while it loads', async () => {
