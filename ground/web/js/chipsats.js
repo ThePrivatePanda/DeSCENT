@@ -395,11 +395,15 @@
   const seconds = (ms) => String(Number((ms / 1000).toFixed(3)));
 
   // Compiled in, not in the block: what a build gets unless told otherwise (config.h), and so what
-  // the carried image runs. A level leaves out every line above it
-  const BUILT_LOG = 4;
+  // the carried image runs. A level leaves out every line above it. Level 4 overflows the GPS port, and
+  // the LR-FHSS slots need its time
+  const builtLog = (d) => (B.isFhss(d) ? 3 : 4);
   const BUILT_MHZ = '915.0';
   const LOG_LEVELS = ['nothing', 'errors', '+ warnings', '+ info', '+ debug'];
   const mhzWords = (v) => Number(v).toFixed(1);
+
+  // Every board flown now has the HP module, so one nothing is known about is taken for one
+  const moduleOf = (r) => r.module || 'hp';
   // The one carrier the built-in SDR is tuned for (sdr.rs)
   const SDR_MHZ = '915.0';
   // The band the app builds for, in the 0.1 MHz a T-Beam is told, less what LR-FHSS hops either side.
@@ -464,7 +468,7 @@
       downlink: B.isFhss(was) ? 'lrfhss' : 'lora',
       dbm: was && was.dbm != null ? Number(was.dbm) : '',
     };
-    if (B.isFhss(was)) Object.assign(d, B.blockBoxes(state.presets, was));
+    if (B.isFhss(was)) Object.assign(d, B.blockBoxes(state.presets, was, (remembered(uid) || {}).preset));
     B.PHASES.forEach((ph, n) => {
       const tx = was && was.transmit ? was.transmit[n] : null;
       const log = was && was.log ? was.log[n] : null;
@@ -517,7 +521,7 @@
     }
     if (!state.typed) {
       const now = runs(r);
-      state.build.log = now ? Number(now.log) : BUILT_LOG;
+      state.build.log = now && !B.isFhss(state.build) ? Number(now.log) : builtLog(state.build);
       state.build.mhz = now && now.mhz ? now.mhz : BUILT_MHZ;
     }
     return state.build;
@@ -569,9 +573,11 @@ async function buildAndFlash() {
       const downlink = v ? { downlink: 'lrfhss', cr: v.cr, headers: v.headers, grid: v.grid, bw: v.bw, hop: v.hop, devoff: v.devoff, slotboards: v.slotn, slotms: v.slott }
         : { downlink: 'lora', sf: d.sf };
       const settings = Object.assign({ csid: d.csid, dbm: d.dbm }, downlink, ratesAsked(d));
-      const options = how.way === 'build' ? { log: Number(d.log), mhz: mhzWords(d.mhz) } : { log: BUILT_LOG, mhz: BUILT_MHZ };
+      const options = how.way === 'build' ? { log: Number(d.log), mhz: mhzWords(d.mhz) } : { log: builtLog(d), mhz: BUILT_MHZ };
+      // the carried image is picked by the module the app has for the board
+      if (!r.module) await hub.chipSetModule(r.uid, moduleOf(r));
       await hub.chipFlash(Object.assign({ uid: r.uid, backup: state.backup }, settings,
-        how.way === 'build' ? Object.assign({ embedded: 'built', module: r.module }, options) : { embedded: 'flight' }));
+        how.way === 'build' ? Object.assign({ embedded: 'built', module: moduleOf(r) }, options) : { embedded: 'flight' }));
       // kept once the flash has ended well, for the next time this board has no block, and to
       // hold the board's next start line against
       state.sent = { uid: r.uid, draft: Object.assign({}, d), written: Object.assign({ at: Date.now() }, options) };
@@ -585,23 +591,22 @@ async function buildAndFlash() {
 
   // Why LR-FHSS cannot be picked, '' when it can
   function noFhss(r) {
-    return B.fhssMissing(state.health, state.fsw, r.module) || (state.presets.length ? '' : 'The app gave no LR-FHSS presets.');
+    return B.fhssMissing(state.health, state.fsw, moduleOf(r)) || (state.presets.length ? '' : 'The app gave no LR-FHSS presets.');
   }
 
   // The flight write with the draft's settings: why it cannot go yet, and one line naming what
   // is not in the Phases tables. Asked from the Write step, or from the Sensor bench card.
   function flightWrite(r) {
     const d = buildDraft(r);
-    const how = B.flashWay(state.health, r.module);
-    const stop = !r.module ? 'Choose the radio module in Identity and radio first.'
-      : how.stop ? how.stop
-        : !r.onProbe ? 'Put the board on the ST-Link and press Read the board.'
-          : busy() ? 'Something else is running on this board.'
-            : (B.isFhss(d) && noFhss(r)) || B.draftStop(d) || (how.way === 'build' ? mhzStop(d.mhz, d) : '');
+    const how = B.flashWay(state.health, moduleOf(r));
+    const stop = how.stop ? how.stop
+      : !r.onProbe ? 'Put the board on the ST-Link and press Read the board.'
+        : busy() ? 'Something else is running on this board.'
+          : (B.isFhss(d) && noFhss(r)) || B.draftStop(d) || (how.way === 'build' ? mhzStop(d.mhz, d) : '');
     const buildOff = stop ? ' disabled' : '';
     const say = (v) => (String(v).trim() === '' ? '—' : String(v));
-    const options = how.way === 'build' ? ', log level ' + say(d.log) + ', ' + say(d.mhz) + ' MHz' : ', log level ' + BUILT_LOG + ', ' + BUILT_MHZ + ' MHz';
-    const summary = 'board ' + say(d.csid) + ', ' + B.MODULE[r.module || 'le'] + ', ' + B.draftDownlink(d) + ', ' + say(d.dbm) + ' dBm' + options;
+    const options = how.way === 'build' ? ', log level ' + say(d.log) + ', ' + say(d.mhz) + ' MHz' : ', log level ' + builtLog(d) + ', ' + BUILT_MHZ + ' MHz';
+    const summary = 'board ' + say(d.csid) + ', ' + B.MODULE[moduleOf(r)] + ', ' + B.draftDownlink(d) + ', ' + say(d.dbm) + ' dBm' + options;
     return { d, how, stop, buildOff, summary };
   }
 
@@ -612,9 +617,9 @@ async function buildAndFlash() {
     const settings = read ? read.settings || null : null;
     const t = B.settingsTable(settings, r.module, read ? read.settingsError : '', read && read.firmware ? read.firmware.kind : '');
     const seg = '<span class="seg" role="group" aria-label="Radio module">' + ['le', 'hp'].map((m) =>
-      '<button data-module="' + m + '" aria-pressed="' + (r.module === m) + '"' + (r.module === m ? ' class="on"' : '') + '>' + B.MODULE[m] + '</button>').join('') + '</span>';
+      '<button data-module="' + m + '" aria-pressed="' + (moduleOf(r) === m) + '"' + (moduleOf(r) === m ? ' class="on"' : '') + '>' + B.MODULE[m] + '</button>').join('') + '</span>';
     const { d, how, stop, buildOff, summary } = flightWrite(r);
-    const powers = powersFor(r.module || 'le');
+    const powers = powersFor(moduleOf(r));
     const box = (field, value, hint) => '<input type="text" inputmode="numeric" data-keep="build:' + esc(r.uid) + ':' + field + '"' +
       ' data-for="' + esc(r.uid) + '" data-build="' + field + '" value="' + esc(String(value)) + '" placeholder="' + hint + '"' +
       ' aria-label="' + hint + '" size="8">';
@@ -650,7 +655,7 @@ async function buildAndFlash() {
           field('Spreading factor', wrapChanged(pick('sf', [7, 8, 9, 10, 11, 12], d.sf, (v) => 'SF' + v), differs.sf),
             (AIR_MS[Number(d.sf)] ? AIR_MS[Number(d.sf)] + ' ' : '') + 'ms on air per packet', B.isFhss(settings) ? '' : onBoard(t.rows[1].onBoard, differs.sf))) +
         field('Transmit power', wrapChanged(pick('dbm', powers, d.dbm, (v) => v + ' dBm'), differs.dbm),
-          'The rows the ' + (r.module || 'le').toUpperCase() + ' module has.', onBoard(t.rows[2].onBoard, differs.dbm)) +
+          'The rows the ' + moduleOf(r).toUpperCase() + ' module has.', onBoard(t.rows[2].onBoard, differs.dbm)) +
         buildOptionFields(r, d, how, wrapChanged, field, onBoard) +
       '</div>' + tbeamWarning(r) + '</div>';
 
@@ -713,7 +718,7 @@ async function buildAndFlash() {
 
     // What the write changes, compared with the block read off the board
     const changes = !settings ? [] : [
-      ['Radio module', t.module, B.MODULE[r.module || 'le'], differs.module],
+      ['Radio module', t.module, B.MODULE[moduleOf(r)], differs.module],
       ['Board id', t.rows[0].onBoard, String(d.csid), differs.csid],
       ['Spreading factor', t.rows[1].onBoard, 'SF' + d.sf, differs.sf],
       ['Downlink', t.rows[1].onBoard, B.draftDownlink(d), differs.downlink],
@@ -729,7 +734,7 @@ async function buildAndFlash() {
       (stop ? '<p class="note">' + esc(stop) + '</p>' : '');
     const writeCard = '<div class="pane step write">' + head(3, 'Write') + diff +
       '<p class="plain">' + how.column + ' ' + esc(summary) + '. The rates are the Phases tables.</p>' +
-      '<p class="plain">' + esc([how.says, how.way === 'build' ? nextImage(r.module, d) : ''].filter(Boolean).join(' ')) + '</p>' +
+      '<p class="plain">' + esc([how.says, how.way === 'build' ? nextImage(moduleOf(r), d) : ''].filter(Boolean).join(' ')) + '</p>' +
       '<label class="check"><input type="checkbox" data-backup="1"' + (state.backup ? ' checked' : '') + '> Save what is on the board first</label>' +
       go + (state.buildError ? '<p class="outcome bad">' + esc(state.buildError) + '</p>' : '') + readBack(r) + '</div>';
     return '<div class="cs-steps">' + idCard + phaseCard + writeCard + '</div>';
@@ -820,7 +825,7 @@ async function buildAndFlash() {
   function buildOptionFields(r, d, how, wrapChanged, field, onBoard) {
     const build = how.way === 'build';
     const off = build ? '' : ' disabled';
-    const log = build ? Number(d.log) : BUILT_LOG;
+    const log = build ? Number(d.log) : builtLog(d);
     const mhz = build ? d.mhz : BUILT_MHZ;
     const now = runs(r);
     const from = now && now.t !== undefined ? 'at its last start' : 'last written';
@@ -833,9 +838,9 @@ async function buildAndFlash() {
     const band = B.isFhss(d) ? B.fhssFacts(d).mhz.join(' to ') + ', which keeps every hop in the US band,' : '902.0 to 928.0, the US band,';
     const listen = B.isFhss(d) ? ''
       : heard.length ? ' The T-Beams listen on ' + heard.join(' and ') + ' MHz.' : ' No T-Beam has said its frequency.';
-    const carried = build ? '' : ' Compiled in: with no flight software tree here the carried image is written, at level ' + BUILT_LOG + ' on ' + BUILT_MHZ + ' MHz.';
+    const carried = build ? '' : ' Compiled in: with no flight software tree here the carried image is written, at level ' + builtLog(d) + ' on ' + BUILT_MHZ + ' MHz.';
     return field('Console log level', wrapChanged(level, changed[0][3]),
-        'Lines above the level are not in the image. 3 is what to fly (V2_6_X_Code/README.md), 4 is what a build gets.' + carried,
+        'Lines above the level are not in the image. 3 is what to fly (V2_6_X_Code/README.md), ' + builtLog(d) + ' is what a build gets.' + carried,
         now ? onBoard(now.log + ', ' + from, changed[0][3]) : '') +
       field('Carrier frequency, MHz', wrapChanged(box, changed[1][3]),
         band + ' in 0.1 MHz steps.' + listen + carried,
@@ -845,7 +850,7 @@ async function buildAndFlash() {
   // The Write step's rows for the two, against what the board runs
   function optionChanges(r, d, how) {
     const now = runs(r);
-    const log = how.way === 'build' ? Number(d.log) : BUILT_LOG;
+    const log = how.way === 'build' ? Number(d.log) : builtLog(d);
     const mhz = how.way === 'build' ? String(d.mhz).trim() : BUILT_MHZ;
     return [
       ['Console log level', now ? String(now.log) : '', String(log), !!now && Number(now.log) !== log],
@@ -896,7 +901,7 @@ async function buildAndFlash() {
     if (!f || !f.tree || !module) return '';
     const p = (f.parts || []).find((x) => x.part === 'flight-' + module + (B.isFhss(d) ? '-fhss' : ''));
     if (!p) return '';
-    const base = Number(d.log) === BUILT_LOG && !mhzStop(d.mhz, d) && mhzWords(d.mhz) === BUILT_MHZ;
+    const base = Number(d.log) === builtLog(d) && !mhzStop(d.mhz, d) && mhzWords(d.mhz) === BUILT_MHZ;
     const built = base ? p.built : (p.variants || []).find((v) => v.log === Number(d.log) && !mhzStop(d.mhz, d) && mhzWords(v.mhz) === mhzWords(d.mhz));
     if (built) return 'The image is the ' + built.words + '.';
     if (base && p.failed) return 'It did not build from these sources last time; it is tried again.';
@@ -927,14 +932,13 @@ async function buildAndFlash() {
       : '<div><span class="l">Last saved flight software</span><span class="note">none saved off this board</span></div>';
 
     // The sensor bench, its own row: it is not a flight write, and it takes the board's module.
-    const benchStop = !r.module ? 'Choose the radio module in Identity and radio first.'
-      : !r.onProbe ? 'Put the board on the ST-Link and press Read the board.'
-        : busy() ? 'Something else is running on this board.' : '';
+    const benchStop = !r.onProbe ? 'Put the board on the ST-Link and press Read the board.'
+      : busy() ? 'Something else is running on this board.' : '';
     const benchRow = '<div><span class="l">Sensor bench</span><button data-benchwrite="1"' + (benchStop ? ' disabled' : '') + '>Write the sensor bench</button>' +
       '<span class="note">' + esc(benchStop || 'Tests every part and prints it on the console. Not flight software.') + '</span></div>';
     const benchConfirm = !benchPick || job && job.running ? '' : '<div class="confirm"><span class="grow">' +
       (benchStop ? esc(benchStop)
-        : 'Writes the <b>' + B.MODULE[r.module] + ' sensor bench</b> over whatever is on <b>' + esc(nameOf(r)) + '</b>, flight software included. ' +
+        : 'Writes the <b>' + B.MODULE[moduleOf(r)] + ' sensor bench</b> over whatever is on <b>' + esc(nameOf(r)) + '</b>, flight software included. ' +
           'It sends as board 254 and has no settings block. ' + (state.backup ? 'The image on it now is saved first.' : 'Nothing is saved first.') +
           ' Write flight software again before it flies.') + '</span>' +
       '<button data-benchgo="1" class="primary"' + (benchStop ? ' disabled' : '') + '>Write the sensor bench</button>' +
@@ -1432,11 +1436,11 @@ async function buildAndFlash() {
   async function writeBench() {
     const r = rows().find((x) => x.id === state.sel);
     state.pick = null;
-    if (!r || !r.uid || !r.module || !r.onProbe || busy()) { render(); return; }
+    if (!r || !r.uid || !r.onProbe || busy()) { render(); return; }
     state.refused = ''; state.canForce = false;
     if (state.peek) await state.peek;
     try {
-      await hub.chipFlash({ uid: r.uid, embedded: 'bench', module: r.module, backup: state.backup });
+      await hub.chipFlash({ uid: r.uid, embedded: 'bench', module: moduleOf(r), backup: state.backup });
       toast('Writing the sensor bench on ' + nameOf(r));
     } catch (e) {
       state.refused = e.missing ? CANNOT : (e.message || String(e));
@@ -1557,6 +1561,7 @@ async function pull(anyConsole, baud) {
       state.build[at('data-pickset')] = at('data-value');
       if (at('data-pickset') === 'preset') { pickPreset(Number(at('data-value'))); state.renaming = null; }
       if (B.isFhss(state.build) && !state.build.cr) pickPreset(0);
+      if (at('data-pickset') === 'downlink') state.build.log = builtLog(state.build);
       state.typed = true;
       state.buildError = '';
       render();

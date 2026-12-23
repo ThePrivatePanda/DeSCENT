@@ -60,6 +60,7 @@ async function chipsats(o) {
     chipRead: async () => { o.reads++; if (o.readFails) throw new Error('no board answered'); return o.read; },
     chipPeek: async () => { o.peeks++; return o.under === undefined ? o.read.uid : o.under; },
     chipFlash: async (q) => { o.flashed = q; },
+    chipSetModule: async (uid, m) => { (o.modules = o.modules || []).push([uid, m]); },
     chipForget: async (uid) => { o.forgot = uid; o.chips = o.chips.filter((c) => c.uid !== uid); },
     pull: async (port, keepFsw, more) => { o.pulled = { port, keepFsw, more }; },
     pullStop: async () => { o.stops = (o.stops || 0) + 1; },
@@ -1606,11 +1607,11 @@ test('a board on LR-FHSS shows its values and the preset that has them, no facto
   assert.match(p.words(), /On the board: 8 s/);
   assert.match(p.words(), /LR-FHSS flight software/);
   assert.match(p.words(), /every slot/);
-  assert.match(p.words(), /2 changes from the board Console log level 3 → 4 Carrier frequency/);
+  assert.match(p.words(), /1 change from the board Carrier frequency/);
   assert.doesNotMatch(p.words(), /SF7|hears nothing from it|back to back/);
   await type(p, 'slott', '12');
   await pickone(p, 'cr', '2/3');
-  assert.match(p.words(), /4 changes from the board LR-FHSS coding rate 1\/3 → 2\/3 LR-FHSS period 8 s → 12 s/);
+  assert.match(p.words(), /3 changes from the board LR-FHSS coding rate 1\/3 → 2\/3 LR-FHSS period 8 s → 12 s/);
   await pickset(p, 'downlink', 'lora');
   assert.match(p.words(), /Fill in the spreading factor first\./);
   assert.match(p.words(), /Downlink LR-FHSS 1\/3, 3 headers, 25\.4 kHz grid over 1523\.4 kHz, a new hop ID every packet, device offset on, 100 boards per 8 s → SF—/);
@@ -1694,4 +1695,22 @@ test('with no LR-FHSS image the choice is off and says why, on a board already s
   assert.match(p.sheet(), /data-buildembed="1"(?![^>]*disabled)/, 'a LoRa write is as it was');
   p = await chipsats({ read: readOf(UID9, FLIGHT.firmware, block(ON_A)), chips: [FLIGHT9], health });
   assert.match(p.sheet(), /data-buildembed="1"[^>]*disabled/);
+});
+
+test('LR-FHSS is built at log level 3 unless told otherwise, and LoRa again at what the board or a build has', async () => {
+  const p = await chipsats({ read: FLIGHT, chips: [FLIGHT9], health: { fswTree: true }, fsw: { ok: true, lrfhss: true, parts: [] } });
+  await pickset(p, 'downlink', 'lrfhss');
+  assert.match(p.words(), /14 dBm, log level 3, 915\.0 MHz\./);
+  await pickone(p, 'log', '4');
+  await pickset(p, 'preset', '1');
+  assert.match(p.words(), /14 dBm, log level 4, 915\.0 MHz\./, 'a picked level stays');
+  await pickset(p, 'downlink', 'lora');
+  assert.match(p.words(), /14 dBm, log level 4, 915\.0 MHz\./);
+});
+
+test('a board whose module is not known is taken for an HP one, and the flash says so to the app', async () => {
+  const p = await chipsats({ read: FLIGHT, chips: [Object.assign({}, FLIGHT9, { module: null })] });
+  assert.match(p.sheet(), /data-module="hp" aria-pressed="true"/);
+  await p.fire('screen-chipsats', 'click', { 'data-buildembed': '1' });
+  assert.deepStrictEqual([p.o.modules, p.o.flashed.module], [[[UID9, 'hp']], 'hp']);
 });

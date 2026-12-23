@@ -58,21 +58,26 @@ pub struct Options {
 }
 
 impl Options {
-    // config.h's
+    // config.h's, for a LoRa build
     pub const DEFAULT: Options = Options { log: 4, tenths: 9150 };
 
-    /// As the page asks for them, either one left out being config.h's. The frequency is held to
+    /// config.h's, and so what the carried image was built at
+    pub fn built(lrfhss: bool) -> Options {
+        Options { log: if lrfhss { 3 } else { 4 }, ..Options::DEFAULT }
+    }
+
+    /// As the page asks for them, either one left out being `built`'s. The frequency is held to
     /// the US band in 0.1 MHz steps: the T-Beams are told it as one decimal.
-    pub fn asked(log: Option<&str>, mhz: Option<&str>) -> Result<Options, String> {
+    pub fn asked(log: Option<&str>, mhz: Option<&str>, built: Options) -> Result<Options, String> {
         let log = match log.map(str::trim) {
-            None => Options::DEFAULT.log,
+            None => built.log,
             Some(v) => match v.parse::<u8>() {
                 Ok(n) if n <= 4 => n,
                 _ => return Err(format!("log level {:?} is not 0 to 4", v)),
             },
         };
         let tenths = match mhz.map(str::trim) {
-            None => Options::DEFAULT.tenths,
+            None => built.tenths,
             Some(v) => {
                 let f: f64 = v.parse().map_err(|_| format!("carrier frequency {:?} is not a number of MHz", v))?;
                 let tenths = (f * 10.0).round();
@@ -103,7 +108,7 @@ impl Options {
 
     pub fn from_key(key: &str) -> Option<Options> {
         let (log, mhz) = key.strip_prefix("log")?.split_once('-')?;
-        Options::asked(Some(log), Some(mhz)).ok().filter(|o| o.key() == key)
+        Options::asked(Some(log), Some(mhz), Options::DEFAULT).ok().filter(|o| o.key() == key)
     }
 }
 
@@ -338,10 +343,11 @@ mod tests {
 
     #[test]
     fn the_log_level_and_the_frequency_are_held_to_what_the_board_and_the_band_take() {
-        assert_eq!(Options::asked(None, None).unwrap(), Options::DEFAULT);
-        assert_eq!(Options::asked(Some("3"), Some("903.5")).unwrap(), Options { log: 3, tenths: 9035 });
-        assert_eq!(Options::asked(Some("0"), Some("902")).unwrap(), Options { log: 0, tenths: 9020 });
-        assert_eq!(Options::asked(None, Some("928.0")).unwrap().mhz(), "928.0");
+        assert_eq!(Options::asked(None, None, Options::DEFAULT).unwrap(), Options::DEFAULT);
+        assert_eq!(Options::asked(None, None, Options::built(true)).unwrap(), Options { log: 3, tenths: 9150 });
+        assert_eq!(Options::asked(Some("3"), Some("903.5"), Options::DEFAULT).unwrap(), Options { log: 3, tenths: 9035 });
+        assert_eq!(Options::asked(Some("0"), Some("902"), Options::DEFAULT).unwrap(), Options { log: 0, tenths: 9020 });
+        assert_eq!(Options::asked(None, Some("928.0"), Options::DEFAULT).unwrap().mhz(), "928.0");
         for (log, mhz, says) in [
             (Some("5"), None, "not 0 to 4"),
             (Some("-1"), None, "not 0 to 4"),
@@ -353,7 +359,7 @@ mod tests {
             (None, Some("nan"), "US band"),
             (None, Some("MHz"), "not a number"),
         ] {
-            let e = Options::asked(log, mhz).unwrap_err();
+            let e = Options::asked(log, mhz, Options::DEFAULT).unwrap_err();
             assert!(e.contains(says), "{:?} {:?}: {}", log, mhz, e);
         }
         let o = Options { log: 3, tenths: 9035 };

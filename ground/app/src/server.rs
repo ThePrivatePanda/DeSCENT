@@ -757,17 +757,18 @@ fn chip_image(
     let (image, label, note) = match (asked(q, "embedded"), asked(q, "saved")) {
         (Some(_), Some(_)) => return Err(String::from("embedded and saved were both given, and a flash writes one image")),
         (Some("flight"), None) => {
-            let default = crate::fswbuild::Options::DEFAULT;
-            if crate::fswbuild::Options::asked(asked(q, "log"), asked(q, "mhz"))? != default {
+            let wanted = settings_asked(q)?;
+            let lrfhss = wanted.as_ref().is_some_and(|w| w.fhss.is_some());
+            let built = crate::fswbuild::Options::built(lrfhss);
+            if crate::fswbuild::Options::asked(asked(q, "log"), asked(q, "mhz"), built)? != built {
                 return Err(format!(
                     "the log level and the frequency are compiled in, and with no flight software tree on this computer only the image this app carries can be written, at {}",
-                    default.words()
+                    built.words()
                 ));
             }
             let module = ctx.chips.lock().unwrap().get(uid).and_then(|c| c.module);
             let flight = crate::flight::carried();
-            let wanted = settings_asked(q)?;
-            let image = flight.choose(module, wanted.as_ref().is_some_and(|w| w.fhss.is_some()))?;
+            let image = flight.choose(module, lrfhss)?;
             let label = format!("the {} flight image {}", image.kind(), image.id());
             match wanted {
                 None => (image.bytes.to_vec(), label, None),
@@ -832,7 +833,7 @@ fn receiver_setting(body: &str) -> Result<String, String> {
         (Some(sf), _) if (6..=12).contains(&sf) => Ok(format!("#SET,sf,{}\n", sf)),
         (Some(sf), _) => Err(format!("spreading factor {} is not between 6 and 12", sf)),
         (None, Some(mhz)) => {
-            let o = crate::fswbuild::Options::asked(None, Some(&mhz.to_string()))?;
+            let o = crate::fswbuild::Options::asked(None, Some(&mhz.to_string()), crate::fswbuild::Options::DEFAULT)?;
             Ok(format!("#SET,freq,{}\n", o.mhz()))
         }
         (None, None) => Err(String::from("no spreading factor or frequency in the request")),
@@ -842,7 +843,7 @@ fn receiver_setting(body: &str) -> Result<String, String> {
 // The log level and the carrier to build with. LR-FHSS hops either side of the carrier, so it has to
 // stay further in from the edges of the band than LoRa does.
 fn build_options(q: &[(String, String)], fhss: Option<crate::fhss::Fhss>) -> Result<crate::fswbuild::Options, String> {
-    let options = crate::fswbuild::Options::asked(asked(q, "log"), asked(q, "mhz"))?;
+    let options = crate::fswbuild::Options::asked(asked(q, "log"), asked(q, "mhz"), crate::fswbuild::Options::built(fhss.is_some()))?;
     if let Some(range) = fhss.map(|f| f.carriers()).filter(|r| !r.contains(&options.tenths)) {
         return Err(format!(
             "carrier frequency {} MHz is outside {:.1} to {:.1} MHz, which keeps every hop of these LR-FHSS values in the US band",

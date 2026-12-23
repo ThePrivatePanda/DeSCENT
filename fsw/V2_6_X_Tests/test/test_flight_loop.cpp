@@ -4,7 +4,8 @@
 //   for m in 1 2; do g++ -std=gnu++17 -Wall -Wextra -Itest/mock -I../V2_6_X_Code/src -DCHIPSAT_RADIO_MODULE=$m test/test_flight_loop.cpp ../V2_6_X_Code/src/app/{FlightController,FlashLog,Phase,Health,SensorWatch,Telemetry,Battery,ImuValidity,TxSchedule,UtcClock}.cpp ../V2_6_X_Code/src/Settings.cpp ../V2_6_X_Code/src/log/Log.cpp -o /tmp/flightloop$m && /tmp/flightloop$m; done
 // Once more with -DCHIPSAT_IMU_DRIVER=1 for the motion wake turned off (kWakeOnMotion follows the driver),
 // with -DCHIPSAT_PARKED_BURST=1 for the parked wakes' ground packet, and with -DCHIPSAT_PARKED_ADAPTIVE=1
-// for the gauge choosing the parked wake interval, and with -DCHIPSAT_DOWNLINK=2 for the LR-FHSS image, on each board (-DCHIPSAT_BOARD=1)
+// for the gauge choosing the parked wake interval, and with -DCHIPSAT_DOWNLINK=2 -DCHIPSAT_LOG_LEVEL=4 and devices/own/LrFhss.cpp for the LR-FHSS image
+// (level 4 for the send lines it checks), on each board (-DCHIPSAT_BOARD=1)
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>

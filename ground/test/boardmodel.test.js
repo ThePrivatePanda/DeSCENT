@@ -697,6 +697,10 @@ test('a board on LR-FHSS is put on the preset whose values it has, with the hop 
   assert.deepStrictEqual([boxes.hop, boxes.hopeven, boxes.hopodd], ['fixed', '256', '7']);
   assert.equal(B.fhssValues(boxes, '9').hop, 7);
   assert.equal(B.fhssValues(boxes, '4').hop, 256);
+  assert.deepStrictEqual([undefined, 0, 1].map((n) => B.blockBoxes(PRESETS, on(9, 7), n).preset), [0, 0, 1], 'neither preset has it, so the picked one stays');
+  const high = [Object.assign({}, PRESETS[0], { hopEven: 400 }), PRESETS[1]];
+  assert.equal(B.blockBoxes(high, on(9, 7)).hopeven, '400');
+  assert.equal(B.blockBoxes(high, on(9, 7, { grid: '25.4', bw: 8 })).hopeven, '7', '60 positions have no hop ID 400');
 });
 
 test('a preset goes to the app as a line of its file, and its name is 1 to 40 characters and not the other one\'s', () => {

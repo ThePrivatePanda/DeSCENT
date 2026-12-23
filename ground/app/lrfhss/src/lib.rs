@@ -5,7 +5,7 @@
 // the bit layer. Here a sync word becomes a header, a header a packet to follow from hop to hop, and a
 // packet its payload.
 //
-// Mark Lohatepanont's LR-FHSS Fleet Receiver (MIT) is what the "lead" preset is checked against; none of
+// Mark Lohatepanont's LR-FHSS Fleet Receiver (MIT) is what Preset A is checked against; none of
 // its code is here.
 mod code;
 mod demod;

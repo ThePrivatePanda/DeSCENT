@@ -6,7 +6,7 @@
   "images": [
     {"file": "flight-le.bin", "module": "le", "bytes": 95728, "sha256": "31fb4378f201068dd4a9df458ba5ee9b05be5cd001309a62e8ab6cce93192f8c"},
     {"file": "flight-hp.bin", "module": "hp", "bytes": 95728, "sha256": "0754edce58281318f64d32990a9aec83f087ab12ee4bffc4d5c362ca0dc8f71c"},
-    {"file": "flight-le-fhss.bin", "module": "le", "bytes": 101264, "sha256": "21a769ac3ad98e84f58e05cc0fa1028b2dbd69bee0475f1de562bd51e1ac8bfa", "downlink": "lrfhss"},
-    {"file": "flight-hp-fhss.bin", "module": "hp", "bytes": 101264, "sha256": "1ebe1bf3dfdbd4b4bb664a5975cc80f59ad460c31b5b5028e33b9c881708ba4d", "downlink": "lrfhss"}
+    {"file": "flight-le-fhss.bin", "module": "le", "bytes": 100128, "sha256": "de5838ca17d842e47f99d219ba764ce75186f64ae3edc0453ed3f250a148f971", "downlink": "lrfhss"},
+    {"file": "flight-hp-fhss.bin", "module": "hp", "bytes": 100128, "sha256": "50eae515e1e842b4c6c9a09c1148e029208ceae9d31c77758593ac0959a5d143", "downlink": "lrfhss"}
   ]
 }

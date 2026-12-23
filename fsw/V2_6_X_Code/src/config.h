@@ -68,9 +68,14 @@
 #error "CHIPSAT_DOWNLINK must be 1 (LoRa) or 2 (LR-FHSS)"
 #endif
 
-// Console log level: 0 off, 1 error, 2 warn, 3 info, 4 debug
+// Console log level: 0 off, 1 error, 2 warn, 3 info, 4 debug. Level 4 prints enough to overflow the
+// GPS port's buffer, and the LR-FHSS slots need the GPS time
 #ifndef CHIPSAT_LOG_LEVEL
+#if CHIPSAT_DOWNLINK == CHIPSAT_DOWNLINK_LRFHSS
+#define CHIPSAT_LOG_LEVEL 3
+#else
 #define CHIPSAT_LOG_LEVEL 4
+#endif
 #endif
 
 // A bench image for power profiling the parked cycle: boot-air ends with the setup, the board counts

@@ -1,6 +1,6 @@
 // The built-in SDR: what ground/sdr/sdr_rx.py does, inside the app, so that a release needs no
 // Python, and LR-FHSS beside it. rtl_sdr runs at 2 MS/s tuned 100 kHz above 915.0 MHz: that takes in
-// every hop of both LR-FHSS presets, and keeps the dongle's DC notch out of LoRa's 125 kHz. For LoRa
+// every hop of the widest LR-FHSS band, and keeps the dongle's DC notch out of LoRa's 125 kHz. For LoRa
 // the channel is moved to 0 Hz, cut to 250 kS/s and written to one rxx_lora file_lora per spreading
 // factor on its stdin. The lrfhss crate takes the samples as they came, on a thread of its own. What
 // they decode is printed as the receiver lines of docs/sdr-receiver.md.

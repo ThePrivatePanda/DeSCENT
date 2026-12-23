@@ -535,7 +535,7 @@ impl Local {
             .iter()
             .map(|p| {
                 let carried = self.carried(p.name);
-                let options = (p.kind == "flight").then_some(Options::DEFAULT);
+                let options = (p.kind == "flight").then_some(Options::built(p.name.ends_with("-fhss")));
                 let (built, same) = match origin.as_ref().and_then(|o| self.cached(o, p.name, options)) {
                     Some((bytes, id)) => (id.json(now), carried.map(|c| (c == &bytes[..]).to_string()).unwrap_or_else(|| String::from("false"))),
                     None => (String::from("null"), String::from("null")),

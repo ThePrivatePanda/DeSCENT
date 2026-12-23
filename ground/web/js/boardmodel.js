@@ -343,15 +343,19 @@
     return { preset: n, cr: p.cr, headers: p.headers, grid: p.grid, bw: p.bw, hop: fixed ? 'fixed' : 'rotate', hopeven: fixed ? String(p.hopEven) : '',
       hopodd: fixed ? String(p.hopOdd) : '', devoff: p.devoff, slotn: String(p.slotBoards || SLOT_BOARDS), slott: secs(p.slotMs || SLOT_MS) };
   }
-  // And from a board's block, which has one hop ID: the other half's is the preset's
-  function blockBoxes(presets, s) {
+  // And from a board's block, which has one hop ID: the other half's is the preset's where these values
+  // can have it. picked is the preset to stay on when the block has neither's values
+  function blockBoxes(presets, s, picked) {
     const n = presetOn(presets, s);
     if (n >= 0) return presetBoxes(presets, n);
     const fixed = s.hop !== 'rotate';
-    const p = presets[0] && presets[0].hopEven !== null ? presets[0] : { hopEven: s.hop, hopOdd: s.hop };
+    const preset = presets[picked] ? picked : 0;
+    const p = presets[preset];
     const odd = Number(s.csid) % 2;
-    return { preset: 0, cr: s.cr, headers: s.headers, grid: s.grid, bw: s.bw, hop: fixed ? 'fixed' : 'rotate',
-      hopeven: fixed ? String(odd ? p.hopEven : s.hop) : '', hopodd: fixed ? String(odd ? s.hop : p.hopOdd) : '',
+    const others = p && (odd ? p.hopEven : p.hopOdd);
+    const other = p && others !== null && others <= fhssFacts(s).hopMax ? others : s.hop;
+    return { preset, cr: s.cr, headers: s.headers, grid: s.grid, bw: s.bw, hop: fixed ? 'fixed' : 'rotate',
+      hopeven: fixed ? String(odd ? other : s.hop) : '', hopodd: fixed ? String(odd ? s.hop : other) : '',
       devoff: s.devoff, slotn: s.slotBoards ? String(s.slotBoards) : '', slott: s.slotMs ? secs(s.slotMs) : '' };
   }
 
