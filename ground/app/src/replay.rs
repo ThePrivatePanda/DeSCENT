@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::decode::js_num;
 use crate::json::esc;
-use crate::lines::{log_events, merge_files};
+use crate::lines::{log_events, merge_files, parse_line, Kind, LogLine};
 use crate::stream::{Model, ModelSettings, Stream};
 use crate::ws::Socket;
 
@@ -54,11 +54,86 @@ pub fn local_midnight_ms() -> f64 {
     Local.from_local_datetime(&today).earliest().map(|d| d.timestamp_millis() as f64).unwrap_or(0.0)
 }
 
+// What one key stood for in the files read so far
+struct Heard {
+    key: String,
+    name: String,
+    ids: Vec<String>,
+    from_chip: bool,
+    spans: Vec<(f64, f64)>,
+}
+
+impl Heard {
+    // The app starts a new log now and then, so a key can go on in the next file. Without an id
+    // on both sides, two files that ran at the same time are from two computers.
+    fn goes_on_in(&self, next: &Heard) -> bool {
+        if self.key != next.key || self.from_chip || next.from_chip {
+            return false;
+        }
+        if !self.ids.is_empty() && !next.ids.is_empty() {
+            return self.ids.iter().any(|id| next.ids.contains(id));
+        }
+        let (from, to) = next.spans[0];
+        self.spans.iter().all(|s| to < s.0 || s.1 < from)
+    }
+}
+
+// The keys are a computer's own, or a board's own in a log off its flash, so one that means
+// something else in another file gets a number there: rx1, rx1-2
+fn separate_receivers(files: &mut [Vec<LogLine>]) {
+    if files.len() < 2 {
+        return;
+    }
+    let mut heard: Vec<Heard> = Vec::new();
+    for file in files {
+        let mut here: Vec<Heard> = Vec::new();
+        for l in file.iter() {
+            let i = here.iter().position(|h| h.key == l.rx).unwrap_or_else(|| {
+                here.push(Heard { key: l.rx.clone(), name: l.rx.clone(), ids: Vec::new(), from_chip: false, spans: vec![(l.t, l.t)] });
+                here.len() - 1
+            });
+            let h = &mut here[i];
+            h.spans[0] = (h.spans[0].0.min(l.t), h.spans[0].1.max(l.t));
+            match parse_line(l.text).kind {
+                Kind::Device { kind: "rxinfo", info, .. } => {
+                    h.ids.extend(info.into_iter().filter(|(k, v)| k == "id" && !v.is_empty()).map(|(_, v)| v));
+                }
+                Kind::Device { kind: "source", .. } => h.from_chip = true,
+                _ => {}
+            }
+        }
+        let mut names = HashMap::new();
+        for mut h in here {
+            let key = h.key.clone();
+            let same = match heard.iter().position(|o| o.goes_on_in(&h)) {
+                Some(i) => {
+                    heard[i].ids.append(&mut h.ids);
+                    heard[i].spans.append(&mut h.spans);
+                    &heard[i]
+                }
+                None => {
+                    let before = heard.iter().filter(|o| o.key == key).count();
+                    if before > 0 {
+                        h.name = format!("{}-{}", key, before + 1);
+                    }
+                    heard.push(h);
+                    &heard[heard.len() - 1]
+                }
+            };
+            names.insert(key, same.name.clone());
+        }
+        for l in file {
+            l.rx.clone_from(&names[&l.rx]);
+        }
+    }
+}
+
 // Every file's lines merged by time, as recorder.js mergeFiles did
 pub fn read_lines(files: &[(String, Vec<u8>)], base_ms: f64) -> Vec<Line> {
     let texts: Vec<(String, String)> =
         files.iter().map(|(n, b)| (n.clone(), String::from_utf8_lossy(b).into_owned())).collect();
-    let parsed = texts.iter().map(|(n, c)| log_events(c, n, base_ms)).collect();
+    let mut parsed: Vec<Vec<LogLine>> = texts.iter().map(|(n, c)| log_events(c, n, base_ms)).collect();
+    separate_receivers(&mut parsed);
     merge_files(parsed).into_iter().map(|l| Line { t: l.t, rx: l.rx, text: l.text.to_string() }).collect()
 }
 
@@ -304,5 +379,34 @@ impl Replays {
 
     pub fn all(&self) -> Vec<Arc<Replay>> {
         self.open.lock().unwrap().values().cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Every computer calls its first T-Beam rx1
+    #[test]
+    fn a_key_two_files_share_is_one_receiver_only_when_it_is_one() {
+        let opened = |files: &[&str]| -> Vec<String> {
+            let files: Vec<(String, Vec<u8>)> = files
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (format!("{}.log", i), format!("# descent-ground log v1 started x\n{}", l).into_bytes()))
+                .collect();
+            read_lines(&files, 0.0).into_iter().map(|l| format!("{} {}", l.rx, l.t)).collect()
+        };
+        let (a, b) = ("#DG,RX,v1,id=72E53C,sf=12", "#DG,RX,v1,id=73C434,sf=12");
+        // two T-Beams, one after the other
+        assert_eq!(opened(&[&format!("1\trx1\t{}\n", a), &format!("2\trx1\t{}\n", b)]), ["rx1 1", "rx1-2 2"]);
+        // one log and the one the app went on in
+        assert_eq!(opened(&[&format!("1\trx1\t{}\n2\trx1\tx\n", a), &format!("3\trx1\t{}\n", a)]), ["rx1 1", "rx1 2", "rx1 3"]);
+        // no header: only two computers can have written at the same time
+        assert_eq!(opened(&["1\trx1\tx\n2\trx1\tx\n", "3\trx1\tx\n"]), ["rx1 1", "rx1 2", "rx1 3"]);
+        assert_eq!(opened(&["1\trx1\tx\n3\trx1\tx\n", "2\trx1\tx\n"]), ["rx1 1", "rx1-2 2", "rx1 3"]);
+        // the logs pulled off two boards
+        let src = |t: u32, n: u32| format!("{}\tflash-boot3\t#DG,SRC,v1,kind=flash,boot=3,packets={}\n", t, n);
+        assert_eq!(opened(&[&src(1, 40), &src(2, 50)]), ["flash-boot3 1", "flash-boot3-2 2"]);
     }
 }
