@@ -46,6 +46,7 @@ struct World
   int standbys = 0;
   int standbysAgain = 0;      // of a receiver already in it: on 2.7.1 the command's own bytes wake it
   int wakes = 0;
+  bool gpsPowered = false;
   int gpsTouchedAsleep = 0;   // restarts while in standby
   uint32_t standbyMs = 0;     // the first standby, the one that is falling asleep
   std::vector<uint8_t> chipAtStandby;
@@ -342,7 +343,7 @@ Status Gps::read() { return Status::Ok; }
 void Gps::service()
 {
   const uint32_t second = fakeNow - fakeNow % 1000;
-  if (standby_ || fakeNow < world.fixFromMs || fakeNow - world.gpsWokeMs < world.fixAfterWakeMs ||
+  if (!world.gpsPowered || standby_ || fakeNow < world.fixFromMs || fakeNow - world.gpsWokeMs < world.fixAfterWakeMs ||
       (pvtSeen_ && second == lastPvtMs_) || second == world.fixMissingMs) {
     return;
   }
@@ -356,7 +357,7 @@ void Gps::service()
   utcUptimeMs_ = second;
   utcEpoch_ = 1794800000 + second / 1000;
 }
-void Gps::powerOn() {}
+void Gps::powerOn() { world.gpsPowered = true; }
 void Gps::restartPort() { world.gpsTouchedAsleep += standby_ ? 1 : 0; }
 void Gps::hotStart() { world.gpsTouchedAsleep += standby_ ? 1 : 0; }
 void Gps::standby()

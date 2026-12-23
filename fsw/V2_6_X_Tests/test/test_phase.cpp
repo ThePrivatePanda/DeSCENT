@@ -1318,6 +1318,16 @@ static void falls()
     check(f.phase() == Phase::Air && ms <= 2100, "a tumble from 1 Hz: the wake on the next reading, then the air within about 2 s");
   }
 
+  // spinning in every fourth reading only: too few moving for the hint, and still a tumble
+  {
+    seen.clear();
+    FlightPhase f;
+    Sim s{f, 0};
+    s.run(60000, pad, 0.1f, 0.01f);
+    s.runMotion(2000, pad, [](uint32_t) { return 0.1f; }, [](uint32_t t) { return t % 200 == 0 ? dps(450.0f) : 0.0f; });
+    check(f.phase() == Phase::Air && toAirFor(kWhyTumbling) && !toAirFor(kWhyMotionHint), "a tumble without the hint is the air");
+  }
+
   // handled for three minutes at 20 Hz: bursts of 1-2 s at 100-190 deg/s, a flick of 0.6 s at
   // 350 deg/s, felt acceleration 5-15 m/s2: the air on the hint, never a tumble or a free fall
   {

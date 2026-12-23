@@ -599,13 +599,13 @@ static void testEvents()
     fakeNow += 50;
     log.busy();
   }
-  bool said = false;
+  uint32_t said = 0;
   for (const LogRecord &r : chipRecords()) {
     if (r.type == ChipSatApp::kLogTypeEvent && r.eventKind == ChipSatApp::kLogEventDropped) {
       said = r.eventData[0] | r.eventData[1] << 8;
     }
   }
-  check(log.dropped() > 0 && said, "events: a dropped event follows the drops");
+  check(log.dropped() > 0 && said == log.dropped(), "events: a dropped event follows the drops, with their number");
 }
 
 // Packet records in reader order, and whether each is strictly newer than the one before
