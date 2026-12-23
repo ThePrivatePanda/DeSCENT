@@ -333,14 +333,18 @@
         }
         return h;
       };
-      // the app's points, then the stream's newer than its last
+      // the app's points, then the stream's newer than its last; before them those of a run joined
+      // on this page, which the app keeps apart
+      const joined = this.overlay.has(runIdOf(row));
       const join = (h, old, keys) => {
+        const first = joined && h.t.length ? h.t[0] : -Infinity;
         const last = h.t.length ? h.t[h.t.length - 1] : -Infinity;
-        for (let i = 0; i < old.t.length; i++) {
-          if (old.t[i] <= last) continue;
-          for (const k of keys) h[k].push(old[k][i]);
+        const out = {};
+        for (const k of keys) {
+          const part = (when) => old[k].filter((_, i) => when(old.t[i]));
+          out[k] = part((t) => t < first).concat(h[k], part((t) => t > last));
         }
-        return h;
+        return out;
       };
       const keys = Object.keys(newHistory());
       r.history = join(take(series, keys), r.history, keys);
@@ -401,7 +405,11 @@
         this.rxBase.set(raw.id, this.rxBase.get(key));
         this.rxBase.delete(key);
       }
-      const base = this.rxBase.get(raw.id || key);
+      let base = this.rxBase.get(raw.id || key);
+      if (base && raw.packets < base.packets) {   // the app has started again since the Clear
+        this.rxBase.delete(raw.id || key);
+        base = null;
+      }
       if (base) {
         for (const k of ['packets', 'dups', 'badCrc', 'unique', 'radioErrors']) r[k] = Math.max(0, r[k] - base[k]);
         r.firstT = base.firstT;

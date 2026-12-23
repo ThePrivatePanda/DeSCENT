@@ -148,6 +148,8 @@ test('the counts from a Clear follow the T-Beam to another USB path', () => {
   assert.strictEqual(f.receivers.get('rx2').unique, 20, 'cleared before it had sent its id');
   ws.send({ kind: 'receiver', id: 'rx1', rxId: 'CCCCCC', packets: 30, dups: 0, badCrc: 0, seq: 7 });
   assert.strictEqual(f.receivers.get('rx1').unique, 30, 'a new T-Beam on a cleared path');
+  ws.send({ kind: 'receiver', id: 'rx1', rxId: 'BBBBBB', packets: 7, dups: 0, badCrc: 0, seq: 8 });
+  assert.strictEqual(f.receivers.get('rx1').unique, 7, 'the app has started again since the Clear');
 });
 
 test('a gap in seq is counted and the stream goes on', () => {
@@ -231,6 +233,18 @@ test('joining and deleting runs on this page, and they stay joined after a recon
   assert.strictEqual(f.units.size, 0);
   net.last().send(unit(9, { firstT: 4000, packets: 3, seq: 9 }));
   assert.strictEqual(f.unit('9').packets, 3, 'the run transmitting now comes back with its next row');
+});
+
+test('a joined run keeps the earlier run\'s points when its own history comes again', () => {
+  const { net, f } = client();
+  net.last().open().send(numbered([unit(9, { label: '9a', live: false, gen: 0, firstT: 1000, lastT: 2000, packets: 2 }),
+    unit(9, { firstT: 4000, lastT: 5000, packets: 2 }), { kind: 'snapshot-end' }]));
+  f.setHistory('9a', { t: [1, 2], counter: [0, 1] });
+  f.setHistory('9', { t: [4, 5], counter: [0, 1] });
+  assert.strictEqual(f.mergeRun('9a'), '9');
+  f.setHistory('9', { t: [4, 5, 6], counter: [0, 1, 2] });
+  assert.deepStrictEqual(f.unit('9').history.t, [1, 2, 4, 5, 6]);
+  assert.deepStrictEqual(f.unit('9').history.counter, [0, 1, 0, 1, 2]);
 });
 
 test('junk on the socket is ignored; ports and flash frames go to the hub', () => {
