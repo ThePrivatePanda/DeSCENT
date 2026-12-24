@@ -980,9 +980,10 @@ async function buildAndFlash() {
     const rows = [];
     if (Number.isFinite(rep.read)) {
       rows.push(['Records', n(rep.read) + (Number.isFinite(rep.found) ? ' of ' + n(rep.found) : '')]);
-      // the app's own count as the lines arrived when it has one, else the report's failed checks
+      // the lines that arrived damaged when the app counted them, else the report's failed checks. The
+      // good lines are no count of records: the empty slots of a part-filled page are printed too
       const invalid = s.stats ? s.stats.badCrc + s.stats.garbled : (rep.failedCheck || 0);
-      rows.push(['Valid', n(s.stats ? s.stats.good : rep.read)]);
+      rows.push(['Valid', n(rep.read)]);
       rows.push(['Invalid', n(invalid)]);
     }
     else if (s.log) rows.push(['Log', esc(s.log)]);

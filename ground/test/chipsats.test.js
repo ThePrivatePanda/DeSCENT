@@ -1272,7 +1272,7 @@ test('a pull with only boot events and no packets ends in the box and the card, 
   const p = await chipsats({ read: FLIGHT, chips: [FLIGHT_CS9], boards: CONSOLE_PORT });
   p.jobs.pull = { running: false, board: '/dev/ttyACM0', steps: ['done'], keepFsw: false, restored: false, error: null, uid: UID9, pct: 100,
     log: null, dir: '/home/op/DeSCENT/2026-11-06/pulls/1935-2-CS9', raw: '2026-11-06/pulls/1935-2-CS9/dump.txt',
-    report: { read: 1, found: 1, complete: true, boots: [{ n: 1, records: 0 }] }, baud: 2000000, stats: { rawLines: 1, good: 1, badCrc: 0, garbled: 0, bytesPerSec: 2259 } };
+    report: { read: 1, found: 1, complete: true, boots: [{ n: 1, records: 0 }] }, baud: 2000000, stats: { rawLines: 4, good: 4, badCrc: 0, garbled: 0, bytesPerSec: 2259 } };
   await p.jobEnded('pull');
   assert.equal(p.el('flash-done').hidden, false, 'the box opens');
   assert.match(tidy(p.text('flash-done-body')), /Flight log pulled: no packets on the chip .*Records 1 of 1 Valid 1 Invalid 0/);
